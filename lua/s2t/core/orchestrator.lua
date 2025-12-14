@@ -212,7 +212,12 @@ local function start_recording_ui()
     state.recording_ui = ui.open({
       on_stop = function()
         vim.schedule(function()
-          M.toggle_record()
+          M.stop_record_and_transcribe()
+        end)
+      end,
+      on_cancel = function()
+        vim.schedule(function()
+          M.cancel_recording()
         end)
       end,
     })
@@ -228,6 +233,97 @@ local function start_transcribe_ui()
   else
     require("s2t.ui.notify").info("S2T transcribing...")
   end
+end
+
+function M.stop_record_and_transcribe()
+  log.trace("Orchestrator", "stop_record_and_transcribe", {
+    has_recording = state.recording ~= nil,
+  })
+
+  if not state.recording then
+    require("s2t.ui.notify").warn("No active recording.")
+    return
+  end
+
+  local rec = state.recording
+  state.recording = nil
+  close_recording_ui()
+  stop_timer(state.recording_timer)
+  state.recording_timer = nil
+
+  recorder.stop(rec)
+
+  local path = rec.path
+  log.info("Orchestrator", "recording stopped for transcription", {
+    audio_path = path,
+    job_id = rec.job and rec.job.id or nil,
+    pid = rec.job and rec.job.pid or nil,
+    exit_code = rec.exit_code,
+    exit_signal = rec.exit_signal,
+    stderr_lines = rec.stderr_lines and #rec.stderr_lines or 0,
+  })
+
+  wait_for_file_stable(path, function()
+    local stat = uv.fs_stat(path)
+    if not stat or stat.size == 0 then
+      local details = rec.stderr_lines and table.concat(rec.stderr_lines, "\n") or ""
+      close_transcribe_ui()
+      clear_origin(state.record_origin)
+      state.record_origin = nil
+      if vim.fn.has("mac") == 1 then
+        require("s2t.ui.notify").error(
+          "Recording failed. Check microphone permission for Neovim/Terminal (System Settings → Privacy & Security → Microphone)."
+        )
+      else
+        require("s2t.ui.notify").error("Recording failed. Check sox device/permission.")
+      end
+      if details ~= "" then
+        log.error("Recorder", "recording stderr", { stderr = details })
+      end
+      return
+    end
+    log.debug("Orchestrator", "recording file ready", { audio_path = path, size = stat.size })
+    M.transcribe_wav(path, { origin = state.record_origin })
+    state.record_origin = nil
+  end)
+end
+
+function M.cancel_recording()
+  log.trace("Orchestrator", "cancel_recording", {
+    has_recording = state.recording ~= nil,
+  })
+
+  if not state.recording then
+    require("s2t.ui.notify").warn("No active recording.")
+    return
+  end
+
+  local rec = state.recording
+  state.recording = nil
+  close_recording_ui()
+  stop_timer(state.recording_timer)
+  state.recording_timer = nil
+
+  recorder.stop(rec)
+
+  local path = rec.path
+  log.info("Orchestrator", "recording cancelled", {
+    audio_path = path,
+    job_id = rec.job and rec.job.id or nil,
+    pid = rec.job and rec.job.pid or nil,
+    exit_code = rec.exit_code,
+    exit_signal = rec.exit_signal,
+    stderr_lines = rec.stderr_lines and #rec.stderr_lines or 0,
+  })
+
+  clear_origin(state.record_origin)
+  state.record_origin = nil
+
+  if path and fs.exists(path) then
+    fs.unlink(path)
+  end
+
+  require("s2t.ui.notify").info("Recording cancelled")
 end
 
 function M.toggle_record()
@@ -276,51 +372,7 @@ function M.toggle_record()
         end)
       end
     end)
-
-    return
   end
-
-  local rec = state.recording
-  state.recording = nil
-  close_recording_ui()
-  stop_timer(state.recording_timer)
-  state.recording_timer = nil
-
-  recorder.stop(rec)
-
-  local path = rec.path
-  log.info("Orchestrator", "recording stopped", {
-    audio_path = path,
-    job_id = rec.job and rec.job.id or nil,
-    pid = rec.job and rec.job.pid or nil,
-    exit_code = rec.exit_code,
-    exit_signal = rec.exit_signal,
-    stderr_lines = rec.stderr_lines and #rec.stderr_lines or 0,
-  })
-
-  wait_for_file_stable(path, function()
-    local stat = uv.fs_stat(path)
-    if not stat or stat.size == 0 then
-      local details = rec.stderr_lines and table.concat(rec.stderr_lines, "\n") or ""
-      close_transcribe_ui()
-      clear_origin(state.record_origin)
-      state.record_origin = nil
-      if vim.fn.has("mac") == 1 then
-        require("s2t.ui.notify").error(
-          "Recording failed. Check microphone permission for Neovim/Terminal (System Settings → Privacy & Security → Microphone)."
-        )
-      else
-        require("s2t.ui.notify").error("Recording failed. Check sox device/permission.")
-      end
-      if details ~= "" then
-        log.error("Recorder", "recording stderr", { stderr = details })
-      end
-      return
-    end
-    log.debug("Orchestrator", "recording file ready", { audio_path = path, size = stat.size })
-    M.transcribe_wav(path, { origin = state.record_origin })
-    state.record_origin = nil
-  end)
 end
 
 function M.transcribe_last()
@@ -682,7 +734,7 @@ function M.cancel()
   })
 
   if state.recording then
-    M.toggle_record()
+    M.cancel_recording()
     return
   end
 

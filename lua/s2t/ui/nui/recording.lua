@@ -39,19 +39,25 @@ function M.open(opts)
     "  Duration: 0.0s",
     "  Size: 0 KB",
     "",
-    "  Press q to stop",
+    "  Press q to transcribe | ESC to cancel",
     "",
   }
   set_lines(popup.bufnr, lines)
 
-  local function stop()
+  local function stop_and_transcribe()
     if opts.on_stop then
       opts.on_stop()
     end
   end
 
-  vim.keymap.set("n", "q", stop, { buffer = popup.bufnr, nowait = true, silent = true })
-  vim.keymap.set({ "n", "i" }, "<Esc>", stop, { buffer = popup.bufnr, nowait = true, silent = true })
+  local function cancel_recording()
+    if opts.on_cancel then
+      opts.on_cancel()
+    end
+  end
+
+  vim.keymap.set("n", "q", stop_and_transcribe, { buffer = popup.bufnr, nowait = true, silent = true })
+  vim.keymap.set({ "n", "i" }, "<Esc>", cancel_recording, { buffer = popup.bufnr, nowait = true, silent = true })
 
   popup:on(event.BufLeave, function()
     -- keep recording running; just close UI
