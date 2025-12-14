@@ -141,7 +141,7 @@ local function wait_for_file_stable(path, cb)
   local tries = 0
   local last_size = -1
   local timer = uv.new_timer()
-  timer:start(0, 80, function()
+  timer:start(0, 50, function()
     tries = tries + 1
     local stat = uv.fs_stat(path)
     local size = stat and stat.size or -1
@@ -151,7 +151,7 @@ local function wait_for_file_stable(path, cb)
       return
     end
     last_size = size
-    if tries >= 30 then
+    if tries >= 50 then
       stop_timer(timer)
       vim.schedule(cb)
     end
@@ -265,7 +265,7 @@ function M.toggle_record()
     start_recording_ui()
 
     state.recording_timer = uv.new_timer()
-    state.recording_timer:start(0, 100, function()
+    state.recording_timer:start(0, 500, function()
       if not state.recording then
         return
       end

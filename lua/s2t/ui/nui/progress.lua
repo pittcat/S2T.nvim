@@ -8,6 +8,13 @@ local function set_lines(bufnr, lines)
   vim.api.nvim_buf_set_option(bufnr, "modifiable", false)
 end
 
+-- 增量更新：只更新指定行
+local function update_line(bufnr, line_num, text)
+  vim.api.nvim_buf_set_option(bufnr, "modifiable", true)
+  vim.api.nvim_buf_set_lines(bufnr, line_num, line_num + 1, false, { text })
+  vim.api.nvim_buf_set_option(bufnr, "modifiable", false)
+end
+
 function M.open()
   local popup = Popup({
     relative = "editor",
@@ -28,6 +35,7 @@ function M.open()
 
   local status = "Waiting…"
   local last_partial = ""
+  local last_header = "  Partial:"
 
   local function render(header)
     local body = {}
@@ -43,17 +51,23 @@ function M.open()
     }
     vim.list_extend(lines, body)
     set_lines(popup.bufnr, lines)
+    last_header = header or "  Partial:"
   end
 
   render()
 
   local function set_status(msg)
     status = msg
-    render()
+    -- 增量更新：仅更新状态行（第 2 行，索引为 1）
+    update_line(popup.bufnr, 1, string.format("  Status: %s", status))
   end
 
   local function update_partial(text)
+    if last_partial == text then
+      return
+    end
     last_partial = text or ""
+    -- 部分文本变化时需要全量更新
     render("  Partial:")
   end
 

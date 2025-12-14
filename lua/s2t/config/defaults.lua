@@ -36,7 +36,7 @@ function M.get()
     },
     audio = {
       sox = "sox",
-      segment_duration_ms = 200,
+      segment_duration_ms = 100,
       sample_rate = 16000,
       channels = 1,
       bit_depth = 16,
