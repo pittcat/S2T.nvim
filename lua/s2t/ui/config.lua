@@ -12,7 +12,7 @@ local TEMPLATE = [[{
   },
   "deepseek": {
     "apiKey": "YOUR_DEEPSEEK_API_KEY",
-    "model": "deepseek-chat",
+    "model": "deepseek-coder",
     "baseUrl": "https://api.deepseek.com/v1"
   }
 }

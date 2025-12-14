@@ -117,10 +117,13 @@ local PHONETIC_TERM_MAPPINGS = {
 }
 
 local CASE_SENSITIVE_TERMS = {
+  "Python",
+  "Rust",
   "JavaScript",
   "TypeScript",
   "GitHub",
   "GitLab",
+  "CSV",
   "MySQL",
   "PostgreSQL",
   "MongoDB",
@@ -278,4 +281,3 @@ function M.correct(text)
 end
 
 return M
-

@@ -67,7 +67,7 @@ Credentials file (speech2text-compatible):
   Format:
     {
       "doubao": { "appKey": "...", "accessToken": "...", "secretKey": "..." },
-      "deepseek": { "apiKey": "...", "model": "deepseek-chat", "baseUrl": "https://api.deepseek.com/v1" }
+      "deepseek": { "apiKey": "...", "model": "deepseek-coder", "baseUrl": "https://api.deepseek.com/v1" }
     }
 
 Environment variables:

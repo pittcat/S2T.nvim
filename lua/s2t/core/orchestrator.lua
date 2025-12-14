@@ -409,10 +409,10 @@ function M.transcribe_wav(path, opts)
         local ok_provider, provider = pcall(require, "s2t.ai.provider")
         local provider_key = ok_provider and provider.get_default_provider() or nil
         if provider_key == "deepseek" and cfg.deepseek and cfg.deepseek.enabled then
-          polish_model = string.format("DeepSeek %s", cfg.deepseek.model or "deepseek-chat")
+          polish_model = string.format("DeepSeek %s", cfg.deepseek.model or "deepseek-coder")
         elseif not provider_key then
           if cfg.deepseek and cfg.deepseek.enabled then
-            polish_model = string.format("DeepSeek %s", cfg.deepseek.model or "deepseek-chat")
+            polish_model = string.format("DeepSeek %s", cfg.deepseek.model or "deepseek-coder")
           end
         end
         local model_info = polish_model and string.format("[polish:%s]", polish_model) or "[polish:unset]"

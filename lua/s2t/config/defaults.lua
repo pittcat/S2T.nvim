@@ -62,7 +62,7 @@ function M.get()
       enabled = true,
       api_key = nil,
       base_url = "https://api.deepseek.com/v1",
-      model = "deepseek-chat",
+      model = "deepseek-coder",
       temperature = 0.7,
       max_tokens = 0,
     },
