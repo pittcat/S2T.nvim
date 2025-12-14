@@ -66,14 +66,6 @@ function M.get()
       temperature = 0.7,
       max_tokens = 0,
     },
-    minimax = {
-      enabled = false,
-      api_key = nil,
-      base_url = "https://api.minimaxi.com/anthropic",
-      model = "MiniMax-M2",
-      temperature = 0.7,
-      max_tokens = 2048,
-    },
     history = {
       max_items = 500,
       delete_audio_on_item_delete = true,

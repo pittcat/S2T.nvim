@@ -31,17 +31,6 @@ function M.validate_config(cfg)
     end
   end
 
-  if cfg.minimax then
-    if cfg.minimax.api_key ~= nil and not is_nonempty_string(cfg.minimax.api_key) then
-      table.insert(errors, "minimax.api_key must be a non-empty string")
-    end
-    if cfg.minimax.base_url ~= nil and not is_nonempty_string(cfg.minimax.base_url) then
-      table.insert(errors, "minimax.base_url must be a non-empty string")
-    end
-    if cfg.minimax.model ~= nil and not is_nonempty_string(cfg.minimax.model) then
-      table.insert(errors, "minimax.model must be a non-empty string")
-    end
-  end
 
   if cfg.system_notify then
     if cfg.system_notify.backend ~= nil and not is_nonempty_string(cfg.system_notify.backend) then

@@ -410,13 +410,9 @@ function M.transcribe_wav(path, opts)
         local provider_key = ok_provider and provider.get_default_provider() or nil
         if provider_key == "deepseek" and cfg.deepseek and cfg.deepseek.enabled then
           polish_model = string.format("DeepSeek %s", cfg.deepseek.model or "deepseek-chat")
-        elseif provider_key == "minimax" and cfg.minimax and cfg.minimax.enabled then
-          polish_model = string.format("MiniMax %s", cfg.minimax.model or "MiniMax-M2")
         elseif not provider_key then
           if cfg.deepseek and cfg.deepseek.enabled then
             polish_model = string.format("DeepSeek %s", cfg.deepseek.model or "deepseek-chat")
-          elseif cfg.minimax and cfg.minimax.enabled then
-            polish_model = string.format("MiniMax %s", cfg.minimax.model or "MiniMax-M2")
           end
         end
         local model_info = polish_model and string.format("[polish:%s]", polish_model) or "[polish:unset]"
@@ -552,7 +548,6 @@ function M._polish_vibe(text, target, meta)
 
   local provider_names = {
     deepseek = "DeepSeek",
-    minimax = "MiniMax",
   }
   local provider_name = provider_names[selected_provider] or selected_provider
 

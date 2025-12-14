@@ -52,7 +52,6 @@ Neovim 内一键录音（SoX）→ 豆包 ASR 转写（Python bridge）→（可
 - `S2T_DOUBAO_APP_KEY` / `S2T_DOUBAO_ACCESS_KEY`
 - `S2T_DOUBAO_SECRET_KEY`（当前不使用，仅用于与 speech2text 配置对齐）
 - `S2T_DEEPSEEK_API_KEY` / `S2T_DEEPSEEK_BASE_URL` / `S2T_DEEPSEEK_MODEL`
-- `S2T_MINIMAX_API_KEY` / `S2T_MINIMAX_BASE_URL` / `S2T_MINIMAX_MODEL`
 
 ## credentials.json 格式
 
@@ -63,8 +62,7 @@ Neovim 内一键录音（SoX）→ 豆包 ASR 转写（Python bridge）→（可
 ```json
 {
   "doubao": { "appKey": "...", "accessToken": "...", "secretKey": "..." },
-  "deepseek": { "apiKey": "...", "model": "deepseek-chat", "baseUrl": "https://api.deepseek.com/v1" },
-  "minimax": { "apiKey": "...", "model": "MiniMax-M2", "baseUrl": "https://api.minimaxi.com/anthropic" }
+  "deepseek": { "apiKey": "...", "model": "deepseek-chat", "baseUrl": "https://api.deepseek.com/v1" }
 }
 ```
 

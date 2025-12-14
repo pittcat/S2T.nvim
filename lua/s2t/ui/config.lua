@@ -14,11 +14,6 @@ local TEMPLATE = [[{
     "apiKey": "YOUR_DEEPSEEK_API_KEY",
     "model": "deepseek-chat",
     "baseUrl": "https://api.deepseek.com/v1"
-  },
-  "minimax": {
-    "apiKey": "YOUR_MINIMAX_API_KEY",
-    "model": "MiniMax-M2",
-    "baseUrl": "https://api.minimaxi.com/anthropic"
   }
 }
 ]]

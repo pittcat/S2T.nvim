@@ -67,8 +67,7 @@ Credentials file (speech2text-compatible):
   Format:
     {
       "doubao": { "appKey": "...", "accessToken": "...", "secretKey": "..." },
-      "deepseek": { "apiKey": "...", "model": "deepseek-chat", "baseUrl": "https://api.deepseek.com/v1" },
-      "minimax": { "apiKey": "...", "model": "MiniMax-M2", "baseUrl": "https://api.minimaxi.com/anthropic" }
+      "deepseek": { "apiKey": "...", "model": "deepseek-chat", "baseUrl": "https://api.deepseek.com/v1" }
     }
 
 Environment variables:
@@ -78,9 +77,6 @@ Environment variables:
   S2T_DEEPSEEK_API_KEY
   S2T_DEEPSEEK_BASE_URL
   S2T_DEEPSEEK_MODEL
-  S2T_MINIMAX_API_KEY
-  S2T_MINIMAX_BASE_URL
-  S2T_MINIMAX_MODEL
 
 System notifications (macOS):
   - config.json -> "system_notify": { "enabled": true, "backend": "terminal-notifier",

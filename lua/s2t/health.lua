@@ -67,15 +67,6 @@ function M.check()
     health.info("DeepSeek disabled in config")
   end
 
-  if cfg.minimax.enabled then
-    if cfg.minimax.api_key then
-      health.ok("MiniMax API key configured")
-    else
-      health.warn("MiniMax API key missing (run :S2TConfig)")
-    end
-  else
-    health.info("MiniMax disabled in config")
-  end
 
   if cfg.paths and cfg.paths.credentials_file then
     health.info("credentials.json: " .. cfg.paths.credentials_file)

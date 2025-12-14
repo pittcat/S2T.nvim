@@ -1,5 +1,4 @@
 local deepseek = require("s2t.ai.deepseek")
-local minimax = require("s2t.ai.minimax")
 
 local M = {}
 
@@ -9,8 +8,6 @@ local function is_available(provider)
   local cfg = require("s2t.config").get()
   if provider == "deepseek" then
     return cfg.deepseek and cfg.deepseek.enabled and cfg.deepseek.api_key and cfg.deepseek.api_key ~= ""
-  elseif provider == "minimax" then
-    return cfg.minimax and cfg.minimax.enabled and cfg.minimax.api_key and cfg.minimax.api_key ~= ""
   end
   return false
 end
@@ -20,9 +17,6 @@ local function available_providers()
   local list = {}
   if cfg.deepseek and cfg.deepseek.enabled and cfg.deepseek.api_key then
     table.insert(list, { key = "deepseek", name = "DeepSeek", description = "DeepSeek API" })
-  end
-  if cfg.minimax and cfg.minimax.enabled and cfg.minimax.api_key then
-    table.insert(list, { key = "minimax", name = "MiniMax", description = "MiniMax API" })
   end
   return list
 end
@@ -42,7 +36,7 @@ end
 function M.select_provider_interactive()
   local avail = available_providers()
   if #avail == 0 then
-    require("s2t.ui.notify").error("No AI providers available. Configure DeepSeek or MiniMax in credentials.json")
+    require("s2t.ui.notify").error("No AI providers available. Configure DeepSeek in credentials.json")
     return nil
   end
 
@@ -72,7 +66,7 @@ function M.select_provider_interactive()
 end
 
 local function ensure_provider(provider)
-  if provider == "deepseek" or provider == "minimax" then
+  if provider == "deepseek" then
     if not is_available(provider) then
       error(string.format("Provider '%s' is not available. Configure credentials and enable it.", provider))
     end
@@ -84,14 +78,12 @@ end
 function M.process_text(text, provider, options)
   local chosen = provider or M.get_default_provider()
   if not chosen then
-    error("No AI providers available. Please configure DeepSeek or MiniMax in credentials.json")
+    error("No AI providers available. Please configure DeepSeek in credentials.json")
   end
   ensure_provider(chosen)
 
   if chosen == "deepseek" then
     return deepseek.process_text(text, options)
-  elseif chosen == "minimax" then
-    return minimax.process_text(text, options)
   end
 
   error("Unsupported provider: " .. tostring(chosen))

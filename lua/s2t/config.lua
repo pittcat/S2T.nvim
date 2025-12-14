@@ -57,14 +57,6 @@ local function map_credentials(data)
     }
   end
 
-  local minimax = data.minimax
-  if type(minimax) == "table" then
-    out.minimax = {
-      api_key = minimax.api_key or minimax.apiKey or nil,
-      model = minimax.model or nil,
-      base_url = minimax.base_url or minimax.baseUrl or nil,
-    }
-  end
 
   return out
 end
@@ -81,20 +73,12 @@ local function env_overrides()
       base_url = os.getenv("S2T_DEEPSEEK_BASE_URL") or os.getenv("DEEPSEEK_BASE_URL"),
       model = os.getenv("S2T_DEEPSEEK_MODEL") or os.getenv("DEEPSEEK_MODEL"),
     },
-    minimax = {
-      api_key = os.getenv("S2T_MINIMAX_API_KEY") or os.getenv("MINIMAX_API_KEY"),
-      base_url = os.getenv("S2T_MINIMAX_BASE_URL") or os.getenv("MINIMAX_BASE_URL"),
-      model = os.getenv("S2T_MINIMAX_MODEL") or os.getenv("MINIMAX_MODEL"),
-    },
   }
 end
 
 local function normalize(cfg)
   if cfg.deepseek and cfg.deepseek.base_url then
     cfg.deepseek.base_url = cfg.deepseek.base_url:gsub("/+$", "")
-  end
-  if cfg.minimax and cfg.minimax.base_url then
-    cfg.minimax.base_url = cfg.minimax.base_url:gsub("/+$", "")
   end
   return cfg
 end
@@ -108,9 +92,6 @@ local function strip_secrets(cfg)
   end
   if out.deepseek then
     out.deepseek.api_key = nil
-  end
-  if out.minimax then
-    out.minimax.api_key = nil
   end
   return out
 end
