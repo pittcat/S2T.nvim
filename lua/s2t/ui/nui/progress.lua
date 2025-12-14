@@ -26,7 +26,7 @@ function M.open()
   vim.api.nvim_buf_set_option(popup.bufnr, "bufhidden", "wipe")
   vim.api.nvim_buf_set_option(popup.bufnr, "modifiable", false)
 
-  local status = "等待中…"
+  local status = "Waiting…"
   local last_partial = ""
 
   local function render(header)
@@ -59,7 +59,7 @@ function M.open()
 
   local function update_final(text)
     last_partial = text or ""
-    status = "完成"
+    status = "Done"
     render("  ✓ Final:")
     vim.defer_fn(function()
       if popup and popup.winid and vim.api.nvim_win_is_valid(popup.winid) then

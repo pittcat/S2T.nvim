@@ -25,7 +25,7 @@ end
 
 local function format_line(item)
   local ts = item.timestamp and os.date("%Y-%m-%d %H:%M", item.timestamp) or "unknown"
-  local task = item.task_type or "原始"
+  local task = item.task_type or "raw"
   local title = item.title or ""
   local provider = item.provider or ""
   local duration = item.duration and string.format("%.1fs", item.duration) or nil
@@ -67,7 +67,7 @@ function M.show()
       local parts = {
         item.text or "",
         "",
-        string.format("Task: %s", item.task_type or "原始"),
+        string.format("Task: %s", item.task_type or "raw"),
         string.format("Provider: %s", item.provider or ""),
       }
       if item.language then

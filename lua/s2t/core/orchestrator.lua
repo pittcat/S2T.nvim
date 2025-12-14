@@ -350,7 +350,7 @@ function M.transcribe_wav(path, opts)
   state.transcribe_cancelled = false
   start_transcribe_ui()
   if state.transcribe_ui and state.transcribe_ui.set_status then
-    state.transcribe_ui.set_status("正在启动转写…")
+    state.transcribe_ui.set_status("Starting transcription…")
   end
 
   local cfg = require("s2t.config").get()
@@ -378,7 +378,7 @@ function M.transcribe_wav(path, opts)
       local item = history.add({
         text = text,
         provider = "doubao",
-        task_type = "原始",
+        task_type = "raw",
         language = cfg.doubao.language,
         duration = metadata and metadata.duration or nil,
         audio_path = cfg.audio.save_audio_files and path or nil,
@@ -566,7 +566,7 @@ function M._polish_vibe(text, target, meta)
 
   local ok, status = pcall(require, "s2t.ui.nui.status")
   if ok then
-    state.deepseek_ui = status.open({ title = provider_name, status = "正在处理…" })
+    state.deepseek_ui = status.open({ title = provider_name, status = "Processing…" })
   else
     require("s2t.ui.notify").info(string.format("%s processing…", provider_name))
   end

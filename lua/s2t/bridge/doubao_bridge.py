@@ -368,9 +368,9 @@ def main():
             "X-Api-Request-Id": args.request_id,
         }
 
-        emit_status("正在连接到豆包服务器...")
+        emit_status("Connecting to Doubao server...")
         ws = ws_connect(args.url, headers, timeout=10.0)
-        emit_status("连接成功，正在发送配置...")
+        emit_status("Connected, sending configuration...")
 
         request_cfg = {
             "user": {"uid": "demo_uid"},
@@ -392,7 +392,7 @@ def main():
         payload_cfg = gzip.compress(json.dumps(request_cfg).encode("utf-8"))
         ws.send_binary(build_message(header_cfg, seq, payload_cfg))
 
-        emit_status("配置已发送，正在转写音频...")
+        emit_status("Config sent, transcribing audio...")
 
         seq += 1
         segment_size = int((16000 * args.segment_ms * 2) / 1000)

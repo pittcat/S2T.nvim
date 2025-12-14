@@ -76,13 +76,13 @@ def main():
         os.environ["ANTHROPIC_BASE_URL"] = args.base_url
         os.environ["ANTHROPIC_API_KEY"] = args.api_key
 
-        emit_status(f"正在使用 {args.model} 处理文本...")
+        emit_status(f"Using {args.model} to process text...")
 
         client = anthropic.Anthropic()
 
         messages = build_messages(args.text, args.task, args.custom_prompt)
 
-        emit_status("正在调用 MiniMax API...")
+        emit_status("Calling MiniMax API...")
 
         message = client.messages.create(
             model=args.model,
@@ -101,7 +101,7 @@ def main():
             emit_error("Empty response from MiniMax API")
             return 1
 
-        emit_status("处理完成")
+        emit_status("Processing complete")
 
         emit_final(
             result_text,

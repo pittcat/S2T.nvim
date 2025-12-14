@@ -154,10 +154,10 @@ function M.transcription_result(ok, ctx)
   local title = opts.title_prefix or "S2T.nvim"
   local message
   if ok then
-    message = "S2T 转写完成"
+    message = "S2T transcription completed"
   else
-    local err_msg = ctx.error and tostring(ctx.error) or "转写失败"
-    message = "S2T 转写失败: " .. err_msg
+    local err_msg = ctx.error and tostring(ctx.error) or "Transcription failed"
+    message = "S2T transcription failed: " .. err_msg
   end
 
   if opts.include_path and ctx.path then
