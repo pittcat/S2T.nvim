@@ -32,7 +32,7 @@ function M.open(opts)
     },
     enter = true,
     focusable = true,
-    win_options = { winblend = 5 },
+    win_options = { winblend = 5, wrap = true, linebreak = true, breakindent = true },
   })
 
   popup:mount()

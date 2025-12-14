@@ -17,14 +17,14 @@ function M.open(opts)
 
   local original_popup = Popup({
     border = { style = "rounded", text = { top = opts.original_title or " Original ", top_align = "center" } },
-    win_options = { winblend = 5 },
+    win_options = { winblend = 5, wrap = true, linebreak = true, breakindent = true },
   })
 
   local result_popup = Popup({
     border = { style = "rounded", text = { top = opts.result_title or " Result ", top_align = "center" } },
     enter = true,
     focusable = true,
-    win_options = { winblend = 5 },
+    win_options = { winblend = 5, wrap = true, linebreak = true, breakindent = true },
   })
 
   local layout = Layout(
