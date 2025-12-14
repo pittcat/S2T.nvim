@@ -403,17 +403,40 @@ function M.transcribe_wav(path, opts)
       local origin = state.transcribe_origin
       state.transcribe_origin = nil
 
-      local ok_confirm, confirm = pcall(require, "s2t.ui.nui.confirm")
+      local ok_confirm, confirm_mod = pcall(require, "s2t.ui.nui.confirm")
       if ok_confirm then
-        confirm.open({
-          title = " Transcription (Enter paste, y copy, q cancel) ",
+        local polish_model
+        local ok_provider, provider = pcall(require, "s2t.ai.provider")
+        local provider_key = ok_provider and provider.get_default_provider() or nil
+        if provider_key == "deepseek" and cfg.deepseek and cfg.deepseek.enabled then
+          polish_model = string.format("DeepSeek %s", cfg.deepseek.model or "deepseek-chat")
+        elseif provider_key == "minimax" and cfg.minimax and cfg.minimax.enabled then
+          polish_model = string.format("MiniMax %s", cfg.minimax.model or "MiniMax-M2")
+        elseif not provider_key then
+          if cfg.deepseek and cfg.deepseek.enabled then
+            polish_model = string.format("DeepSeek %s", cfg.deepseek.model or "deepseek-chat")
+          elseif cfg.minimax and cfg.minimax.enabled then
+            polish_model = string.format("MiniMax %s", cfg.minimax.model or "MiniMax-M2")
+          end
+        end
+        local model_info = polish_model and string.format("[polish:%s]", polish_model) or "[polish:unset]"
+
+        local confirm_ui
+        confirm_ui = confirm_mod.open({
+          title = string.format(" Trans (Enter paste | y copy | p polish | q cancel) %s ", model_info),
           text = text,
           on_accept = function(final_text)
+            confirm_ui.close()
             paste_to_origin(origin, final_text)
             clear_origin(origin)
             require("s2t.ui.notify").info("S2T pasted")
           end,
+          on_polish = function(final_text)
+            confirm_ui.close()
+            M._polish_vibe(final_text, { type = "cursor" }, { origin = origin, source_history_id = state.last_history_id })
+          end,
           on_cancel = function()
+            confirm_ui.close()
             clear_origin(origin)
             require("s2t.ui.notify").info("Canceled")
           end,
@@ -421,7 +444,7 @@ function M.transcribe_wav(path, opts)
         return
       end
 
-      vim.ui.select({ "Paste", "Copy", "Cancel" }, { prompt = "Transcription ready> " }, function(choice)
+      vim.ui.select({ "Paste", "Copy", "Polish", "Cancel" }, { prompt = "Transcription ready (p=polish)> " }, function(choice)
         if choice == "Paste" then
           paste_to_origin(origin, text)
           clear_origin(origin)
@@ -433,6 +456,11 @@ function M.transcribe_wav(path, opts)
           buffer.yank_to_register("+", text)
           clear_origin(origin)
           require("s2t.ui.notify").info("Copied to clipboard")
+          return
+        end
+
+        if choice == "Polish" then
+          M._polish_vibe(text, { type = "cursor" }, { origin = origin, source_history_id = state.last_history_id })
           return
         end
 

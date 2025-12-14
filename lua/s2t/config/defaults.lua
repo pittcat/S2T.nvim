@@ -14,7 +14,6 @@ function M.get()
       credentials_file = fs.join(base_dir, "credentials.json"),
       history_file = fs.join(base_dir, "history.json"),
       prompts_file = fs.join(base_dir, "prompts.json"),
-      dictionary_file = fs.join(base_dir, "dictionary.json"),
       audio_dir = fs.join(base_dir, "audio"),
       logs_dir = fs.join(base_dir, "logs"),
       log_file = fs.join(base_dir, "logs", "s2t.log"),

@@ -42,7 +42,7 @@ function M.check()
   if has_module("fzf-lua") then
     health.ok("fzf-lua installed")
   else
-    health.warn("fzf-lua not installed (history/dictionary/logs UI disabled)")
+    health.warn("fzf-lua not installed (history/logs UI disabled)")
   end
 
   if has_module("nui.popup") and has_module("nui.layout") then

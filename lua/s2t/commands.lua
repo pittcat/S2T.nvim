@@ -30,10 +30,6 @@ function M.register()
     require("s2t.core.orchestrator").polish_interactive()
   end, { desc = "S2T: polish/transform text via DeepSeek" })
 
-  vim.api.nvim_create_user_command("S2TDictionary", function()
-    require("s2t.ui.fzf").manage_dictionary()
-  end, { desc = "S2T: manage term dictionary" })
-
   vim.api.nvim_create_user_command("S2TLogs", function()
     require("s2t.ui.fzf").view_logs()
   end, { desc = "S2T: view logs" })

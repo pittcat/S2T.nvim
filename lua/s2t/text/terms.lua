@@ -1,4 +1,3 @@
-local dict = require("s2t.store.dictionary")
 local log = require("s2t.util.log")
 
 local M = {}
@@ -263,11 +262,6 @@ end
 
 function M.correct(text)
   local out = text or ""
-
-  local custom = dict.get_mappings()
-  for wrong, correct in pairs(custom) do
-    out = sub(out, "\\c\\V" .. esc_v(wrong), correct)
-  end
 
   for wrong, correct in pairs(PHONETIC_TERM_MAPPINGS) do
     out = sub(out, "\\c\\V" .. esc_v(wrong), correct)
