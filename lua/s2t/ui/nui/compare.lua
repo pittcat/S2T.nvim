@@ -22,7 +22,7 @@ function M.open(opts)
 
   local result_popup = Popup({
     border = { style = "rounded", text = { top = opts.result_title or " Result ", top_align = "center" } },
-    enter = true,
+    enter = opts.enter ~= nil and opts.enter or true,
     focusable = true,
     win_options = { winblend = 5, wrap = true, linebreak = true, breakindent = true },
   })
