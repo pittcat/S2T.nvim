@@ -67,7 +67,8 @@ Credentials file (speech2text-compatible):
   Format:
     {
       "doubao": { "appKey": "...", "accessToken": "...", "secretKey": "..." },
-      "deepseek": { "apiKey": "...", "model": "deepseek-chat", "baseUrl": "https://api.deepseek.com/v1" }
+      "deepseek": { "apiKey": "...", "model": "deepseek-chat", "baseUrl": "https://api.deepseek.com/v1" },
+      "minimax": { "apiKey": "...", "model": "MiniMax-M2", "baseUrl": "https://api.minimaxi.com/anthropic" }
     }
 
 Environment variables:
@@ -77,6 +78,15 @@ Environment variables:
   S2T_DEEPSEEK_API_KEY
   S2T_DEEPSEEK_BASE_URL
   S2T_DEEPSEEK_MODEL
+  S2T_MINIMAX_API_KEY
+  S2T_MINIMAX_BASE_URL
+  S2T_MINIMAX_MODEL
+
+System notifications (macOS):
+  - config.json -> "system_notify": { "enabled": true, "backend": "terminal-notifier",
+    "sound": "Glass", "title_prefix": "S2T.nvim", "include_path": false }
+  - 默认仅 macOS 自动启用；依赖 terminal-notifier（优先）或 osascript。
+  - 转写完成/失败后会发送系统通知；可在 config.json 关闭。
 
 ==============================================================================
 vim:tw=78:ts=2:ft=help:norl:

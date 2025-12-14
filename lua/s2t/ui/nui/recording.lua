@@ -51,7 +51,7 @@ function M.open(opts)
   end
 
   vim.keymap.set("n", "q", stop, { buffer = popup.bufnr, nowait = true, silent = true })
-  vim.keymap.set("n", "<Esc>", stop, { buffer = popup.bufnr, nowait = true, silent = true })
+  vim.keymap.set({ "n", "i" }, "<Esc>", stop, { buffer = popup.bufnr, nowait = true, silent = true })
 
   popup:on(event.BufLeave, function()
     -- keep recording running; just close UI

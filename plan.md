@@ -375,9 +375,8 @@ nvim/
 |------|------|---------|
 | `:S2TRecord` | 开始/停止录音（同一命令切换状态） | nui.nvim 浮窗显示状态 |
 | `:S2TTranscribeLast` | 对最近一次音频重新转写 | nui.nvim 进度显示 |
-| `:S2TPolish` | 对当前选区/当前行/最近转写结果进行润色 | fzf-lua 选择任务 → nui.nvim 对比结果 |
+| `:S2TPolish` | 对当前选区/当前行/最近转写结果进行处理（默认 vibe coding） | nui.nvim 对比结果 |
 | `:S2THistory` | 打开历史列表 | fzf-lua |
-| `:S2TPrompts` | 管理自定义提示词 | fzf-lua |
 | `:S2TDictionary` | 管理自定义术语词典 | fzf-lua |
 | `:S2TLogs` | 打开日志/最近错误 | fzf-lua |
 | `:S2TConfig` | 配置向导（输入/校验/保存） | nui.nvim 输入框 |
@@ -402,7 +401,7 @@ nvim/
 |------|------|------|
 | `Enter` | 插入到光标处 | 默认行为 |
 | `Ctrl-y` | 复制到系统剪贴板 | 或指定寄存器 |
-| `Ctrl-p` | 执行润色 | 选择任务 → 选择提示词 → 预览结果 |
+| `Ctrl-p` | 执行处理 | 默认 vibe coding → 预览结果 |
 | `Ctrl-r` | 重新转写 | 可修改语言/提示词/术语设置 |
 | `Ctrl-d` | 删除 | 含关联音频清理 |
 | `Ctrl-v` | 垂直分割预览 | 查看完整内容 |

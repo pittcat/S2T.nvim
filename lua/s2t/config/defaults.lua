@@ -67,12 +67,35 @@ function M.get()
       temperature = 0.7,
       max_tokens = 0,
     },
+    minimax = {
+      enabled = false,
+      api_key = nil,
+      base_url = "https://api.minimaxi.com/anthropic",
+      model = "MiniMax-M2",
+      temperature = 0.7,
+      max_tokens = 2048,
+    },
     history = {
       max_items = 500,
       delete_audio_on_item_delete = true,
     },
     prompts = {
       default_key = "general",
+    },
+    system_notify = {
+      enabled = vim.fn.has("mac") == 1,
+      backend = "terminal-notifier",
+      sound = "Glass",
+      title_prefix = "S2T.nvim",
+      include_path = false,
+      speak = false,
+      voice = nil,
+      terminal_notifier = {
+        ignore_dnd = true,
+        sender = "com.apple.Terminal",
+        group = "s2t.nvim",
+        activate = "com.apple.Terminal",
+      },
     },
   }
 end

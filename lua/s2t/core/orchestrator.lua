@@ -4,6 +4,7 @@ local deepseek = require("s2t.ai.deepseek")
 local buffer = require("s2t.util.buffer")
 local fs = require("s2t.util.fs")
 local log = require("s2t.util.log")
+local system_notify = require("s2t.ui.system_notify")
 local history = require("s2t.store.history")
 
 local uv = vim.uv or vim.loop
@@ -397,6 +398,8 @@ function M.transcribe_wav(path, opts)
         saved_audio = cfg.audio.save_audio_files and true or false,
       })
 
+      system_notify.transcription_result(true, { path = path })
+
       local origin = state.transcribe_origin
       state.transcribe_origin = nil
 
@@ -449,6 +452,7 @@ function M.transcribe_wav(path, opts)
       state.transcribe_origin = nil
       log.error("Orchestrator", "transcription error", { error = tostring(err) })
       require("s2t.ui.notify").error(tostring(err))
+      system_notify.transcription_result(false, { path = path, error = err })
     end,
   })
 end
@@ -508,27 +512,50 @@ function M._polish_vibe(text, target, meta)
   meta = meta or {}
   local task = "vibe coding"
 
-  log.info("Orchestrator", "deepseek flow start", { task = task, len = #text, source_history_id = meta.source_history_id })
+  local provider = require("s2t.ai.provider")
+  local selected_provider = provider.select_provider_interactive()
+  if not selected_provider then
+    clear_origin(meta.origin)
+    require("s2t.ui.notify").info("Canceled")
+    return
+  end
+
+  provider.set_default_provider(selected_provider)
+
+  local provider_names = {
+    deepseek = "DeepSeek",
+    minimax = "MiniMax",
+  }
+  local provider_name = provider_names[selected_provider] or selected_provider
+
+  log.info("Orchestrator", "ai processing start", {
+    provider = selected_provider,
+    provider_name = provider_name,
+    task = task,
+    len = #text,
+    source_history_id = meta.source_history_id,
+  })
 
   local ok, status = pcall(require, "s2t.ui.nui.status")
   if ok then
-    state.deepseek_ui = status.open({ title = "DeepSeek", status = "正在处理…" })
+    state.deepseek_ui = status.open({ title = provider_name, status = "正在处理…" })
   else
-    require("s2t.ui.notify").info("DeepSeek processing…")
+    require("s2t.ui.notify").info(string.format("%s processing…", provider_name))
   end
 
   state.deepseek_cancelled = false
   state.deepseek_origin = meta.origin
 
-  state.deepseek_job = deepseek.process_text(text, {
+  state.deepseek_job = provider.process_text(text, selected_provider, {
     task = task,
     on_success = function(result)
       state.deepseek_job = nil
       close_deepseek_ui()
 
-      log.info("Orchestrator", "deepseek success", {
+      log.info("Orchestrator", "ai processing success", {
+        provider = selected_provider,
         task = task,
-        input_len = result.preprocessed_text and #result.preprocessed_text or nil,
+        input_len = result.original_text and #result.original_text or nil,
         output_len = result.output_text and #result.output_text or nil,
         model = result.model,
       })
@@ -540,7 +567,7 @@ function M._polish_vibe(text, target, meta)
 
         local item = history.add({
           text = final_text,
-          provider = "deepseek",
+          provider = selected_provider,
           task_type = task,
           source_history_id = meta.source_history_id,
           metadata = {
@@ -551,7 +578,8 @@ function M._polish_vibe(text, target, meta)
         state.last_text = final_text
         state.last_history_id = item and item.id or nil
 
-        log.info("Orchestrator", "deepseek applied", {
+        log.info("Orchestrator", "ai processing applied", {
+          provider = selected_provider,
           task = task,
           history_id = state.last_history_id,
           output_len = #final_text,
@@ -569,7 +597,7 @@ function M._polish_vibe(text, target, meta)
       if ok2 then
         compare.open({
           original_title = " Original ",
-          result_title = " Result (Enter accept, y copy, q cancel) ",
+          result_title = string.format(" Result - %s (Enter accept, y copy, q cancel) ", provider_name),
           original = result.original_text,
           result = result.output_text,
           on_accept = finalize_accept,
@@ -581,7 +609,7 @@ function M._polish_vibe(text, target, meta)
       local ok_confirm, confirm = pcall(require, "s2t.ui.nui.confirm")
       if ok_confirm then
         confirm.open({
-          title = " DeepSeek (Enter paste, y copy, q cancel) ",
+          title = string.format(" %s (Enter paste, y copy, q cancel) ", provider_name),
           text = result.output_text,
           on_accept = finalize_accept,
           on_cancel = finalize_cancel,
@@ -589,7 +617,7 @@ function M._polish_vibe(text, target, meta)
         return
       end
 
-      vim.ui.select({ "Paste", "Copy", "Cancel" }, { prompt = "DeepSeek result> " }, function(choice2)
+      vim.ui.select({ "Paste", "Copy", "Cancel" }, { prompt = string.format("%s result> ", provider_name) }, function(choice2)
         if choice2 == "Paste" then
           finalize_accept(result.output_text)
           return
@@ -617,7 +645,7 @@ function M._polish_vibe(text, target, meta)
       end
       clear_origin(meta.origin)
       state.deepseek_origin = nil
-      log.error("Orchestrator", "deepseek error", { error = tostring(err) })
+      log.error("Orchestrator", "ai processing error", { provider = selected_provider, error = tostring(err) })
       require("s2t.ui.notify").error(tostring(err))
     end,
   })

@@ -11,7 +11,7 @@ S2T.nvim is a Neovim plugin for speech-to-text transcription and text polishing.
 ```
 ┌─────────────────────────────────────────────────────────────┐
 │                        UI Layer                             │
-│  fzf-lua: History/Prompts/Dictionary/Logs                   │
+│  fzf-lua: History/Dictionary/Logs                           │
 │  nui.nvim: Recording UI/Progress/Comparison/Config          │
 │  nvim-notify: Notifications (optional)                      │
 └─────────────────────────────────────────────────────────────┘
@@ -29,7 +29,6 @@ S2T.nvim is a Neovim plugin for speech-to-text transcription and text polishing.
 │  audio/recorder.lua     - SoX recording                     │
 │  ai/doubao.lua          - ASR service adapter               │
 │  ai/deepseek.lua        - Text processing                   │
-│  ai/prompts.lua         - Prompt management                 │
 │  store/history.lua      - History persistence               │
 │  store/dictionary.lua   - Term dictionary                   │
 │  text/terms.lua         - Programming term correction       │
@@ -63,10 +62,7 @@ S2T.nvim is a Neovim plugin for speech-to-text transcription and text polishing.
 - `:S2TCancel` - Cancel ongoing recording/transcribing/polishing
 
 ### Text Processing
-- `:S2TPolish` - Interactive text polishing via DeepSeek (selection/line/last result)
-  - Selects task type (润色/改写/纠错/翻译/扩写/缩写/学术润色/vibe coding)
-  - Selects prompt (built-in or custom)
-  - Shows comparison window (Enter to accept, y to copy, q to cancel)
+- `:S2TPolish` - DeepSeek vibe coding (selection/line/last result, paste confirmation)
 
 ### History & Management
 - `:S2THistory` - Browse/search transcription history (fzf-lua)
@@ -75,7 +71,6 @@ S2T.nvim is a Neovim plugin for speech-to-text transcription and text polishing.
   - Ctrl-p: polish text
   - Ctrl-r: re-transcribe
   - Ctrl-d: delete entry
-- `:S2TPrompts` - Manage custom prompts (fzf-lua)
 - `:S2TDictionary` - Manage term dictionary (fzf-lua)
 - `:S2TLogs` - View application logs (fzf-lua)
 - `:S2TConfig` - Configuration wizard (nui.nvim input)
@@ -132,7 +127,6 @@ S2T.nvim is a Neovim plugin for speech-to-text transcription and text polishing.
 stdpath("data")/s2t/
 ├── config.json              -- Configuration
 ├── history.json             -- Transcription history
-├── prompts.json             -- Custom prompts
 ├── dictionary.json          -- Term dictionary
 ├── logs/
 │   └── s2t.log             -- Application logs
@@ -161,7 +155,7 @@ stdpath("data")/s2t/
 - **curl** - HTTP requests to DeepSeek API
 
 ### Required Neovim Plugins
-- **ibhagwan/fzf-lua** - Fuzzy finder for history/prompts/dictionary/logs
+- **ibhagwan/fzf-lua** - Fuzzy finder for history/dictionary/logs
 - **MunifTanjim/nui.nvim** - Floating UI components
 
 ### Optional Neovim Plugins
