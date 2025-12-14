@@ -1,0 +1,268 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Project Overview
+
+S2T.nvim is a Neovim plugin for speech-to-text transcription and text polishing. It integrates SoX audio recording, Doubao ASR (via Python bridge), and optional DeepSeek text processing with a modern Neovim UI.
+
+## High-Level Architecture
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                        UI Layer                             │
+│  fzf-lua: History/Prompts/Dictionary/Logs                   │
+│  nui.nvim: Recording UI/Progress/Comparison/Config          │
+│  nvim-notify: Notifications (optional)                      │
+└─────────────────────────────────────────────────────────────┘
+                              ↓
+┌─────────────────────────────────────────────────────────────┐
+│                    Orchestrator (Lua)                       │
+│  lua/s2t/core/orchestrator.lua                              │
+│  - Records → Transcribes → Polishes workflow                │
+│  - State management (recording/transcribing/polishing)      │
+│  - Task cancellation                                        │
+└─────────────────────────────────────────────────────────────┘
+                              ↓
+┌─────────────────────────────────────────────────────────────┐
+│                    Business Logic (Lua)                     │
+│  audio/recorder.lua     - SoX recording                     │
+│  ai/doubao.lua          - ASR service adapter               │
+│  ai/deepseek.lua        - Text processing                   │
+│  ai/prompts.lua         - Prompt management                 │
+│  store/history.lua      - History persistence               │
+│  store/dictionary.lua   - Term dictionary                   │
+│  text/terms.lua         - Programming term correction       │
+│  text/sanitize.lua      - Text cleaning                     │
+└─────────────────────────────────────────────────────────────┘
+                              ↓
+┌─────────────────────────────────────────────────────────────┐
+│                  Bridge Layer                               │
+│  lua/s2t/bridge/doubao_bridge.py                            │
+│  - Python WebSocket client for Doubao ASR                   │
+│  - Binary protocol with GZIP compression                    │
+└─────────────────────────────────────────────────────────────┘
+```
+
+## Key Files and Directories
+
+- **plugin/s2t.lua** - Plugin entry point, calls `s2t.bootstrap()`
+- **lua/s2t/init.lua** - Bootstrap and setup functions
+- **lua/s2t/commands.lua** - All `:S2T*` command definitions
+- **lua/s2t/core/orchestrator.lua** - Main workflow coordinator (recording→transcribing→polishing)
+- **lua/s2t/config.lua** - Configuration management (loads defaults, merges file/env)
+- **lua/s2t/health.lua** - Health check implementation (`:checkhealth s2t`)
+- **lua/s2t/bridge/doubao_bridge.py** - Python WebSocket bridge for Doubao ASR
+- **doc/s2t.txt** - Vim help documentation
+
+## Common Commands
+
+### Recording & Transcription
+- `:S2TRecord` - Start/stop recording (toggles state, triggers transcription on stop)
+- `:S2TTranscribeLast` - Re-transcribe the last audio file
+- `:S2TCancel` - Cancel ongoing recording/transcribing/polishing
+
+### Text Processing
+- `:S2TPolish` - Interactive text polishing via DeepSeek (selection/line/last result)
+  - Selects task type (润色/改写/纠错/翻译/扩写/缩写/学术润色/vibe coding)
+  - Selects prompt (built-in or custom)
+  - Shows comparison window (Enter to accept, y to copy, q to cancel)
+
+### History & Management
+- `:S2THistory` - Browse/search transcription history (fzf-lua)
+  - Enter: insert at cursor
+  - Ctrl-y: copy to clipboard
+  - Ctrl-p: polish text
+  - Ctrl-r: re-transcribe
+  - Ctrl-d: delete entry
+- `:S2TPrompts` - Manage custom prompts (fzf-lua)
+- `:S2TDictionary` - Manage term dictionary (fzf-lua)
+- `:S2TLogs` - View application logs (fzf-lua)
+- `:S2TConfig` - Configuration wizard (nui.nvim input)
+
+### Debugging
+- `:S2TDebugOn` - Enable debug logging (creates `/tmp/speech-to-text-debug.flag`)
+- `:S2TDebugOff` - Disable debug logging
+
+## Configuration
+
+### Configuration File
+- Location: `stdpath('data')/s2t/config.json` (permissions: 0600)
+- Structure: Versioned config with deep merge of defaults + file + environment
+
+### Environment Variables
+- `S2T_DOUBAO_APP_KEY` / `S2T_DOUBAO_ACCESS_KEY` - Doubao credentials
+- `S2T_DEEPSEEK_API_KEY` - DeepSeek API key
+- `S2T_DEEPSEEK_BASE_URL` - DeepSeek API base URL (default: https://api.deepseek.com/v1)
+- `S2T_DEEPSEEK_MODEL` - DeepSeek model (default: deepseek-chat)
+
+### Key Configuration Options
+```lua
+{
+  audio = {
+    sox = "sox",              -- SoX executable
+    sample_rate = 16000,      -- Recording sample rate
+    channels = 1,             -- Mono recording
+    save_audio_files = true,  -- Preserve audio files
+    record_command = nil,     -- Custom recording command
+  },
+  doubao = {
+    app_key = nil,           -- Doubao app key
+    access_key = nil,        -- Doubao access key
+    language = "auto",       -- Recognition language
+  },
+  deepseek = {
+    enabled = true,
+    api_key = nil,           -- DeepSeek API key
+    model = "deepseek-chat",
+    temperature = 0.7,
+  },
+  output = {
+    insert = true,           -- Insert at cursor
+    replace_selection = false, -- Replace visual selection
+    yank = false,            -- Copy to register
+  }
+}
+```
+
+## Data Storage
+
+### File Structure
+```
+stdpath("data")/s2t/
+├── config.json              -- Configuration
+├── history.json             -- Transcription history
+├── prompts.json             -- Custom prompts
+├── dictionary.json          -- Term dictionary
+├── logs/
+│   └── s2t.log             -- Application logs
+└── audio/                   -- Saved audio files (if enabled)
+```
+
+### History Record Structure
+```json
+{
+  "id": "uuid",
+  "timestamp": "2024-01-15T14:30:22Z",
+  "text": "Original transcribed text",
+  "provider": "doubao",
+  "task_type": "原始/润色/改写/...",
+  "duration": 15.3,
+  "audio_path": "/path/to/file.wav",
+  "metadata": { ... }
+}
+```
+
+## Dependencies
+
+### Required System Dependencies
+- **sox** - Audio recording (16kHz/16bit/mono WAV)
+- **python3** - WebSocket bridge for Doubao
+- **curl** - HTTP requests to DeepSeek API
+
+### Required Neovim Plugins
+- **ibhagwan/fzf-lua** - Fuzzy finder for history/prompts/dictionary/logs
+- **MunifTanjim/nui.nvim** - Floating UI components
+
+### Optional Neovim Plugins
+- **rcarriga/nvim-notify** - Enhanced notifications
+
+### Dependency Checking
+Run `:checkhealth s2t` to verify all dependencies are installed and configured correctly.
+
+## Development Workflow
+
+### Bridge Pattern for ASR
+The Doubao ASR uses a **Python bridge** (`lua/s2t/bridge/doubao_bridge.py`) because:
+- WebSocket protocol with binary frames + GZIP compression is complex in pure Lua
+- Python has mature WebSocket/SSL libraries
+- Lua orchestrates the workflow, Python handles protocol details
+
+**Protocol Flow:**
+1. Lua spawns Python bridge with audio file path
+2. Python connects to `wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async`
+3. Python sends JSON config frame + binary audio frames
+4. Python receives partial/final results via WebSocket
+5. Python emits JSON lines to stdout (status/partial/final/error)
+6. Lua parses JSON and updates UI
+
+### UI Architecture
+- **fzf-lua** for list-based interactions (searchable, preview, actions)
+- **nui.nvim** for floating windows (recording status, progress, comparison)
+- **vim.notify** fallback if nui not available
+- **nvim-notify** fallback if installed
+
+### Orchestrator State Management
+The orchestrator (`lua/s2t/core/orchestrator.lua`) maintains state:
+- `recording` - Active recording session
+- `transcribe_job` - Active transcription job
+- `deepseek_job` - Active DeepSeek processing
+- Timers for UI updates (recording duration, etc.)
+- Cancellation support (SIGTERM to bridge/job)
+
+### Health Check Implementation
+See `lua/s2t/health.lua` for `:checkhealth s2t` implementation. Checks:
+- Neovim version (0.10+ recommended)
+- System dependencies (curl, sox, python3)
+- Plugin dependencies (fzf-lua, nui.nvim)
+- API credentials configuration
+
+## Key Implementation Details
+
+### Recording Workflow
+1. `:S2TRecord` → `orchestrator.toggle_record()`
+2. If not recording → start SoX, show recording UI, start timer
+3. If recording → stop SoX, wait for file stable, start transcription
+4. Transcription → spawn Python bridge with audio path
+5. Bridge emits status/partial/final via JSON lines
+6. Final result → insert/replace/yank per config, save to history
+
+### Polishing Workflow
+1. `:S2TPolish` → detect source (visual selection/current line/last result)
+2. Prompt for task type (润色/改写/纠错/翻译/etc.)
+3. Prompt for prompt (built-in or custom)
+4. Call DeepSeek API with retry strategy
+5. Show comparison window (original vs result)
+6. User accepts → apply to buffer, save to history
+
+### Configuration Loading Priority
+1. Defaults (`lua/s2t/config/defaults.lua`)
+2. Config file (`stdpath('data')/s2t/config.json`)
+3. Environment variables (S2T_* prefixes)
+4. Runtime setup() call
+
+### Error Handling
+- macOS microphone permission check (System Settings → Privacy & Security → Microphone)
+- Network timeout handling
+- Cancellation support (`:S2TCancel`)
+- Debug flag (`/tmp/speech-to-text-debug.flag`) enables detailed logging
+
+## Troubleshooting
+
+### Recording Issues
+- **macOS**: Check microphone permissions for Terminal/iTerm/Neovim
+- **Linux**: Check sox device availability (`sox -n` test)
+- Verify `audio.record_command` if using custom recorder
+
+### Transcription Issues
+- Check Doubao credentials (run `:S2TConfig`)
+- Verify Python bridge path (`bridge.script` in config)
+- Enable debug mode (`:S2TDebugOn`) and check logs
+
+### DeepSeek Issues
+- Check DeepSeek API key (`S2T_DEEPSEEK_API_KEY`)
+- Verify base URL (default: `https://api.deepseek.com/v1`)
+- Check model name (`deepseek-chat` or `deepseek-coder`)
+
+### Log Location
+- Application logs: `stdpath('data')/s2t/logs/s2t.log`
+- Debug mode flag: `/tmp/speech-to-text-debug.flag`
+
+## Vim Documentation
+
+Full documentation available via `:help s2t` after plugin is loaded. Source file: `doc/s2t.txt`
+
+## References
+
+- **README.md** - Installation and quick start guide
+- **plan.md** - Detailed development plan and architecture decisions

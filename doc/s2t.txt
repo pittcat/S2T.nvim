@@ -1,0 +1,82 @@
+*s2t.nvim*  Speech-to-text and polishing for Neovim
+
+==============================================================================
+INTRODUCTION                                                        *s2t*
+
+S2T.nvim provides:
+  - SoX recording
+  - Doubao ASR via a bundled python3 bridge
+  - Optional DeepSeek text processing (polish/rewrite/translate/...)
+  - History/dictionary/logs UI via fzf-lua
+  - Floating UI via nui.nvim
+
+==============================================================================
+COMMANDS                                                     *s2t-commands*
+
+                                                        *:S2TRecord*
+:S2TRecord            Toggle recording; stop triggers transcription with paste confirmation.
+
+                                                        *:S2TTranscribeLast*
+:S2TTranscribeLast    Re-transcribe last recorded audio.
+
+                                                        *:S2TCancel*
+:S2TCancel            Cancel recording/transcribing/DeepSeek.
+
+                                                        *:S2THistory*
+:S2THistory           Open history list (fzf-lua).
+
+                                                        *:S2TPolish*
+:S2TPolish            DeepSeek vibe coding (with paste confirmation).
+
+                                                        *:S2TDictionary*
+:S2TDictionary        Manage term dictionary (fzf-lua).
+
+                                                        *:S2TLogs*
+:S2TLogs              View logs (fzf-lua).
+
+                                                        *:S2TConfig*
+:S2TConfig            Open credentials.json for editing.
+
+                                                        *:S2TDebugOn*
+:S2TDebugOn           Enable debug logging (creates /tmp/speech-to-text-debug.flag).
+
+                                                        *:S2TDebugOff*
+:S2TDebugOff          Disable debug logging.
+
+                                                        *:S2TTraceOn*
+:S2TTraceOn           Enable trace logging (more verbose).
+
+                                                        *:S2TTraceOff*
+:S2TTraceOff          Disable trace logging.
+
+==============================================================================
+HEALTH                                                          *s2t-health*
+
+Use:
+  :checkhealth s2t
+
+==============================================================================
+CONFIG                                                          *s2t-config*
+
+Config file:
+  stdpath('data')/s2t/config.json (non-secret settings)
+
+Credentials file (speech2text-compatible):
+  stdpath('data')/s2t/credentials.json
+
+  Format:
+    {
+      "doubao": { "appKey": "...", "accessToken": "...", "secretKey": "..." },
+      "deepseek": { "apiKey": "...", "model": "deepseek-chat", "baseUrl": "https://api.deepseek.com/v1" }
+    }
+
+Environment variables:
+  S2T_DOUBAO_APP_KEY
+  S2T_DOUBAO_ACCESS_KEY
+  S2T_DOUBAO_SECRET_KEY
+  S2T_DEEPSEEK_API_KEY
+  S2T_DEEPSEEK_BASE_URL
+  S2T_DEEPSEEK_MODEL
+
+==============================================================================
+vim:tw=78:ts=2:ft=help:norl:

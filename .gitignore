@@ -1,0 +1,5 @@
+.serena/
+.DS_Store
+doc/tags
+config.json
+credentials.json

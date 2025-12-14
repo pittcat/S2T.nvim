@@ -1,0 +1,90 @@
+local Popup = require("nui.popup")
+
+local notify = require("s2t.ui.notify")
+
+local M = {}
+
+local function get_buf_text(bufnr)
+  local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
+  return table.concat(lines, "\n")
+end
+
+local function set_buf_text(bufnr, text)
+  vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, vim.split(text or "", "\n", { plain = true }))
+end
+
+function M.open(opts)
+  opts = opts or {}
+
+  local title = opts.title or " Result "
+  local initial = opts.text or ""
+
+  local width = math.min(120, math.floor(vim.o.columns * 0.9))
+  local height = math.min(30, math.floor(vim.o.lines * 0.8))
+
+  local popup = Popup({
+    relative = "editor",
+    position = "50%",
+    size = { width = width, height = height },
+    border = {
+      style = "rounded",
+      text = { top = " " .. title .. " ", top_align = "center" },
+    },
+    enter = true,
+    focusable = true,
+    win_options = { winblend = 5 },
+  })
+
+  popup:mount()
+
+  vim.api.nvim_buf_set_option(popup.bufnr, "buftype", "nofile")
+  vim.api.nvim_buf_set_option(popup.bufnr, "swapfile", false)
+  vim.api.nvim_buf_set_option(popup.bufnr, "bufhidden", "wipe")
+  vim.api.nvim_buf_set_option(popup.bufnr, "modifiable", true)
+
+  set_buf_text(popup.bufnr, initial)
+
+  local function close()
+    if popup and popup.winid and vim.api.nvim_win_is_valid(popup.winid) then
+      popup:unmount()
+    end
+  end
+
+  local function accept()
+    local text = get_buf_text(popup.bufnr)
+    close()
+    if opts.on_accept then
+      opts.on_accept(text)
+    end
+  end
+
+  local function cancel()
+    close()
+    if opts.on_cancel then
+      opts.on_cancel()
+    end
+  end
+
+  local function copy()
+    vim.fn.setreg("+", get_buf_text(popup.bufnr))
+    notify.info("Copied to clipboard")
+  end
+
+  vim.keymap.set("n", "q", cancel, { buffer = popup.bufnr, nowait = true, silent = true })
+  vim.keymap.set("n", "<Esc>", cancel, { buffer = popup.bufnr, nowait = true, silent = true })
+  vim.keymap.set("n", "<CR>", accept, { buffer = popup.bufnr, nowait = true, silent = true })
+  vim.keymap.set({ "n", "i" }, "<C-s>", accept, { buffer = popup.bufnr, nowait = true, silent = true })
+  vim.keymap.set("n", "y", copy, { buffer = popup.bufnr, nowait = true, silent = true })
+
+  vim.keymap.set("n", "?", function()
+    vim.api.nvim_echo({ { "Enter/Ctrl-s: paste, y: copy, q/Esc: cancel", "Normal" } }, false, {})
+  end, { buffer = popup.bufnr, nowait = true, silent = true })
+
+  return {
+    close = close,
+    accept = accept,
+    cancel = cancel,
+  }
+end
+
+return M
