@@ -106,6 +106,18 @@ local function osascript_notify(opts, title, message)
   return job and job > 0
 end
 
+local function get_project_name()
+  local cwd = vim.fn.getcwd()
+  if cwd and cwd ~= "" then
+    -- Extract basename from path
+    local name = cwd:match("([^/]+)$") or cwd
+    if name and name ~= "" then
+      return name
+    end
+  end
+  return nil
+end
+
 local function send_notification(opts, title, message, ok)
   local backend = (opts.backend or "terminal-notifier"):lower()
   local sent = false
@@ -152,12 +164,21 @@ function M.transcription_result(ok, ctx)
   end
 
   local title = opts.title_prefix or "S2T.nvim"
+  local project_name = get_project_name()
   local message
   if ok then
-    message = "S2T transcription completed"
+    if project_name then
+      message = string.format("S2T transcription completed (%s)", project_name)
+    else
+      message = "S2T transcription completed"
+    end
   else
     local err_msg = ctx.error and tostring(ctx.error) or "Transcription failed"
-    message = "S2T transcription failed: " .. err_msg
+    if project_name then
+      message = string.format("S2T transcription failed: %s (%s)", err_msg, project_name)
+    else
+      message = "S2T transcription failed: " .. err_msg
+    end
   end
 
   if opts.include_path and ctx.path then

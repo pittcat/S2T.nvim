@@ -80,11 +80,14 @@ function M.open(opts)
 
   local function update(elapsed, path)
     -- Check popup existence first (nui popup may be unmounted but object still exists)
-    if not popup or not popup.winid or not vim.api.nvim_win_is_valid(popup.winid) then
+    if not popup or not popup.winid or not popup.bufnr or type(popup.bufnr) ~= "number" then
+      return
+    end
+    if not vim.api.nvim_win_is_valid(popup.winid) then
       return
     end
     local bufnr = popup.bufnr
-    if not bufnr or not vim.api.nvim_buf_is_valid(bufnr) then
+    if not vim.api.nvim_buf_is_valid(bufnr) then
       return
     end
     lines[3] = string.format("  Duration: %.1fs", elapsed)
