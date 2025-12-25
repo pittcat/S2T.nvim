@@ -1,5 +1,6 @@
 local Layout = require("nui.layout")
 local Popup = require("nui.popup")
+local event = require("nui.utils.autocmd").event
 
 local M = {}
 
@@ -22,7 +23,7 @@ function M.open(opts)
 
   local result_popup = Popup({
     border = { style = "rounded", text = { top = opts.result_title or " Result ", top_align = "center" } },
-    enter = opts.enter ~= nil and opts.enter or true,
+    enter = opts.enter == true,  -- 正确处理 false 和 nil 的情况
     focusable = true,
     win_options = { winblend = 5, wrap = true, linebreak = true, breakindent = true },
   })
@@ -87,10 +88,30 @@ function M.open(opts)
     vim.api.nvim_echo({ { "Enter/Ctrl-s: accept, y: copy, q: cancel", "Normal" } }, false, {})
   end, { buffer = result_popup.bufnr, nowait = true, silent = true })
 
+  -- Record the tabpage where popup is located, to determine if it's a cross-tab switch
+  local popup_tabpage = vim.api.nvim_win_get_tabpage(result_popup.winid)
+
+  result_popup:on(event.BufLeave, function()
+    -- Delay execution to ensure tabpage switch is complete
+    vim.schedule(function()
+      -- Check if popup is still valid
+      if not result_popup.winid or not vim.api.nvim_win_is_valid(result_popup.winid) then
+        return
+      end
+      -- Only close popup when switching buffers within the same tabpage
+      -- If cross-tabpage switch, keep popup (user might switch back)
+      local current_tabpage = vim.api.nvim_get_current_tabpage()
+      if current_tabpage == popup_tabpage then
+        layout:unmount()
+      end
+    end)
+  end)
+
   return {
     close = close,
     accept = accept,
     cancel = cancel,
+    winid = result_popup.winid,  -- 返回窗口 ID，用于焦点管理
   }
 end
 

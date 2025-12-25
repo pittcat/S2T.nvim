@@ -285,3 +285,15 @@ python3 lua/s2t/bridge/doubao_bridge.py --help
 
 - **README.md** - Installation and quick start guide
 - **plan.md** - Detailed development plan and architecture decisions
+
+
+
+
+
+Error executing vim.schedule lua callback: ...rs/pittcat/Dev/lua/S2T.nvim/lua/s2t/ui/nui/recording.lua:9: Invalid 'buffer': Expected Lua number
+stack traceback:
+        [C]: in function 'nvim_buf_set_option'
+        ...rs/pittcat/Dev/lua/S2T.nvim/lua/s2t/ui/nui/recording.lua:9: in function 'set_lines'
+        ...rs/pittcat/Dev/lua/S2T.nvim/lua/s2t/ui/nui/recording.lua:72: in function 'update'
+        ...s/pittcat/Dev/lua/S2T.nvim/lua/s2t/core/orchestrator.lua:486: in function <...s/pittcat/Dev/lua/S2T.nvim/lua/s2t/core/orchestrator.lua:485>
+Press ENTER or type command to continue

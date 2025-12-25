@@ -25,12 +25,79 @@ end
 
 local origin_ns = vim.api.nvim_create_namespace("s2t-origin")
 
+-- Debug log file path
+local DEBUG_LOG_FILE = "/tmp/s2t_debug.log"
+local debug_log_initialized = false
+
+local function write_debug_log(message)
+  -- 使用追加模式写入，保留完整日志流
+  local mode = debug_log_initialized and "a" or "w"
+  debug_log_initialized = true
+  local timestamp = os.date("%Y-%m-%d %H:%M:%S")
+  local log_content = string.format("[%s] %s\n", timestamp, message)
+  local f = io.open(DEBUG_LOG_FILE, mode)
+  if f then
+    f:write(log_content)
+    f:close()
+  end
+end
+
+local function debug_log(module, action, extra)
+  -- 通用调试日志函数，记录完整上下文
+  local parts = { string.format("%s:%s", module, action) }
+  
+  -- 添加当前上下文信息
+  local current_tab = vim.api.nvim_get_current_tabpage()
+  local current_win = vim.api.nvim_get_current_win()
+  local current_buf = vim.api.nvim_get_current_buf()
+  local cursor = vim.api.nvim_win_get_cursor(current_win)
+  table.insert(parts, string.format("cur_tab=%s", current_tab))
+  table.insert(parts, string.format("cur_win=%s", current_win))
+  table.insert(parts, string.format("cur_buf=%s", current_buf))
+  table.insert(parts, string.format("cursor=%s,%s", cursor[1], cursor[2]))
+  
+  -- 添加额外信息
+  if type(extra) == "table" then
+    for k, v in pairs(extra) do
+      if type(v) == "string" then
+        table.insert(parts, string.format("%s=%s", k, v))
+      else
+        table.insert(parts, string.format("%s=%s", k, tostring(v)))
+      end
+    end
+  elseif extra then
+    table.insert(parts, tostring(extra))
+  end
+  
+  write_debug_log(table.concat(parts, " | "))
+end
+
+local function log_context(context_name)
+  debug_log("context", context_name, {
+    tabpage = vim.api.nvim_get_current_tabpage(),
+    winid = vim.api.nvim_get_current_win(),
+    bufnr = vim.api.nvim_get_current_buf(),
+    cursor = table.concat(vim.api.nvim_win_get_cursor(0), ","),
+  })
+end
+
 local function capture_origin()
   local winid = vim.api.nvim_get_current_win()
   local tabpage = vim.api.nvim_get_current_tabpage()
   local bufnr = vim.api.nvim_get_current_buf()
   local cursor = vim.api.nvim_win_get_cursor(winid)
+  local filetype = vim.api.nvim_buf_get_option(bufnr, "filetype") or ""
   local mark_id = vim.api.nvim_buf_set_extmark(bufnr, origin_ns, cursor[1] - 1, cursor[2], { right_gravity = true })
+
+  debug_log("origin", "capture", {
+    winid = winid,
+    tabpage = tabpage,
+    bufnr = bufnr,
+    cursor = table.concat(cursor, ","),
+    filetype = filetype,
+    mark_id = mark_id,
+  })
+
   return { winid = winid, tabpage = tabpage, bufnr = bufnr, cursor = cursor, mark_id = mark_id }
 end
 
@@ -38,6 +105,8 @@ local function clear_origin(origin)
   if not origin then
     return
   end
+  write_debug_log(string.format("clear_origin: origin.winid=%s, origin.tabpage=%s",
+    tostring(origin.winid), tostring(origin.tabpage)))
   if origin.bufnr and origin.mark_id then
     pcall(vim.api.nvim_buf_del_extmark, origin.bufnr, origin_ns, origin.mark_id)
   end
@@ -91,6 +160,10 @@ local state = {
 
 local sessions = {}
 
+-- 存储待确认的转录结果（用户切换到对应 tab 后才显示）
+local pending_confirms = {}  -- tabpage -> { text, origin, metadata, timestamp, model_info }
+
+-- 获取或创建 session
 local function get_session(tabpage)
   tabpage = tabpage or vim.api.nvim_get_current_tabpage()
   if sessions[tabpage] then
@@ -185,11 +258,29 @@ local function wait_for_file_stable(path, cb)
   end)
 end
 
-local function close_recording_ui(session)
+local function close_recording_ui(session, reason)
+  reason = reason or "unknown"
+  local session_tab = nil
+  for tab, sess in pairs(sessions) do
+    if sess == session then
+      session_tab = tab
+      break
+    end
+  end
+  
+  debug_log("recording_ui", "close", {
+    session_tab = session_tab or "unknown",
+    reason = reason,
+    ui_winid = session.recording_ui and session.recording_ui.winid or "nil",
+    has_ui_close = session.recording_ui and session.recording_ui.close and true or false,
+  })
+  
   if session.recording_ui and session.recording_ui.close then
     session.recording_ui.close()
   end
   session.recording_ui = nil
+  
+  debug_log("recording_ui", "closed", { session_tab = session_tab or "unknown" })
 end
 
 local function close_transcribe_ui(session)
@@ -207,37 +298,82 @@ local function close_deepseek_ui(session)
 end
 
 local function resolve_anchor_winid(origin)
+  debug_log("anchor", "resolve", {
+    origin_winid = origin and origin.winid or "nil",
+    origin_tabpage = origin and origin.tabpage or "nil",
+  })
+
   if origin and origin.winid and vim.api.nvim_win_is_valid(origin.winid) then
+    debug_log("anchor", "using_origin_winid", { winid = origin.winid })
     return origin.winid
   end
   local tabpage = origin and origin.tabpage or nil
   if tabpage and vim.api.nvim_tabpage_is_valid(tabpage) then
     local wins = vim.api.nvim_tabpage_list_wins(tabpage)
-    if wins and wins[1] and vim.api.nvim_win_is_valid(wins[1]) then
-      return wins[1]
+    debug_log("anchor", "checking_tabpage", {
+      tabpage = tabpage,
+      wins_count = #wins,
+    })
+    if wins and #wins > 0 then
+      for _, winid in ipairs(wins) do
+        if vim.api.nvim_win_is_valid(winid) then
+          local bufnr = vim.api.nvim_win_get_buf(winid)
+          local buftype = vim.api.nvim_buf_get_option(bufnr, "buftype")
+          debug_log("anchor", "checking_win", {
+            winid = winid,
+            buftype = buftype or "nil",
+          })
+          if buftype ~= "nofile" or tabpage == vim.api.nvim_get_current_tabpage() then
+            debug_log("anchor", "selected_win", { winid = winid })
+            return winid
+          end
+        end
+      end
+      if vim.api.nvim_win_is_valid(wins[1]) then
+        debug_log("anchor", "fallback_first_win", { winid = wins[1] })
+        return wins[1]
+      end
     end
   end
   local cur = vim.api.nvim_get_current_win()
   if cur and vim.api.nvim_win_is_valid(cur) then
+    debug_log("anchor", "using_current_win", { winid = cur })
     return cur
   end
+  debug_log("anchor", "returning_nil", {})
   return nil
 end
 
 local function run_in_origin_context(origin, fn)
+  local current_tabpage = vim.api.nvim_get_current_tabpage()
+  local current_winid = vim.api.nvim_get_current_win()
+
+  debug_log("context", "run_in_origin", {
+    origin_tabpage = origin and origin.tabpage or "nil",
+    origin_winid = origin and origin.winid or "nil",
+    current_tabpage = current_tabpage,
+    current_winid = current_winid,
+  })
+
   local winid = resolve_anchor_winid(origin)
+
   if origin and origin.tabpage and vim.api.nvim_tabpage_is_valid(origin.tabpage) then
-    -- If we're already in the origin tab, open UI normally so focus can move into the popup window.
-    -- nvim_win_call restores the previous window after the callback, which would steal focus back.
-    if origin.tabpage == vim.api.nvim_get_current_tabpage() then
+    debug_log("context", "tabpage_check", {
+      origin_tab = origin.tabpage,
+      current_tab = current_tabpage,
+      same_tab = origin.tabpage == current_tabpage,
+    })
+    if origin.tabpage == current_tabpage then
+      debug_log("context", "same_tab_execute_direct", {})
       return fn()
     end
   end
 
   if winid and vim.api.nvim_win_is_valid(winid) then
-    -- Open UI inside the origin tab context without switching the user's current tab.
+    debug_log("context", "using_winid", { winid = winid })
     return vim.api.nvim_win_call(winid, fn)
   end
+  debug_log("context", "no_winid_execute_direct", {})
   return fn()
 end
 
@@ -268,21 +404,34 @@ local function apply_target(target, text, origin)
   end
 end
 
-local function start_recording_ui(session)
+local function start_recording_ui(session, origin)
+  debug_log("recording", "start_ui", {
+    session_tab = "dynamic",  -- will be resolved in close_recording_ui
+    origin_winid = origin and origin.winid or "nil",
+    origin_tabpage = origin and origin.tabpage or "nil",
+  })
+
   local ok, ui = pcall(require, "s2t.ui.nui.recording")
   if ok then
-    session.recording_ui = ui.open({
-      on_stop = function()
-        vim.schedule(function()
-          M.stop_record_and_transcribe()
-        end)
-      end,
-      on_cancel = function()
-        vim.schedule(function()
-          M.cancel_recording()
-        end)
-      end,
-    })
+    run_in_origin_context(origin, function()
+      session.recording_ui = ui.open({
+        on_stop = function()
+          debug_log("recording", "on_stop", {})
+          vim.schedule(function()
+            M.stop_record_and_transcribe()
+          end)
+        end,
+        on_cancel = function()
+          debug_log("recording", "on_cancel", {})
+          vim.schedule(function()
+            M.cancel_recording()
+          end)
+        end,
+      })
+      debug_log("recording", "ui_created", {
+        ui_winid = session.recording_ui and session.recording_ui.winid or "nil",
+      })
+    end)
   else
     require("s2t.ui.notify").info("S2T recording...")
   end
@@ -301,8 +450,12 @@ end
 
 function M.stop_record_and_transcribe()
   local session = get_session()
-  log.trace("Orchestrator", "stop_record_and_transcribe", {
-    has_recording = session.recording ~= nil,
+  local current_tab = vim.api.nvim_get_current_tabpage()
+  
+  debug_log("transcribe", "stop_and_transcribe_start", {
+    current_tab = current_tab,
+    has_recording = session.recording and true or false,
+    has_recording_ui = session.recording_ui and true or false,
   })
 
   if not session.recording then
@@ -312,20 +465,18 @@ function M.stop_record_and_transcribe()
 
   local rec = session.recording
   session.recording = nil
-  close_recording_ui(session)
+  close_recording_ui(session, "stop_and_transcribe")
   stop_timer(session.recording_timer)
   session.recording_timer = nil
 
   recorder.stop(rec)
 
   local path = rec.path
-  log.info("Orchestrator", "recording stopped for transcription", {
+  local stat = uv.fs_stat(path)
+  debug_log("transcribe", "recording_stopped", {
     audio_path = path,
-    job_id = rec.job and rec.job.id or nil,
-    pid = rec.job and rec.job.pid or nil,
-    exit_code = rec.exit_code,
-    exit_signal = rec.exit_signal,
-    stderr_lines = rec.stderr_lines and #rec.stderr_lines or 0,
+    file_size = stat and stat.size or 0,
+    duration = (uv.hrtime() - rec.started_at) / 1e9,
   })
 
   wait_for_file_stable(path, function()
@@ -342,12 +493,16 @@ function M.stop_record_and_transcribe()
       else
         require("s2t.ui.notify").error("Recording failed. Check sox device/permission.")
       end
-      if details ~= "" then
-        log.error("Recorder", "recording stderr", { stderr = details })
-      end
+      debug_log("transcribe", "recording_failed", {
+        error = "empty_file",
+        has_stderr = details ~= "",
+      })
       return
     end
-    log.debug("Orchestrator", "recording file ready", { audio_path = path, size = stat.size })
+    debug_log("transcribe", "file_ready", {
+      audio_path = path,
+      size = stat.size,
+    })
     M.transcribe_wav(path, { origin = session.record_origin })
     session.record_origin = nil
   end)
@@ -355,8 +510,11 @@ end
 
 function M.cancel_recording()
   local session = get_session()
-  log.trace("Orchestrator", "cancel_recording", {
-    has_recording = session.recording ~= nil,
+  local current_tab = vim.api.nvim_get_current_tabpage()
+  
+  debug_log("recording", "cancel_start", {
+    current_tab = current_tab,
+    has_recording = session.recording and true or false,
   })
 
   if not session.recording then
@@ -366,20 +524,15 @@ function M.cancel_recording()
 
   local rec = session.recording
   session.recording = nil
-  close_recording_ui(session)
+  close_recording_ui(session, "cancel")
   stop_timer(session.recording_timer)
   session.recording_timer = nil
 
   recorder.stop(rec)
 
   local path = rec.path
-  log.info("Orchestrator", "recording cancelled", {
+  debug_log("recording", "cancelled", {
     audio_path = path,
-    job_id = rec.job and rec.job.id or nil,
-    pid = rec.job and rec.job.pid or nil,
-    exit_code = rec.exit_code,
-    exit_signal = rec.exit_signal,
-    stderr_lines = rec.stderr_lines and #rec.stderr_lines or 0,
   })
 
   clear_origin(session.record_origin)
@@ -394,9 +547,13 @@ end
 
 function M.toggle_record()
   local session = get_session()
-  log.trace("Orchestrator", "toggle_record", {
-    has_recording = session.recording ~= nil,
-    has_transcribe_job = session.transcribe_job ~= nil,
+  local current_tab = vim.api.nvim_get_current_tabpage()
+  
+  debug_log("recording", "toggle", {
+    current_tab = current_tab,
+    action = session.recording and "stop" or "start",
+    has_recording = session.recording and true or false,
+    has_transcribe_job = session.transcribe_job and true or false,
   })
 
   if session.transcribe_job then
@@ -416,7 +573,7 @@ function M.toggle_record()
     if not ok then
       clear_origin(session.record_origin)
       session.record_origin = nil
-      log.error("Orchestrator", "start recording failed", { error = tostring(rec) })
+      debug_log("recording", "start_failed", { error = tostring(rec) })
       require("s2t.ui.notify").error(tostring(rec))
       return
     end
@@ -425,13 +582,13 @@ function M.toggle_record()
     state.last_audio_path = rec.path
     state.last_text = nil
 
-    log.info("Orchestrator", "recording started", {
+    debug_log("recording", "started", {
       audio_path = rec.path,
-      job_id = rec.job and rec.job.id or nil,
-      pid = rec.job and rec.job.pid or nil,
+      job_id = rec.job and rec.job.id or "nil",
+      pid = rec.job and rec.job.pid or "nil",
     })
 
-    start_recording_ui(session)
+    start_recording_ui(session, session.record_origin)
 
     session.recording_timer = uv.new_timer()
     session.recording_timer:start(0, 500, function()
@@ -441,7 +598,9 @@ function M.toggle_record()
       local elapsed = (uv.hrtime() - session.recording.started_at) / 1e9
       if session.recording_ui and session.recording_ui.update then
         vim.schedule(function()
-          session.recording_ui.update(elapsed, session.recording.path)
+          if session and session.recording_ui and session.recording_ui.update then
+            session.recording_ui.update(elapsed, session.recording.path)
+          end
         end)
       end
     end)
@@ -458,11 +617,18 @@ end
 
 function M.transcribe_wav(path, opts)
   opts = opts or {}
-  local tabpage = (opts.origin and opts.origin.tabpage) or vim.api.nvim_get_current_tabpage()
-  local session = get_session(tabpage)
+  local origin_tabpage = (opts.origin and opts.origin.tabpage) or vim.api.nvim_get_current_tabpage()
+  local session = get_session(origin_tabpage)
+
+  debug_log("transcribe", "start", {
+    audio_path = path,
+    origin_tabpage = origin_tabpage,
+    current_tabpage = vim.api.nvim_get_current_tabpage(),
+  })
 
   if session.transcribe_job then
     clear_origin(opts.origin)
+    debug_log("transcribe", "already_transcribing", { tabpage = origin_tabpage })
     require("s2t.ui.notify").warn("Already transcribing in this tab.")
     return
   end
@@ -485,20 +651,21 @@ function M.transcribe_wav(path, opts)
 
   session.transcribe_job = doubao.transcribe_wav(path, {
     on_status = function(msg)
-      log.trace("Orchestrator", "doubao status", { message = msg })
       if session.transcribe_ui and session.transcribe_ui.set_status then
         session.transcribe_ui.set_status(msg)
       end
     end,
     on_partial = function(text)
-      log.trace("Orchestrator", "doubao partial", { len = #text, preview = text_preview(text, 80) })
       if session.transcribe_ui and session.transcribe_ui.update_partial then
         session.transcribe_ui.update_partial(text)
       end
     end,
     on_final = function(text, metadata)
-      log.info("Orchestrator", "doubao final", { len = #text, preview = text_preview(text, 120) })
-      log.trace("Orchestrator", "doubao final metadata", metadata)
+      debug_log("transcribe", "on_final", {
+        text_len = #text,
+        duration = metadata and metadata.duration or "nil",
+        origin_tabpage = session.transcribe_origin and session.transcribe_origin.tabpage or "nil",
+      })
 
       state.last_text = text
       close_transcribe_ui(session)
@@ -520,86 +687,121 @@ function M.transcribe_wav(path, opts)
         fs.unlink(path)
       end
 
-      log.info("Orchestrator", "transcription finished", {
-        len = #text,
-        history_id = state.last_history_id,
-        saved_audio = cfg.audio.save_audio_files and true or false,
-      })
-
       system_notify.transcription_result(true, { path = path })
 
       local origin = session.transcribe_origin
       session.transcribe_origin = nil
 
-	      local ok_confirm, confirm_mod = pcall(require, "s2t.ui.nui.confirm")
-	      if ok_confirm then
-        local polish_model
-        local ok_provider, provider = pcall(require, "s2t.ai.provider")
-        local provider_key = ok_provider and provider.get_default_provider() or nil
-        if provider_key == "deepseek" and cfg.deepseek and cfg.deepseek.enabled then
+      -- 详细日志：定位 same_tab 判断问题
+      local origin_tab = origin and origin.tabpage or nil
+      local current_tab = vim.api.nvim_get_current_tabpage()
+      local is_same_tab = origin and origin_tab and origin_tab == current_tab
+
+      debug_log("transcribe", "result_ready_DEBUG", {
+        origin_tabpage_from_origin = origin_tab,
+        origin_tabpage_var = origin_tabpage,
+        same_tab_calc = tostring(is_same_tab),
+        origin_winid = origin and origin.winid or "nil",
+        current_tabpage = current_tab,
+      })
+
+      -- 准备 model info
+      local ok_confirm, confirm_mod = pcall(require, "s2t.ui.nui.confirm")
+      if not ok_confirm then
+        debug_log("transcribe", "confirm_module_not_found", {})
+        return
+      end
+      
+      local polish_model
+      local ok_provider, provider = pcall(require, "s2t.ai.provider")
+      local provider_key = ok_provider and provider.get_default_provider() or nil
+      if provider_key == "deepseek" and cfg.deepseek and cfg.deepseek.enabled then
+        polish_model = string.format("DeepSeek %s", cfg.deepseek.model or "deepseek-coder")
+      elseif not provider_key then
+        if cfg.deepseek and cfg.deepseek.enabled then
           polish_model = string.format("DeepSeek %s", cfg.deepseek.model or "deepseek-coder")
-        elseif not provider_key then
-          if cfg.deepseek and cfg.deepseek.enabled then
-            polish_model = string.format("DeepSeek %s", cfg.deepseek.model or "deepseek-coder")
-          end
         end
-	        local model_info = polish_model and string.format("[polish:%s]", polish_model) or "[polish:unset]"
+      end
+      local model_info = polish_model and string.format("[polish:%s]", polish_model) or "[polish:unset]"
 
-	        local confirm_ui
-	        run_in_origin_context(origin, function()
-	          local enter = true
-	          if origin and origin.tabpage and vim.api.nvim_tabpage_is_valid(origin.tabpage) then
-	            enter = origin.tabpage == vim.api.nvim_get_current_tabpage()
-	          end
+      -- 如果 origin tabpage 就是当前 tabpage，直接显示
+      local current_tab = vim.api.nvim_get_current_tabpage()
+      if origin and origin_tab and origin_tab == current_tab then
+        debug_log("transcribe", "same_tab_show_confirm", {
+          origin_tabpage = origin_tab,
+          current_tab = current_tab,
+        })
+        run_in_origin_context(origin, function()
+          local enter = true
+          local confirm_ui = confirm_mod.open({
+            title = string.format(" Trans (Enter paste | y copy | p polish | q cancel) %s ", model_info),
+            text = text,
+            enter = enter,
+            on_accept = function(final_text)
+              debug_log("confirm", "accept", {
+                text_len = #final_text,
+                origin_tabpage = origin and origin.tabpage or "nil",
+              })
+              if confirm_ui and confirm_ui.close then
+                confirm_ui.close()
+              end
+              paste_to_origin(origin, final_text)
+              clear_origin(origin)
+              require("s2t.ui.notify").info("S2T pasted")
+            end,
+            on_polish = function(final_text)
+              debug_log("confirm", "polish", {
+                text_len = #final_text,
+                origin_tabpage = origin and origin.tabpage or "nil",
+              })
+              if confirm_ui and confirm_ui.close then
+                confirm_ui.close()
+              end
+              M._polish_vibe(final_text, { type = "cursor" }, { origin = origin, source_history_id = state.last_history_id })
+            end,
+            on_cancel = function()
+              debug_log("confirm", "cancel", {
+                origin_tabpage = origin and origin.tabpage or "nil",
+              })
+              if confirm_ui and confirm_ui.close then
+                confirm_ui.close()
+              end
+              clear_origin(origin)
+              require("s2t.ui.notify").info("Canceled")
+            end,
+          })
+        end)
+        return
+      end
 
-	          confirm_ui = confirm_mod.open({
-	            title = string.format(" Trans (Enter paste | y copy | p polish | q cancel) %s ", model_info),
-	            text = text,
-	            enter = enter,
-	            on_accept = function(final_text)
-	              confirm_ui.close()
-	              paste_to_origin(origin, final_text)
-	              clear_origin(origin)
-	              require("s2t.ui.notify").info("S2T pasted")
-	            end,
-	            on_polish = function(final_text)
-	              confirm_ui.close()
-	              M._polish_vibe(final_text, { type = "cursor" }, { origin = origin, source_history_id = state.last_history_id })
-	            end,
-	            on_cancel = function()
-	              confirm_ui.close()
-	              clear_origin(origin)
-	              require("s2t.ui.notify").info("Canceled")
-	            end,
-	          })
-	        end)
-	        return
-	      end
+      -- 不同 tabpage：保存到 pending，等待用户切换
+      debug_log("transcribe", "save_to_pending", {
+        origin_tabpage = origin_tab,
+        current_tabpage = current_tab,
+      })
 
-	      vim.ui.select({ "Paste", "Copy", "Polish", "Cancel" }, { prompt = "Transcription ready (p=polish)> " }, function(choice)
-	        if choice == "Paste" then
-	          paste_to_origin(origin, text)
-	          clear_origin(origin)
-	          require("s2t.ui.notify").info("S2T pasted")
-	          return
-	        end
+      -- 保存到 pending_confirms
+      pending_confirms[origin.tabpage] = {
+        text = text,
+        origin = origin,
+        metadata = metadata,
+        model_info = model_info,
+        source_history_id = state.last_history_id,
+        timestamp = os.time(),
+      }
 
-	        if choice == "Copy" then
-	          buffer.yank_to_register("+", text)
-	          clear_origin(origin)
-	          require("s2t.ui.notify").info("Copied to clipboard")
-	          return
-	        end
+      -- 发送通知提醒用户
+      vim.schedule(function()
+        require("s2t.ui.notify").info(
+          string.format("Transcription complete (Tab %d), switch to this tab to view", origin.tabpage)
+        )
+      end)
 
-	        if choice == "Polish" then
-	          M._polish_vibe(text, { type = "cursor" }, { origin = origin, source_history_id = state.last_history_id })
-	          return
-	        end
-
-	        clear_origin(origin)
-	        require("s2t.ui.notify").info("Canceled")
-	      end)
-	    end,
+      debug_log("transcribe", "pending_saved", {
+        pending_tabpage = origin.tabpage,
+        pending_count = #pending_confirms,
+      })
+    end,
     on_error = function(err)
       session.transcribe_job = nil
       close_transcribe_ui(session)
@@ -610,7 +812,7 @@ function M.transcribe_wav(path, opts)
       end
       clear_origin(session.transcribe_origin)
       session.transcribe_origin = nil
-      log.error("Orchestrator", "transcription error", { error = tostring(err) })
+      debug_log("transcribe", "error", { error = tostring(err) })
       require("s2t.ui.notify").error(tostring(err))
       system_notify.transcription_result(false, { path = path, error = err })
     end,
@@ -865,6 +1067,122 @@ function M.cancel()
   end
 
   require("s2t.ui.notify").info("Nothing to cancel")
+end
+
+-- 显示指定 tabpage 的待确认弹窗
+function M.show_confirm_for_tabpage(tabpage)
+  local pending = pending_confirms[tabpage]
+  if not pending then
+    debug_log("pending", "no_pending_for_tabpage", { tabpage = tabpage })
+    return false
+  end
+
+  debug_log("pending", "show_for_tabpage", {
+    tabpage = tabpage,
+    text_len = #pending.text,
+    model_info = pending.model_info,
+  })
+
+  local ok_confirm, confirm_mod = pcall(require, "s2t.ui.nui.confirm")
+  if not ok_confirm then
+    debug_log("pending", "confirm_module_not_found", {})
+    return false
+  end
+
+  local origin = pending.origin
+  local confirm_ui
+  run_in_origin_context(origin, function()
+    confirm_ui = confirm_mod.open({
+      title = string.format(" Trans (Enter paste | y copy | p polish | q cancel) %s ", pending.model_info),
+      text = pending.text,
+      enter = true,
+      on_accept = function(final_text)
+        debug_log("confirm", "pending_accept", {
+          text_len = #final_text,
+          origin_tabpage = origin and origin.tabpage or "nil",
+        })
+        if confirm_ui and confirm_ui.close then
+          confirm_ui.close()
+        end
+        paste_to_origin(origin, final_text)
+        clear_origin(origin)
+        require("s2t.ui.notify").info("S2T pasted")
+      end,
+      on_polish = function(final_text)
+        debug_log("confirm", "pending_polish", {
+          text_len = #final_text,
+          origin_tabpage = origin and origin.tabpage or "nil",
+        })
+        if confirm_ui and confirm_ui.close then
+          confirm_ui.close()
+        end
+        M._polish_vibe(final_text, { type = "cursor" }, { origin = origin, source_history_id = pending.source_history_id })
+      end,
+      on_cancel = function()
+        debug_log("confirm", "pending_cancel", {
+          origin_tabpage = origin and origin.tabpage or "nil",
+        })
+        if confirm_ui and confirm_ui.close then
+          confirm_ui.close()
+        end
+        clear_origin(origin)
+        require("s2t.ui.notify").info("Canceled")
+      end,
+    })
+  end)
+
+  -- 清除 pending
+  pending_confirms[tabpage] = nil
+
+  debug_log("pending", "shown_and_cleared", { tabpage = tabpage })
+  return true
+end
+
+function M.show_pending_confirm(session)
+  -- Check if there are active popups in other tabpages
+  -- If yes, return true to indicate pending confirm is needed
+
+  local current_tabpage = vim.api.nvim_get_current_tabpage()
+  debug_log("pending", "check_active", {
+    from_tabpage = current_tabpage,
+    session_tab = "dynamic",
+  })
+
+  for tabpage, sess in iter_sessions() do
+    if tabpage ~= current_tabpage then
+      -- Check if other tabpage has active popups
+      -- Also check if the popup window is still valid
+      local has_recording = (sess.recording and sess.recording ~= nil)
+      local has_recording_ui = (sess.recording_ui and sess.recording_ui.close and
+        sess.recording_ui.winid and vim.api.nvim_win_is_valid(sess.recording_ui.winid))
+      local has_transcribe_job = (sess.transcribe_job and sess.transcribe_job ~= nil)
+      local has_transcribe_ui = (sess.transcribe_ui and sess.transcribe_ui.close and
+        sess.transcribe_ui.winid and vim.api.nvim_win_is_valid(sess.transcribe_ui.winid))
+      local has_deepseek_job = (sess.deepseek_job and sess.deepseek_job ~= nil)
+      local has_deepseek_ui = (sess.deepseek_ui and sess.deepseek_ui.close and
+        sess.deepseek_ui.winid and vim.api.nvim_win_is_valid(sess.deepseek_ui.winid))
+
+      debug_log("pending", "check_tabpage", {
+        tabpage = tabpage,
+        recording = has_recording,
+        recording_ui = has_recording_ui,
+        transcribe_job = has_transcribe_job,
+        transcribe_ui = has_transcribe_ui,
+        deepseek_job = has_deepseek_job,
+        deepseek_ui = has_deepseek_ui,
+      })
+
+      if has_recording or has_recording_ui or has_transcribe_job or has_transcribe_ui or has_deepseek_job or has_deepseek_ui then
+        -- Found active popups in other tabpage, return true
+        debug_log("pending", "found_active", { tabpage = tabpage })
+        return true
+      end
+    end
+  end
+
+  -- No active popups found in other tabpages, return false
+  debug_log("pending", "no_active_found", {})
+  return false
 end
 
 return M

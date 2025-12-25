@@ -59,17 +59,39 @@ function M.open(opts)
   vim.keymap.set("n", "q", stop_and_transcribe, { buffer = popup.bufnr, nowait = true, silent = true })
   vim.keymap.set({ "n", "i" }, "<Esc>", cancel_recording, { buffer = popup.bufnr, nowait = true, silent = true })
 
+  -- Record the tabpage where popup is located, to determine if it's a cross-tab switch
+  local popup_tabpage = vim.api.nvim_win_get_tabpage(popup.winid)
+
   popup:on(event.BufLeave, function()
-    -- keep recording running; just close UI
-    popup:unmount()
+    -- Delay execution to ensure tabpage switch is complete
+    vim.schedule(function()
+      -- Check if popup is still valid
+      if not popup.winid or not vim.api.nvim_win_is_valid(popup.winid) then
+        return
+      end
+      -- Only close popup when switching buffers within the same tabpage
+      -- If cross-tabpage switch, keep popup (user might switch back)
+      local current_tabpage = vim.api.nvim_get_current_tabpage()
+      if current_tabpage == popup_tabpage then
+        popup:unmount()
+      end
+    end)
   end)
 
   local function update(elapsed, path)
+    -- Check popup existence first (nui popup may be unmounted but object still exists)
+    if not popup or not popup.winid or not vim.api.nvim_win_is_valid(popup.winid) then
+      return
+    end
+    local bufnr = popup.bufnr
+    if not bufnr or not vim.api.nvim_buf_is_valid(bufnr) then
+      return
+    end
     lines[3] = string.format("  Duration: %.1fs", elapsed)
     local stat = path and uv.fs_stat(path) or nil
     local size_kb = stat and (stat.size / 1024.0) or 0
     lines[4] = string.format("  Size: %.1f KB", size_kb)
-    set_lines(popup.bufnr, lines)
+    set_lines(bufnr, lines)
   end
 
   local function close()
