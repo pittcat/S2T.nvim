@@ -50,6 +50,22 @@ COMMANDS                                                     *s2t-commands*
 :S2TTraceOff          Disable trace logging.
 
 ==============================================================================
+KEYBINDINGS                                               *s2t-keybindings*
+
+Transcription result confirmation (after recording):
+  <Enter> / <C-s>   Paste text at cursor
+  y                 Copy to clipboard
+  p                 Polish with DeepSeek
+  q                 Cancel
+
+Polish/rewrite result confirmation:
+  <Enter> / <C-s>   Accept and paste
+  y                 Copy to clipboard
+  q                 Cancel
+
+Tip: In insert mode, <Esc> exits to normal mode (use q to cancel).
+
+==============================================================================
 HEALTH                                                          *s2t-health*
 
 Use:

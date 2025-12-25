@@ -76,8 +76,8 @@ S2T.nvim is a Neovim plugin for speech-to-text transcription and text polishing.
 - `:S2TConfig` - Configuration wizard (nui.nvim input)
 
 ### Debugging
-- `:S2TDebugOn` - Enable debug logging (creates `/tmp/speech-to-text-debug.flag`)
-- `:S2TDebugOff` - Disable debug logging
+- `:S2TDebugOn` / `:S2TDebugOff` - Enable/disable debug logging (`/tmp/speech-to-text-debug.flag`)
+- `:S2TTraceOn` / `:S2TTraceOff` - Enable/disable trace logging (more verbose, `/tmp/speech-to-text-trace.flag`)
 
 ## Configuration
 
@@ -255,6 +255,31 @@ See `lua/s2t/health.lua` for `:checkhealth s2t` implementation. Checks:
 ## Vim Documentation
 
 Full documentation available via `:help s2t` after plugin is loaded. Source file: `doc/s2t.txt`
+
+## Development
+
+### No Build Required
+This is a Neovim plugin with no build step. Lua files are loaded directly.
+
+### Python Bridge Testing
+Test the bridge directly:
+```bash
+# Check syntax
+python3 -m py_compile lua/s2t/bridge/doubao_bridge.py
+
+# Show help (requires valid credentials for full test)
+python3 lua/s2t/bridge/doubao_bridge.py --help
+```
+
+### Plugin Development
+1. **Validate setup**: Run `:checkhealth s2t` inside Neovim
+2. **Debug logging**: Enable with `:S2TDebugOn`, check logs with `:S2TLogs`
+3. **Trace logging**: More verbose with `:S2TTraceOn`
+
+### Key Architecture Notes
+- **Per-tab sessions**: Each tabpage maintains independent recording/transcribing state (`sessions[tabpage]`)
+- **Origin tracking**: The `origin` object captures window/tabpage/cursor position before async ops, ensuring UI opens in the correct context
+- **Graceful cancellation**: Jobs respond to SIGTERM, state flags (`transcribe_cancelled`, `deepseek_cancelled`) prevent error messages on user cancel
 
 ## References
 

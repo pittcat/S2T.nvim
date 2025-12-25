@@ -73,7 +73,7 @@ function M.open(opts)
   end
 
   vim.keymap.set("n", "q", cancel, { buffer = result_popup.bufnr, nowait = true, silent = true })
-  vim.keymap.set({ "n", "i" }, "<Esc>", cancel, { buffer = result_popup.bufnr, nowait = true, silent = true })
+  vim.keymap.set("n", "<Esc>", cancel, { buffer = result_popup.bufnr, nowait = true, silent = true })
   vim.keymap.set("n", "<CR>", accept, { buffer = result_popup.bufnr, nowait = true, silent = true })
   vim.keymap.set({ "n", "i" }, "<C-s>", accept, { buffer = result_popup.bufnr, nowait = true, silent = true })
 
@@ -84,7 +84,7 @@ function M.open(opts)
   end, { buffer = result_popup.bufnr, nowait = true, silent = true })
 
   vim.keymap.set("n", "?", function()
-    vim.api.nvim_echo({ { "Enter/Ctrl-s: accept, y: copy, q/Esc: cancel", "Normal" } }, false, {})
+    vim.api.nvim_echo({ { "Enter/Ctrl-s: accept, y: copy, q: cancel", "Normal" } }, false, {})
   end, { buffer = result_popup.bufnr, nowait = true, silent = true })
 
   return {
