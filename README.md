@@ -49,7 +49,8 @@ Neovim 内一键录音（SoX）→ 豆包 ASR 转写（Python bridge）→（可
 
 ## 环境变量（可选）
 
-- `S2T_DOUBAO_APP_KEY` / `S2T_DOUBAO_ACCESS_KEY`
+- `S2T_DOUBAO_API_KEY`（新版 REST API）
+- `S2T_DOUBAO_APP_KEY` / `S2T_DOUBAO_ACCESS_KEY`（旧版 WebSocket 兼容）
 - `S2T_DOUBAO_SECRET_KEY`（当前不使用，仅用于与 speech2text 配置对齐）
 - `S2T_DEEPSEEK_API_KEY` / `S2T_DEEPSEEK_BASE_URL` / `S2T_DEEPSEEK_MODEL`
 
@@ -61,7 +62,7 @@ Neovim 内一键录音（SoX）→ 豆包 ASR 转写（Python bridge）→（可
 
 ```json
 {
-  "doubao": { "appKey": "...", "accessToken": "...", "secretKey": "..." },
+  "doubao": { "apiKey": "..." },
   "deepseek": { "apiKey": "...", "model": "deepseek-coder", "baseUrl": "https://api.deepseek.com/v1" }
 }
 ```

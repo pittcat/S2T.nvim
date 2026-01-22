@@ -3,9 +3,14 @@ local Popup = require("nui.popup")
 local M = {}
 
 local function set_lines(bufnr, lines)
+  -- 防御性检查: 确保 bufnr 是有效的数字类型且缓冲区存在
+  if type(bufnr) ~= "number" or not vim.api.nvim_buf_is_valid(bufnr) then
+    return false
+  end
   vim.api.nvim_buf_set_option(bufnr, "modifiable", true)
   vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
   vim.api.nvim_buf_set_option(bufnr, "modifiable", false)
+  return true
 end
 
 function M.open(opts)

@@ -86,7 +86,8 @@ S2T.nvim is a Neovim plugin for speech-to-text transcription and text polishing.
 - Structure: Versioned config with deep merge of defaults + file + environment
 
 ### Environment Variables
-- `S2T_DOUBAO_APP_KEY` / `S2T_DOUBAO_ACCESS_KEY` - Doubao credentials
+- `S2T_DOUBAO_API_KEY` - Doubao API key (REST)
+- `S2T_DOUBAO_APP_KEY` / `S2T_DOUBAO_ACCESS_KEY` - Doubao credentials (legacy)
 - `S2T_DEEPSEEK_API_KEY` - DeepSeek API key
 - `S2T_DEEPSEEK_BASE_URL` - DeepSeek API base URL (default: https://api.deepseek.com/v1)
 - `S2T_DEEPSEEK_MODEL` - DeepSeek model (default: deepseek-coder)

@@ -8,6 +8,11 @@ function M.validate_config(cfg)
   local errors = {}
 
   if cfg.doubao then
+    -- 新版 REST API 的 api_key
+    if cfg.doubao.api_key ~= nil and not is_nonempty_string(cfg.doubao.api_key) then
+      table.insert(errors, "doubao.api_key must be a non-empty string")
+    end
+    -- 旧版 WebSocket API 的 app_key 和 access_key（保留向后兼容）
     if cfg.doubao.app_key ~= nil and not is_nonempty_string(cfg.doubao.app_key) then
       table.insert(errors, "doubao.app_key must be a non-empty string")
     end

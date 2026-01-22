@@ -45,8 +45,11 @@ function M.get()
       record_command = nil,
     },
     doubao = {
-      url = "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
-      resource_id = "volc.bigasr.sauc.duration",
+      -- 新版 REST API 配置
+      url = "https://openspeech.bytedance.com/api/v3/auc/bigmodel/submit",
+      resource_id = "volc.seedasr.auc",
+      api_key = nil,  -- 新版单一 API key
+      -- 旧版 WebSocket API 配置（保留以向后兼容）
       app_key = nil,
       access_key = nil,
       secret_key = nil,

@@ -82,11 +82,12 @@ Credentials file (speech2text-compatible):
 
   Format:
     {
-      "doubao": { "appKey": "...", "accessToken": "...", "secretKey": "..." },
+      "doubao": { "apiKey": "..." },
       "deepseek": { "apiKey": "...", "model": "deepseek-coder", "baseUrl": "https://api.deepseek.com/v1" }
     }
 
 Environment variables:
+  S2T_DOUBAO_API_KEY
   S2T_DOUBAO_APP_KEY
   S2T_DOUBAO_ACCESS_KEY
   S2T_DOUBAO_SECRET_KEY

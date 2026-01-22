@@ -6,9 +6,7 @@ local M = {}
 
 local TEMPLATE = [[{
   "doubao": {
-    "appKey": "YOUR_DOUBAO_APP_KEY",
-    "accessToken": "YOUR_DOUBAO_ACCESS_TOKEN",
-    "secretKey": "YOUR_DOUBAO_SECRET_KEY"
+    "apiKey": "YOUR_DOUBAO_API_KEY"
   },
   "deepseek": {
     "apiKey": "YOUR_DEEPSEEK_API_KEY",

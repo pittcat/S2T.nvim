@@ -25,21 +25,39 @@ end
 
 local origin_ns = vim.api.nvim_create_namespace("s2t-origin")
 
--- Debug log file path
-local DEBUG_LOG_FILE = "/tmp/s2t_debug.log"
+-- Debug log file path - 固定写入指定目录
+local DEBUG_LOG_FILE = "/Users/pittcat/Dev/lua/S2T.nvim/debug_log.txt"
 local debug_log_initialized = false
 
-local function write_debug_log(message)
+local function get_timestamp_ms()
+  local sec, usec = (vim.uv or vim.loop).gettimeofday()
+  local ms = math.floor(usec / 1000)
+  return os.date("%Y-%m-%d %H:%M:%S", sec) .. string.format(".%03d", ms)
+end
+
+local function write_debug_log(message, level)
+  level = level or "DEBUG"
   -- 使用追加模式写入，保留完整日志流
   local mode = debug_log_initialized and "a" or "w"
   debug_log_initialized = true
-  local timestamp = os.date("%Y-%m-%d %H:%M:%S")
-  local log_content = string.format("[%s] %s\n", timestamp, message)
+  local log_content = string.format("[%s] [%s] %s\n", get_timestamp_ms(), level, message)
   local f = io.open(DEBUG_LOG_FILE, mode)
   if f then
     f:write(log_content)
     f:close()
   end
+end
+
+-- 初始化调试日志会话（删除旧日志，写入开始标记）
+local function init_debug_session(request_id)
+  -- 删除旧日志
+  os.remove(DEBUG_LOG_FILE)
+  debug_log_initialized = false
+
+  -- 写入会话开始标记
+  write_debug_log("========== 调试任务开始 ==========", "START")
+  write_debug_log(string.format("环境: development | 项目: S2T.nvim | request_id: %s", request_id or "unknown"), "INFO")
+  write_debug_log(string.format("Neovim: %s | 工作目录: %s", vim.version and tostring(vim.version()) or "unknown", vim.fn.getcwd()), "INFO")
 end
 
 local function debug_log(module, action, extra)
@@ -548,7 +566,14 @@ end
 function M.toggle_record()
   local session = get_session()
   local current_tab = vim.api.nvim_get_current_tabpage()
-  
+
+  -- 如果是新录音，初始化调试日志会话
+  if not session.recording then
+    local request_id = require("s2t.util.uuid").v4()
+    init_debug_session(request_id)
+    write_debug_log(string.format("toggle_record() → 开始新录音 | request_id=%s | tabpage=%s", request_id, current_tab), "INFO")
+  end
+
   debug_log("recording", "toggle", {
     current_tab = current_tab,
     action = session.recording and "stop" or "start",
@@ -557,6 +582,7 @@ function M.toggle_record()
   })
 
   if session.transcribe_job then
+    write_debug_log("toggle_record() → 拒绝: 正在转录中", "WARN")
     require("s2t.ui.notify").warn("S2T is busy (transcribing in this tab).")
     return
   end
@@ -564,16 +590,19 @@ function M.toggle_record()
   if not session.recording then
     local other_recording = any_recording_session()
     if other_recording then
+      write_debug_log("toggle_record() → 拒绝: 其他标签页正在录音", "WARN")
       require("s2t.ui.notify").warn("S2T is busy (recording in another tab).")
       return
     end
 
     session.record_origin = capture_origin()
+    write_debug_log("toggle_record() → 调用 recorder.start()", "DEBUG")
     local ok, rec = pcall(recorder.start)
     if not ok then
       clear_origin(session.record_origin)
       session.record_origin = nil
       debug_log("recording", "start_failed", { error = tostring(rec) })
+      write_debug_log(string.format("toggle_record() → 录音启动失败: %s", tostring(rec)), "ERROR")
       require("s2t.ui.notify").error(tostring(rec))
       return
     end
@@ -587,6 +616,7 @@ function M.toggle_record()
       job_id = rec.job and rec.job.id or "nil",
       pid = rec.job and rec.job.pid or "nil",
     })
+    write_debug_log(string.format("toggle_record() → 录音已启动 | path=%s | pid=%s", rec.path, rec.job and rec.job.pid or "nil"), "INFO")
 
     start_recording_ui(session, session.record_origin)
 
@@ -620,6 +650,8 @@ function M.transcribe_wav(path, opts)
   local origin_tabpage = (opts.origin and opts.origin.tabpage) or vim.api.nvim_get_current_tabpage()
   local session = get_session(origin_tabpage)
 
+  write_debug_log(string.format("transcribe_wav() → 开始转录 | path=%s | tabpage=%s", path, origin_tabpage), "INFO")
+
   debug_log("transcribe", "start", {
     audio_path = path,
     origin_tabpage = origin_tabpage,
@@ -629,6 +661,7 @@ function M.transcribe_wav(path, opts)
   if session.transcribe_job then
     clear_origin(opts.origin)
     debug_log("transcribe", "already_transcribing", { tabpage = origin_tabpage })
+    write_debug_log("transcribe_wav() → 拒绝: 已在转录中", "WARN")
     require("s2t.ui.notify").warn("Already transcribing in this tab.")
     return
   end
@@ -636,6 +669,7 @@ function M.transcribe_wav(path, opts)
   session.transcribe_origin = opts.origin or capture_origin()
 
   local stat = uv.fs_stat(path)
+  write_debug_log(string.format("transcribe_wav() → 音频文件信息 | size=%d bytes", stat and stat.size or 0), "DEBUG")
   log.info("Orchestrator", "transcription start", {
     audio_path = path,
     size = stat and stat.size or nil,
@@ -648,6 +682,10 @@ function M.transcribe_wav(path, opts)
   end
 
   local cfg = require("s2t.config").get()
+
+  write_debug_log(string.format("transcribe_wav() → 调用 doubao.transcribe_wav() | url=%s | resource_id=%s",
+    cfg.doubao and cfg.doubao.url or "nil",
+    cfg.doubao and cfg.doubao.resource_id or "nil"), "INFO")
 
   session.transcribe_job = doubao.transcribe_wav(path, {
     on_status = function(msg)

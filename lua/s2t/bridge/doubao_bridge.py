@@ -1,23 +1,34 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+"""
+Doubao SeedASR REST API Bridge for S2T.nvim
+
+新版 REST API 协议（替代原来的 WebSocket 流式协议）
+API: POST https://openspeech.bytedance.com/api/v3/auc/bigmodel/submit
+"""
 
 import argparse
 import base64
-import gzip
-import hashlib
 import json
 import os
-import select
 import socket
 import ssl
-import struct
 import sys
 import time
 import urllib.parse
+import urllib.request
 import wave
+from datetime import datetime
 
 
-WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+# 调试日志文件路径 - 固定写入指定目录
+REQUEST_ID = None
+
+
+def timestamp():
+    """获取毫秒级时间戳"""
+    now = datetime.now()
+    return now.strftime("%Y-%m-%d %H:%M:%S") + f".{now.microsecond // 1000:03d}"
 
 
 def emit(obj):
@@ -44,285 +55,8 @@ def emit_error(msg):
     emit({"type": "error", "message": msg})
 
 
-class WebSocketClient:
-    def __init__(self, sock):
-        self.sock = sock
-        self.buf = b""
-        self.frag_opcode = None
-        self.frag_payload = bytearray()
-
-    def close(self):
-        try:
-            self.sock.close()
-        except Exception:
-            pass
-
-    def _read_more(self, timeout):
-        r, _, _ = select.select([self.sock], [], [], timeout)
-        if not r:
-            return False
-        try:
-            chunk = self.sock.recv(65536)
-        except ssl.SSLWantReadError:
-            return False
-        if not chunk:
-            raise ConnectionError("connection closed")
-        self.buf += chunk
-        return True
-
-    def _ensure(self, n, timeout):
-        if timeout is None:
-            while len(self.buf) < n:
-                self._read_more(None)
-            return True
-
-        deadline = time.time() + timeout
-        while len(self.buf) < n:
-            remaining = max(0.0, deadline - time.time())
-            if remaining == 0.0:
-                return False
-            self._read_more(remaining)
-        return True
-
-    def _send_frame(self, opcode, payload=b"", fin=True):
-        b1 = (0x80 if fin else 0x00) | (opcode & 0x0F)
-        mask_bit = 0x80
-        length = len(payload)
-        header = bytearray([b1])
-        if length < 126:
-            header.append(mask_bit | length)
-        elif length < (1 << 16):
-            header.append(mask_bit | 126)
-            header.extend(struct.pack("!H", length))
-        else:
-            header.append(mask_bit | 127)
-            header.extend(struct.pack("!Q", length))
-
-        mask_key = os.urandom(4)
-        header.extend(mask_key)
-        masked = bytearray(payload)
-        for i in range(length):
-            masked[i] ^= mask_key[i % 4]
-
-        self.sock.sendall(bytes(header) + bytes(masked))
-
-    def send_binary(self, payload):
-        self._send_frame(0x2, payload, fin=True)
-
-    def send_pong(self, payload):
-        self._send_frame(0xA, payload, fin=True)
-
-    def recv_message(self, timeout):
-        try:
-            if not self._ensure(2, timeout):
-                return None
-        except ConnectionError:
-            return None
-
-        b1, b2 = self.buf[0], self.buf[1]
-        fin = (b1 & 0x80) != 0
-        opcode = b1 & 0x0F
-        masked = (b2 & 0x80) != 0
-        length = b2 & 0x7F
-
-        pos = 2
-        if length == 126:
-            if not self._ensure(pos + 2, timeout):
-                return None
-            length = struct.unpack("!H", self.buf[pos : pos + 2])[0]
-            pos += 2
-        elif length == 127:
-            if not self._ensure(pos + 8, timeout):
-                return None
-            length = struct.unpack("!Q", self.buf[pos : pos + 8])[0]
-            pos += 8
-
-        mask_key = b""
-        if masked:
-            if not self._ensure(pos + 4, timeout):
-                return None
-            mask_key = self.buf[pos : pos + 4]
-            pos += 4
-
-        if not self._ensure(pos + length, timeout):
-            return None
-
-        data = self.buf[pos : pos + length]
-        self.buf = self.buf[pos + length :]
-
-        if masked and data:
-            unmasked = bytearray(data)
-            for i in range(len(unmasked)):
-                unmasked[i] ^= mask_key[i % 4]
-            data = bytes(unmasked)
-
-        if opcode == 0x9:
-            self.send_pong(data)
-            return None
-        if opcode == 0x8:
-            return ("close", data)
-
-        if opcode in (0x1, 0x2) and not fin:
-            self.frag_opcode = opcode
-            self.frag_payload.extend(data)
-            return None
-        if opcode == 0x0:
-            if self.frag_opcode is None:
-                return None
-            self.frag_payload.extend(data)
-            if fin:
-                complete = bytes(self.frag_payload)
-                op = self.frag_opcode
-                self.frag_opcode = None
-                self.frag_payload = bytearray()
-                return ("binary" if op == 0x2 else "text", complete)
-            return None
-
-        if opcode == 0x2:
-            return ("binary", data)
-        if opcode == 0x1:
-            return ("text", data)
-        return None
-
-
-def ws_connect(url, headers, timeout=10.0):
-    parsed = urllib.parse.urlparse(url)
-    if parsed.scheme not in ("wss", "ws"):
-        raise ValueError("unsupported scheme")
-
-    host = parsed.hostname
-    port = parsed.port or (443 if parsed.scheme == "wss" else 80)
-    path = parsed.path or "/"
-    if parsed.query:
-        path += "?" + parsed.query
-
-    raw_sock = socket.create_connection((host, port), timeout=timeout)
-    raw_sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-
-    sock = raw_sock
-    if parsed.scheme == "wss":
-        ctx = ssl.create_default_context()
-        sock = ctx.wrap_socket(raw_sock, server_hostname=host)
-
-    key = base64.b64encode(os.urandom(16)).decode("ascii")
-    req_lines = [
-        f"GET {path} HTTP/1.1",
-        f"Host: {host}",
-        "Upgrade: websocket",
-        "Connection: Upgrade",
-        f"Sec-WebSocket-Key: {key}",
-        "Sec-WebSocket-Version: 13",
-    ]
-    for k, v in headers.items():
-        req_lines.append(f"{k}: {v}")
-    req_lines.append("\r\n")
-    req = "\r\n".join(req_lines).encode("utf-8")
-    sock.sendall(req)
-
-    resp = b""
-    deadline = time.time() + timeout
-    while b"\r\n\r\n" not in resp:
-        remaining = max(0.0, deadline - time.time())
-        if remaining == 0.0:
-            raise TimeoutError("handshake timeout")
-        r, _, _ = select.select([sock], [], [], remaining)
-        if not r:
-            continue
-        chunk = sock.recv(4096)
-        if not chunk:
-            raise ConnectionError("handshake failed: no response")
-        resp += chunk
-
-    header_blob, rest = resp.split(b"\r\n\r\n", 1)
-    header_text = header_blob.decode("iso-8859-1")
-    lines = header_text.split("\r\n")
-    status = lines[0]
-    if " 101 " not in status:
-        raise ConnectionError(f"handshake failed: {status}")
-    hdrs = {}
-    for line in lines[1:]:
-        if ":" in line:
-            k, v = line.split(":", 1)
-            hdrs[k.strip().lower()] = v.strip()
-
-    accept = hdrs.get("sec-websocket-accept")
-    expected = base64.b64encode(hashlib.sha1((key + WS_GUID).encode("ascii")).digest()).decode("ascii")
-    if accept != expected:
-        raise ConnectionError("handshake failed: bad accept key")
-
-    ws = WebSocketClient(sock)
-    if rest:
-        ws.buf = rest
-    return ws
-
-
-def build_header(message_type, flags, serialization, compression):
-    b0 = (0x01 << 4) | 0x01
-    b1 = ((message_type & 0x0F) << 4) | (flags & 0x0F)
-    b2 = ((serialization & 0x0F) << 4) | (compression & 0x0F)
-    return bytes([b0, b1, b2, 0x00])
-
-
-def build_message(header, seq, payload):
-    return header + struct.pack("!i", seq) + struct.pack("!I", len(payload)) + payload
-
-
-def parse_protocol(msg):
-    resp = {
-        "code": 0,
-        "event": 0,
-        "is_last_package": False,
-        "payload_msg": None,
-    }
-
-    header_size = msg[0] & 0x0F
-    message_type = msg[1] >> 4
-    flags = msg[1] & 0x0F
-    serialization = msg[2] >> 4
-    compression = msg[2] & 0x0F
-
-    payload = msg[header_size * 4 :]
-
-    if flags & 0x01:
-        if len(payload) >= 4:
-            payload = payload[4:]
-    if flags & 0x02:
-        resp["is_last_package"] = True
-    if flags & 0x04:
-        if len(payload) >= 4:
-            resp["event"] = struct.unpack("!i", payload[:4])[0]
-            payload = payload[4:]
-
-    if message_type == 0x09:
-        if len(payload) >= 4:
-            payload = payload[4:]
-    elif message_type == 0x0F:
-        if len(payload) >= 8:
-            resp["code"] = struct.unpack("!i", payload[:4])[0]
-            payload = payload[8:]
-
-    if not payload:
-        return resp
-
-    if compression == 0x01:
-        try:
-            payload = gzip.decompress(payload)
-        except Exception:
-            if resp["event"] != 150:
-                raise
-            return resp
-
-    if serialization == 0x01 and payload:
-        try:
-            resp["payload_msg"] = json.loads(payload.decode("utf-8"))
-        except Exception:
-            if resp["event"] != 150:
-                raise
-
-    return resp
-
-
-def read_wav_pcm(path):
+def read_wav_info(path):
+    """读取 WAV 文件信息和 PCM 数据"""
     with wave.open(path, "rb") as wf:
         channels = wf.getnchannels()
         rate = wf.getframerate()
@@ -340,158 +74,418 @@ def read_wav_pcm(path):
         }
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--url", required=True)
-    parser.add_argument("--resource-id", required=True)
-    parser.add_argument("--app-key", required=True)
-    parser.add_argument("--access-key", required=True)
-    parser.add_argument("--request-id", required=True)
-    parser.add_argument("--wav", required=True)
-    parser.add_argument("--segment-ms", type=int, default=200)
-    parser.add_argument("--language", default="auto")
-    parser.add_argument("--disable-itn", action="store_true")
-    parser.add_argument("--disable-punc", action="store_true")
-    args = parser.parse_args()
+def read_file_as_base64(path):
+    """读取文件并返回 base64 编码"""
+    with open(path, "rb") as f:
+        return base64.b64encode(f.read()).decode("utf-8")
+
+
+def http_post_json(url, headers, body, timeout=30.0):
+    """
+    发送 HTTP POST JSON 请求
+    使用 urllib 避免额外依赖
+    """
+
+    # 准备请求数据
+    body_json = json.dumps(body, ensure_ascii=False).encode("utf-8")
+
+    # 记录请求头（隐藏敏感信息）
+    safe_headers = {}
+    for k, v in headers.items():
+        if "key" in k.lower() or "token" in k.lower():
+            safe_headers[k] = v[:8] + "..." + v[-4:] if len(v) > 12 else "***"
+        else:
+            safe_headers[k] = v
+
+    # 创建请求
+    req = urllib.request.Request(
+        url,
+        data=body_json,
+        headers=headers,
+        method="POST"
+    )
 
     try:
-        info = read_wav_pcm(args.wav)
-        if info["channels"] != 1 or info["rate"] != 16000 or info["width"] != 2:
-            raise ValueError(
-                f"Unsupported WAV format: channels={info['channels']} rate={info['rate']} width={info['width']}"
-            )
+        start_time = time.time()
 
-        headers = {
-            "X-Api-App-Key": args.app_key,
-            "X-Api-Access-Key": args.access_key,
-            "X-Api-Resource-Id": args.resource_id,
-            "X-Api-Request-Id": args.request_id,
+        # 创建 SSL 上下文
+        ctx = ssl.create_default_context()
+
+        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+            status_code = resp.status
+            response_headers = dict(resp.headers)
+            response_body = resp.read().decode("utf-8")
+            elapsed_ms = (time.time() - start_time) * 1000
+
+
+            # 尝试解析 JSON
+            response_json = None
+            if response_body == "":
+                response_json = {}
+            else:
+                try:
+                    response_json = json.loads(response_body)
+                except json.JSONDecodeError:
+                    response_json = None
+
+            return {
+                "status_code": status_code,
+                "headers": response_headers,
+                "body": response_body,
+                "json": response_json,
+                "elapsed_ms": elapsed_ms,
+            }
+
+    except urllib.error.HTTPError as e:
+        elapsed_ms = (time.time() - start_time) * 1000
+        error_body = ""
+        try:
+            error_body = e.read().decode("utf-8")
+        except Exception:
+            pass
+
+
+        # 尝试解析错误响应的 JSON
+        error_json = None
+        if error_body:
+            try:
+                error_json = json.loads(error_body)
+            except json.JSONDecodeError:
+                pass
+
+        return {
+            "status_code": e.code,
+            "headers": dict(e.headers) if e.headers else {},
+            "body": error_body,
+            "json": error_json,
+            "error": f"{e.code} {e.reason}",
+            "elapsed_ms": elapsed_ms,
         }
 
-        emit_status("Connecting to Doubao server...")
-        ws = ws_connect(args.url, headers, timeout=10.0)
-        emit_status("Connected, sending configuration...")
-
-        request_cfg = {
-            "user": {"uid": "demo_uid"},
-            "audio": {"format": "pcm", "codec": "raw", "rate": 16000, "bits": 16, "channel": 1},
-            "request": {
-                "model_name": "bigmodel",
-                "enable_itn": (not args.disable_itn),
-                "enable_punc": (not args.disable_punc),
-                "enable_ddc": True,
-                "show_utterances": True,
-                "enable_nonstream": False,
-            },
+    except urllib.error.URLError as e:
+        elapsed_ms = (time.time() - start_time) * 1000
+        return {
+            "status_code": 0,
+            "error": str(e.reason),
+            "elapsed_ms": elapsed_ms,
         }
-        if args.language and args.language != "auto":
-            request_cfg["request"]["language"] = args.language
 
-        seq = 1
-        header_cfg = build_header(0x01, 0x01, 0x01, 0x01)
-        payload_cfg = gzip.compress(json.dumps(request_cfg).encode("utf-8"))
-        ws.send_binary(build_message(header_cfg, seq, payload_cfg))
+    except socket.timeout:
+        elapsed_ms = (time.time() - start_time) * 1000
+        return {
+            "status_code": 0,
+            "error": "timeout",
+            "elapsed_ms": elapsed_ms,
+        }
 
-        emit_status("Config sent, transcribing audio...")
 
-        seq += 1
-        segment_size = int((16000 * args.segment_ms * 2) / 1000)
-        pcm = info["pcm"]
-        segments = [pcm[i : i + segment_size] for i in range(0, len(pcm), segment_size)]
+def submit_transcription(url, api_key, resource_id, request_id, audio_base64,
+                         audio_info, audio_format="wav", language="auto",
+                         enable_itn=True, enable_punc=True):
+    """
+    提交转录任务到 Doubao SeedASR REST API
 
-        final_text = ""
-        final_received = False
-        last_partial = ""
+    Args:
+        url: API 端点
+        api_key: API 密钥
+        resource_id: 资源 ID (例如 volc.seedasr.auc)
+        request_id: 请求跟踪 ID
+        audio_base64: Base64 编码的音频数据
+        audio_format: 音频格式 (wav, mp3, etc.)
+        language: 语言代码 (auto, zh, en, etc.)
+        enable_itn: 是否启用反向文本规范化
+        enable_punc: 是否启用标点符号
 
-        def handle_binary(payload):
-            nonlocal final_text, final_received, last_partial
-            resp = parse_protocol(payload)
-            if resp.get("event") == 153:
-                raise ConnectionError("server connection failed (event 153)")
-            if resp.get("code", 0) != 0:
-                raise ConnectionError(f"server error code={resp.get('code')}")
+    Returns:
+        API 响应
+    """
+    headers = {
+        "Content-Type": "application/json",
+        "x-api-key": api_key,
+        "X-Api-Resource-Id": resource_id,
+        "X-Api-Request-Id": request_id,
+        "X-Api-Sequence": "-1",  # -1 表示单次完整请求
+    }
 
-            msg = resp.get("payload_msg") or {}
-            result = msg.get("result") if isinstance(msg, dict) else None
-            if not result:
-                return
+    # 构建请求体
+    body = {
+        "user": {
+            "uid": "S2T.nvim",
+        },
+        "audio": {
+            "data": audio_base64,
+            "format": audio_format,
+            "codec": "raw",
+            "rate": audio_info.get("rate"),
+            "bits": audio_info.get("width", 2) * 8,
+            "channel": audio_info.get("channels"),
+        },
+        "request": {
+            "model_name": "bigmodel",
+            "enable_itn": enable_itn,
+            "enable_punc": enable_punc,
+            "enable_ddc": False,
+            "enable_speaker_info": False,
+            "enable_channel_split": False,
+            "show_utterances": False,
+            "vad_segment": False,
+            "sensitive_words_filter": "",
+        },
+    }
 
-            if isinstance(result, dict):
-                text = result.get("text")
-                if text:
-                    last_partial = text
-                    final_text = text
-                    emit_partial(text)
-                if resp.get("is_last_package"):
-                    final_received = True
-            elif isinstance(result, list):
-                for item in result:
-                    if isinstance(item, dict) and item.get("text"):
-                        last_partial = item["text"]
-                        final_text = item["text"]
-                        emit_partial(item["text"])
-                if resp.get("is_last_package"):
-                    final_received = True
+    # 如果指定了语言且不是 auto
+    if language and language != "auto":
+        body["request"]["language"] = language
 
-        for idx, seg in enumerate(segments):
-            is_last = idx == (len(segments) - 1)
-            flags = 0x03 if is_last else 0x01
-            header_audio = build_header(0x02, flags, 0x00, 0x01)
-            compressed = gzip.compress(seg)
-            this_seq = -seq if is_last else seq
-            if not is_last:
-                seq += 1
-            ws.send_binary(build_message(header_audio, this_seq, compressed))
 
-            # Poll incoming frames briefly for partial updates
-            poll_deadline = time.time() + 0.02
-            while time.time() < poll_deadline:
-                msg = ws.recv_message(0.0)
-                if not msg:
-                    break
-                kind, payload = msg
-                if kind == "binary":
-                    try:
-                        handle_binary(payload)
-                    except Exception:
-                        raise
-                if kind == "close":
-                    raise ConnectionError("server closed connection")
+    return http_post_json(url, headers, body, timeout=60.0)
 
-            if not is_last:
-                time.sleep(args.segment_ms / 1000.0)
 
-        timeout_s = 60.0 + (info["duration"] * 2.0) + 30.0
-        deadline = time.time() + timeout_s
-        while time.time() < deadline and not final_received:
-            msg = ws.recv_message(0.5)
-            if not msg:
-                continue
-            kind, payload = msg
-            if kind == "binary":
-                handle_binary(payload)
-            if kind == "close":
-                break
+def query_transcription(url, api_key, resource_id, request_id, x_tt_logid=None):
+    headers = {
+        "Content-Type": "application/json",
+        "x-api-key": api_key,
+        "X-Api-Resource-Id": resource_id,
+        "X-Api-Request-Id": request_id,
+    }
+    if x_tt_logid:
+        headers["X-Tt-Logid"] = x_tt_logid
+    return http_post_json(url, headers, {}, timeout=30.0)
 
-        ws.close()
 
-        if not final_received and not final_text and last_partial:
-            final_text = last_partial
+def query_url_from_submit(url):
+    if url.endswith("/submit"):
+        return url[:-7] + "/query"
+    return url.rstrip("/") + "/query"
 
-        if not final_text:
-            raise TimeoutError("timeout waiting for final result")
 
-        emit_final(
-            final_text,
-            metadata={
-                "request_id": args.request_id,
-                "duration": info["duration"],
-                "segments": len(segments),
-            },
+def get_header_value(headers, key):
+    for k, v in headers.items():
+        if k.lower() == key.lower():
+            return v
+    return None
+
+
+def get_status_code(response):
+    headers = response.get("headers") or {}
+    code = get_header_value(headers, "X-Api-Status-Code")
+    if code:
+        return str(code)
+    resp_json = response.get("json")
+    if isinstance(resp_json, dict):
+        header = resp_json.get("header")
+        if isinstance(header, dict) and header.get("code") is not None:
+            return str(header.get("code"))
+    return None
+
+
+def get_status_message(response):
+    headers = response.get("headers") or {}
+    msg = get_header_value(headers, "X-Api-Message")
+    if msg:
+        return msg
+    resp_json = response.get("json")
+    if isinstance(resp_json, dict):
+        header = resp_json.get("header")
+        if isinstance(header, dict) and header.get("message"):
+            return header.get("message")
+    return None
+
+
+def extract_transcription_result(response):
+    """
+    从 API 响应中提取转录文本
+
+    Args:
+        response: http_post_json 返回的响应对象
+
+    Returns:
+        (text, metadata) 元组，如果失败则 text 为 None
+    """
+    if response.get("error"):
+        return None, {"error": response.get("error")}
+
+    status_code = response.get("status_code", 0)
+    if status_code != 200:
+        error_msg = f"HTTP {status_code}"
+        if response.get("json"):
+            error_json = response["json"]
+            if isinstance(error_json, dict):
+                error_msg = error_json.get("message") or error_json.get("error") or error_msg
+        return None, {"error": error_msg, "status_code": status_code}
+
+    resp_json = response.get("json")
+    if resp_json is None:
+        return None, {"error": "invalid JSON response"}
+
+
+    # 尝试从不同的响应结构中提取文本
+    # 结构 1: {"result": {"text": "..."}}
+    if isinstance(resp_json.get("result"), dict):
+        text = resp_json["result"].get("text")
+        if text:
+            return text, {"structure": "result.text", "raw": resp_json}
+
+    # 结构 2: {"result": [{"text": "..."}, ...]}
+    if isinstance(resp_json.get("result"), list):
+        texts = []
+        for item in resp_json["result"]:
+            if isinstance(item, dict) and item.get("text"):
+                texts.append(item["text"])
+        if texts:
+            return " ".join(texts), {"structure": "result[].text", "raw": resp_json}
+
+    # 结构 3: {"text": "..."}
+    if resp_json.get("text"):
+        return resp_json["text"], {"structure": "text", "raw": resp_json}
+
+    # 结构 4: {"data": {"text": "..."}}
+    if isinstance(resp_json.get("data"), dict):
+        text = resp_json["data"].get("text")
+        if text:
+            return text, {"structure": "data.text", "raw": resp_json}
+
+    # 结构 5: {"data": {"result": {"text": "..."}}}
+    if isinstance(resp_json.get("data"), dict) and isinstance(resp_json["data"].get("result"), dict):
+        text = resp_json["data"]["result"].get("text")
+        if text:
+            return text, {"structure": "data.result.text", "raw": resp_json}
+
+    # 结构 6: {"utterances": [{"text": "..."}, ...]}
+    if isinstance(resp_json.get("utterances"), list):
+        texts = []
+        for item in resp_json["utterances"]:
+            if isinstance(item, dict) and item.get("text"):
+                texts.append(item["text"])
+        if texts:
+            return " ".join(texts), {"structure": "utterances[].text", "raw": resp_json}
+
+    return None, {"error": "unable to extract text from response", "raw": resp_json}
+
+
+def main():
+    global REQUEST_ID
+
+    parser = argparse.ArgumentParser(description="Doubao SeedASR REST API Bridge")
+    parser.add_argument("--url", required=True, help="API endpoint URL")
+    parser.add_argument("--resource-id", required=True, help="Resource ID (e.g., volc.seedasr.auc)")
+    parser.add_argument("--api-key", required=True, help="API key for authentication")
+    # 保留旧参数以兼容，但优先使用 --api-key
+    parser.add_argument("--app-key", help="(Deprecated) Use --api-key instead")
+    parser.add_argument("--access-key", help="(Deprecated) Use --api-key instead")
+    parser.add_argument("--request-id", required=True, help="Request tracking ID")
+    parser.add_argument("--wav", required=True, help="Path to WAV audio file")
+    parser.add_argument("--query-url", help="Query endpoint URL (default: derive from submit url)")
+    parser.add_argument("--timeout", type=float, help="Overall timeout seconds")
+    parser.add_argument("--segment-ms", type=int, default=200, help="(Ignored in REST API)")
+    parser.add_argument("--language", default="auto", help="Language code (auto, zh, en, etc.)")
+    parser.add_argument("--disable-itn", action="store_true", help="Disable inverse text normalization")
+    parser.add_argument("--disable-punc", action="store_true", help="Disable punctuation")
+    args = parser.parse_args()
+
+    REQUEST_ID = args.request_id
+    process_start = time.time()
+
+    # 确定使用哪个 API key
+    api_key = args.api_key
+    if not api_key:
+        # 向后兼容：如果没有 --api-key，尝试使用旧的 --app-key
+        api_key = args.app_key
+
+    if not api_key:
+        emit_error("Missing API key")
+        return 1
+
+    # 记录会话开始
+
+    try:
+        # 读取音频文件信息
+        wav_start = time.time()
+
+        # 读取 WAV 文件信息
+        info = read_wav_info(args.wav)
+
+        # 读取整个文件为 base64
+        emit_status("Reading audio file...")
+        audio_base64 = read_file_as_base64(args.wav)
+
+        # 提交转录请求
+        emit_status("Submitting transcription request...")
+        response = submit_transcription(
+            url=args.url,
+            api_key=api_key,
+            resource_id=args.resource_id,
+            request_id=args.request_id,
+            audio_base64=audio_base64,
+            audio_info=info,
+            audio_format="wav",
+            language=args.language,
+            enable_itn=not args.disable_itn,
+            enable_punc=not args.disable_punc,
         )
-        return 0
+        submit_status = get_status_code(response)
+        submit_msg = get_status_message(response)
+        x_tt_logid = get_header_value(response.get("headers") or {}, "X-Tt-Logid")
+
+
+        if submit_status and submit_status != "20000000":
+            error_msg = f"submit failed: {submit_status} {submit_msg or ''}".strip()
+            emit_error(error_msg)
+            return 1
+
+        query_url = args.query_url or query_url_from_submit(args.url)
+        timeout_s = args.timeout or max(60.0, info["duration"] * 5.0 + 30.0)
+        deadline = time.time() + timeout_s
+
+        emit_status("Querying transcription result...")
+
+        text = None
+        metadata = {}
+        while time.time() < deadline:
+            query_resp = query_transcription(
+                query_url,
+                api_key,
+                args.resource_id,
+                args.request_id,
+                x_tt_logid=x_tt_logid,
+            )
+            status_code = get_status_code(query_resp)
+            status_msg = get_status_message(query_resp)
+
+
+            if status_code in ("20000000", "0"):
+                text, metadata = extract_transcription_result(query_resp)
+                break
+            if status_code in ("20000001", "20000002"):
+                time.sleep(1.0)
+                continue
+            if query_resp.get("error"):
+                metadata = {"error": query_resp.get("error")}
+                break
+            if status_code:
+                metadata = {"error": f"query failed: {status_code} {status_msg or ''}".strip()}
+                break
+            time.sleep(1.0)
+
+        if text:
+            total_time = time.time() - process_start
+
+            emit_final(
+                text,
+                metadata={
+                    "request_id": args.request_id,
+                    "duration": info["duration"],
+                    "api_response": metadata,
+                },
+            )
+            return 0
+
+        error_msg = metadata.get("error", "timeout waiting for result")
+        emit_error(f"Transcription failed: {error_msg}")
+        return 1
 
     except Exception as e:
+        import traceback
         emit_error(str(e))
         return 1
 

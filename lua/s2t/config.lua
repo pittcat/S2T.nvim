@@ -42,6 +42,7 @@ local function map_credentials(data)
   local doubao = data.doubao
   if type(doubao) == "table" then
     out.doubao = {
+      api_key = doubao.api_key or doubao.apiKey or nil,
       app_key = doubao.app_key or doubao.appKey or doubao.appId or nil,
       access_key = doubao.access_key or doubao.accessKey or doubao.accessToken or nil,
       secret_key = doubao.secret_key or doubao.secretKey or nil,
@@ -64,6 +65,7 @@ end
 local function env_overrides()
   return {
     doubao = {
+      api_key = os.getenv("S2T_DOUBAO_API_KEY") or os.getenv("DOUBAO_API_KEY"),
       app_key = os.getenv("S2T_DOUBAO_APP_KEY") or os.getenv("DOUBAO_APP_KEY"),
       access_key = os.getenv("S2T_DOUBAO_ACCESS_KEY") or os.getenv("DOUBAO_ACCESS_KEY"),
       secret_key = os.getenv("S2T_DOUBAO_SECRET_KEY") or os.getenv("DOUBAO_SECRET_KEY"),
@@ -86,6 +88,7 @@ end
 local function strip_secrets(cfg)
   local out = vim.deepcopy(cfg)
   if out.doubao then
+    out.doubao.api_key = nil
     out.doubao.app_key = nil
     out.doubao.access_key = nil
     out.doubao.secret_key = nil
