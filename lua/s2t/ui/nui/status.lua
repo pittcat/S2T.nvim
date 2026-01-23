@@ -7,9 +7,9 @@ local function set_lines(bufnr, lines)
   if type(bufnr) ~= "number" or not vim.api.nvim_buf_is_valid(bufnr) then
     return false
   end
-  vim.api.nvim_buf_set_option(bufnr, "modifiable", true)
+  vim.api.nvim_set_option_value("modifiable", true, { buf = bufnr })
   vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
-  vim.api.nvim_buf_set_option(bufnr, "modifiable", false)
+  vim.api.nvim_set_option_value("modifiable", false, { buf = bufnr })
   return true
 end
 
@@ -29,10 +29,10 @@ function M.open(opts)
   })
 
   popup:mount()
-  vim.api.nvim_buf_set_option(popup.bufnr, "buftype", "nofile")
-  vim.api.nvim_buf_set_option(popup.bufnr, "swapfile", false)
-  vim.api.nvim_buf_set_option(popup.bufnr, "bufhidden", "wipe")
-  vim.api.nvim_buf_set_option(popup.bufnr, "modifiable", false)
+  vim.api.nvim_set_option_value("buftype", "nofile", { buf = popup.bufnr })
+  vim.api.nvim_set_option_value("swapfile", false, { buf = popup.bufnr })
+  vim.api.nvim_set_option_value("bufhidden", "wipe", { buf = popup.bufnr })
+  vim.api.nvim_set_option_value("modifiable", false, { buf = popup.bufnr })
 
   local status = opts.status or "Working…"
   local body = opts.body or ""

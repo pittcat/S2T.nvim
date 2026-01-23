@@ -5,9 +5,9 @@ local event = require("nui.utils.autocmd").event
 local M = {}
 
 local function set_lines(bufnr, text, modifiable)
-  vim.api.nvim_buf_set_option(bufnr, "modifiable", true)
+  vim.api.nvim_set_option_value("modifiable", true, { buf = bufnr })
   vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, vim.split(text or "", "\n", { plain = true }))
-  vim.api.nvim_buf_set_option(bufnr, "modifiable", modifiable and true or false)
+  vim.api.nvim_set_option_value("modifiable", modifiable and true or false, { buf = bufnr })
 end
 
 function M.open(opts)
@@ -38,15 +38,15 @@ function M.open(opts)
 
   layout:mount()
 
-  vim.api.nvim_buf_set_option(original_popup.bufnr, "buftype", "nofile")
-  vim.api.nvim_buf_set_option(original_popup.bufnr, "swapfile", false)
-  vim.api.nvim_buf_set_option(original_popup.bufnr, "bufhidden", "wipe")
-  vim.api.nvim_buf_set_option(original_popup.bufnr, "modifiable", false)
+  vim.api.nvim_set_option_value("buftype", "nofile", { buf = original_popup.bufnr })
+  vim.api.nvim_set_option_value("swapfile", false, { buf = original_popup.bufnr })
+  vim.api.nvim_set_option_value("bufhidden", "wipe", { buf = original_popup.bufnr })
+  vim.api.nvim_set_option_value("modifiable", false, { buf = original_popup.bufnr })
 
-  vim.api.nvim_buf_set_option(result_popup.bufnr, "buftype", "nofile")
-  vim.api.nvim_buf_set_option(result_popup.bufnr, "swapfile", false)
-  vim.api.nvim_buf_set_option(result_popup.bufnr, "bufhidden", "wipe")
-  vim.api.nvim_buf_set_option(result_popup.bufnr, "modifiable", true)
+  vim.api.nvim_set_option_value("buftype", "nofile", { buf = result_popup.bufnr })
+  vim.api.nvim_set_option_value("swapfile", false, { buf = result_popup.bufnr })
+  vim.api.nvim_set_option_value("bufhidden", "wipe", { buf = result_popup.bufnr })
+  vim.api.nvim_set_option_value("modifiable", true, { buf = result_popup.bufnr })
 
   set_lines(original_popup.bufnr, opts.original or "", false)
   set_lines(result_popup.bufnr, opts.result or "", true)

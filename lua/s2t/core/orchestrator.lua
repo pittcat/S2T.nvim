@@ -25,8 +25,8 @@ end
 
 local origin_ns = vim.api.nvim_create_namespace("s2t-origin")
 
--- Debug log file path - 固定写入指定目录
-local DEBUG_LOG_FILE = "/Users/pittcat/Dev/lua/S2T.nvim/debug_log.txt"
+-- Debug log file disabled (no-op)
+local DEBUG_LOG_FILE = nil
 local debug_log_initialized = false
 
 local function get_timestamp_ms()
@@ -36,6 +36,9 @@ local function get_timestamp_ms()
 end
 
 local function write_debug_log(message, level)
+  if not DEBUG_LOG_FILE then
+    return
+  end
   level = level or "DEBUG"
   -- 使用追加模式写入，保留完整日志流
   local mode = debug_log_initialized and "a" or "w"
@@ -50,6 +53,9 @@ end
 
 -- 初始化调试日志会话（删除旧日志，写入开始标记）
 local function init_debug_session(request_id)
+  if not DEBUG_LOG_FILE then
+    return
+  end
   -- 删除旧日志
   os.remove(DEBUG_LOG_FILE)
   debug_log_initialized = false

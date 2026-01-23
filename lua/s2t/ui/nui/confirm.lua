@@ -38,10 +38,10 @@ function M.open(opts)
 
   popup:mount()
 
-  vim.api.nvim_buf_set_option(popup.bufnr, "buftype", "nofile")
-  vim.api.nvim_buf_set_option(popup.bufnr, "swapfile", false)
-  vim.api.nvim_buf_set_option(popup.bufnr, "bufhidden", "wipe")
-  vim.api.nvim_buf_set_option(popup.bufnr, "modifiable", true)
+  vim.api.nvim_set_option_value("buftype", "nofile", { buf = popup.bufnr })
+  vim.api.nvim_set_option_value("swapfile", false, { buf = popup.bufnr })
+  vim.api.nvim_set_option_value("bufhidden", "wipe", { buf = popup.bufnr })
+  vim.api.nvim_set_option_value("modifiable", true, { buf = popup.bufnr })
 
   set_buf_text(popup.bufnr, initial)
 
