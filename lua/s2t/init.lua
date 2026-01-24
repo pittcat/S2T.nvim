@@ -1,3 +1,5 @@
+local log = require("s2t.util.log")
+
 local M = {}
 
 function M.bootstrap()
@@ -26,16 +28,9 @@ function M.setup_autocmds()
       -- 延迟执行，确保 tabpage 切换完成
       vim.schedule(function()
         local orchestrator = require("s2t.core.orchestrator")
-        
-        -- 写入日志
-        local DEBUG_LOG_FILE = "/tmp/s2t_debug.log"
-        local mode = "a"
-        local timestamp = os.date("%Y-%m-%d %H:%M:%S")
-        local f = io.open(DEBUG_LOG_FILE, mode)
-        if f then
-          f:write(string.format("[%s] TabEnter: current_tabpage=%s\n", timestamp, tostring(current_tabpage)))
-          f:close()
-        end
+
+        -- 仅在调试/追踪模式下记录日志
+        log.debug("Init", "TabEnter", { tabpage = current_tabpage })
         
         -- 显示待确认的弹窗
         orchestrator.show_confirm_for_tabpage(current_tabpage)

@@ -39,6 +39,9 @@ local function write_debug_log(message, level)
   if not DEBUG_LOG_FILE then
     return
   end
+  if not (log.is_debug_enabled() or log.is_trace_enabled()) then
+    return
+  end
   level = level or "DEBUG"
   -- 使用追加模式写入，保留完整日志流
   local mode = debug_log_initialized and "a" or "w"
@@ -54,6 +57,9 @@ end
 -- 初始化调试日志会话（删除旧日志，写入开始标记）
 local function init_debug_session(request_id)
   if not DEBUG_LOG_FILE then
+    return
+  end
+  if not (log.is_debug_enabled() or log.is_trace_enabled()) then
     return
   end
   -- 删除旧日志
