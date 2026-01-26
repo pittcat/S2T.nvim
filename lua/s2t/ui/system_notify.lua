@@ -151,6 +151,12 @@ end
 function M.transcription_result(ok, ctx)
   ctx = ctx or {}
   local cfg = require("s2t.config").get()
+
+  -- 检查是否启用系统通知（仅支持 Lua 配置）
+  if cfg.ui and cfg.ui.system_notify == false then
+    return
+  end
+
   local opts = cfg.system_notify or {}
   if opts.enabled == false then
     return

@@ -1,6 +1,12 @@
 local M = {}
 
 local function notify(msg, level)
+  -- 检查配置是否启用 nvim/vim notify
+  local cfg = require("s2t.config").get()
+  if cfg.ui and cfg.ui.notify == false then
+    return
+  end
+
   local ok, nvim_notify = pcall(require, "notify")
   if ok then
     nvim_notify(msg, level, { title = "S2T.nvim" })

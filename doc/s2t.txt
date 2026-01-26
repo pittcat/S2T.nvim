@@ -95,11 +95,18 @@ Environment variables:
   S2T_DEEPSEEK_BASE_URL
   S2T_DEEPSEEK_MODEL
 
-System notifications (macOS):
-  - config.json -> "system_notify": { "enabled": true, "backend": "terminal-notifier",
-    "sound": "Glass", "title_prefix": "S2T.nvim", "include_path": false }
-  - 默认仅 macOS 自动启用；依赖 terminal-notifier（优先）或 osascript。
-  - 转写完成/失败后会发送系统通知；可在 config.json 关闭。
+Notification configuration (Lua only):
+  require("s2t").setup({
+    ui = {
+      notify = true,        -- nvim-notify/vim.notify 通知
+      system_notify = true, -- macOS 系统通知
+    },
+  })
+
+  - "ui.notify": 控制 nvim-notify/vim.notify 通知
+  - "ui.system_notify": 控制系统通知（macOS）
+  - 依赖 terminal-notifier（优先）或 osascript。
+  - 转写完成/失败后会发送系统通知。
 
 ==============================================================================
 vim:tw=78:ts=2:ft=help:norl:

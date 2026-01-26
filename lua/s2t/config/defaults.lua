@@ -77,7 +77,7 @@ function M.get()
       default_key = "general",
     },
     system_notify = {
-      enabled = vim.fn.has("mac") == 1,
+      enabled = true,
       backend = "terminal-notifier",
       sound = "Glass",
       title_prefix = "S2T.nvim",
