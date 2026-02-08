@@ -25,48 +25,26 @@ end
 
 local origin_ns = vim.api.nvim_create_namespace("s2t-origin")
 
--- Debug log file disabled (no-op)
-local DEBUG_LOG_FILE = nil
-local debug_log_initialized = false
-
-local function get_timestamp_ms()
-  local sec, usec = (vim.uv or vim.loop).gettimeofday()
-  local ms = math.floor(usec / 1000)
-  return os.date("%Y-%m-%d %H:%M:%S", sec) .. string.format(".%03d", ms)
-end
-
 local function write_debug_log(message, level)
-  if not DEBUG_LOG_FILE then
-    return
-  end
   if not (log.is_debug_enabled() or log.is_trace_enabled()) then
     return
   end
-  level = level or "DEBUG"
-  -- 使用追加模式写入，保留完整日志流
-  local mode = debug_log_initialized and "a" or "w"
-  debug_log_initialized = true
-  local log_content = string.format("[%s] [%s] %s\n", get_timestamp_ms(), level, message)
-  local f = io.open(DEBUG_LOG_FILE, mode)
-  if f then
-    f:write(log_content)
-    f:close()
+  local lvl = level or "DEBUG"
+  if lvl == "ERROR" then
+    log.error("OrchestratorDebug", message)
+  elseif lvl == "WARN" then
+    log.warn("OrchestratorDebug", message)
+  elseif lvl == "INFO" or lvl == "START" then
+    log.info("OrchestratorDebug", message)
+  else
+    log.debug("OrchestratorDebug", message)
   end
 end
 
--- 初始化调试日志会话（删除旧日志，写入开始标记）
 local function init_debug_session(request_id)
-  if not DEBUG_LOG_FILE then
-    return
-  end
   if not (log.is_debug_enabled() or log.is_trace_enabled()) then
     return
   end
-  -- 删除旧日志
-  os.remove(DEBUG_LOG_FILE)
-  debug_log_initialized = false
-
-  -- 写入会话开始标记
   write_debug_log("========== 调试任务开始 ==========", "START")
   write_debug_log(string.format("环境: development | 项目: S2T.nvim | request_id: %s", request_id or "unknown"), "INFO")
   write_debug_log(string.format("Neovim: %s | 工作目录: %s", vim.version and tostring(vim.version()) or "unknown", vim.fn.getcwd()), "INFO")
@@ -205,6 +183,7 @@ local function get_session(tabpage)
     recording_ui = nil,
     transcribe_ui = nil,
     transcribe_job = nil,
+    transcribe_audio_path = nil,
     transcribe_cancelled = false,
     deepseek_ui = nil,
     deepseek_job = nil,
@@ -688,6 +667,7 @@ function M.transcribe_wav(path, opts)
   })
 
   session.transcribe_cancelled = false
+  session.transcribe_audio_path = path
   start_transcribe_ui(session, session.transcribe_origin)
   if session.transcribe_ui and session.transcribe_ui.set_status then
     session.transcribe_ui.set_status("Starting transcription…")
@@ -732,6 +712,7 @@ function M.transcribe_wav(path, opts)
       state.last_history_id = item and item.id or nil
 
       session.transcribe_job = nil
+      session.transcribe_audio_path = nil
 
       if not cfg.audio.save_audio_files then
         fs.unlink(path)
@@ -854,7 +835,15 @@ function M.transcribe_wav(path, opts)
     end,
     on_error = function(err)
       session.transcribe_job = nil
+      local failed_audio_path = session.transcribe_audio_path
+      session.transcribe_audio_path = nil
       close_transcribe_ui(session)
+
+      local cleanup_cfg = require("s2t.config").get()
+      if cleanup_cfg.audio and not cleanup_cfg.audio.save_audio_files and failed_audio_path and fs.exists(failed_audio_path) then
+        fs.unlink(failed_audio_path)
+      end
+
       if session.transcribe_cancelled then
         clear_origin(session.transcribe_origin)
         session.transcribe_origin = nil
@@ -1095,10 +1084,16 @@ function M.cancel()
   end
 
   if session.transcribe_job then
+    local transcribe_audio_path = session.transcribe_audio_path
+    session.transcribe_audio_path = nil
     session.transcribe_cancelled = true
     session.transcribe_job.cancel("sigterm")
     session.transcribe_job = nil
     close_transcribe_ui(session)
+    local cfg = require("s2t.config").get()
+    if cfg.audio and not cfg.audio.save_audio_files and transcribe_audio_path and fs.exists(transcribe_audio_path) then
+      fs.unlink(transcribe_audio_path)
+    end
     clear_origin(session.transcribe_origin)
     session.transcribe_origin = nil
     require("s2t.ui.notify").warn("S2T canceled")
