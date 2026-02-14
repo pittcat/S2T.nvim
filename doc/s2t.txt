@@ -1,5 +1,7 @@
 *s2t.nvim*  Speech-to-text and polishing for Neovim
 
+English help: :h s2t  | 中文说明: docs/help.zh.md
+
 ==============================================================================
 INTRODUCTION                                                        *s2t*
 

@@ -1,5 +1,7 @@
 # Credentials
 
+[English](credentials.md) | [中文](credentials.zh.md)
+
 This file documents the credentials JSON used by S2T.nvim.
 
 ## File location

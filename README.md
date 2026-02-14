@@ -1,16 +1,18 @@
 # S2T.nvim
 
-Neovim 内一键录音（SoX）→ 豆包 ASR 转写（Python bridge）→（可选）DeepSeek（vibe coding）处理，并提供历史/词典/日志（fzf-lua）与浮窗交互（nui.nvim）。
+[English](README.md) | [中文](README.zh.md)
 
-## 依赖
+One-key speech workflow in Neovim: record with SoX, transcribe with Doubao ASR (Python bridge), optionally polish with DeepSeek, and manage history/dictionary/logs with fzf-lua plus floating UI with nui.nvim.
 
-- 必需：`sox`、`python3`、`curl`
-- 推荐插件依赖：
-  - `ibhagwan/fzf-lua`（历史/词典/日志 UI）
-  - `MunifTanjim/nui.nvim`（录音/进度/对比浮窗）
-  - `rcarriga/nvim-notify`（可选通知增强）
+## Dependencies
 
-## 安装（lazy.nvim）
+- Required: `sox`, `python3`, `curl`
+- Recommended Neovim plugins:
+  - `ibhagwan/fzf-lua` (history/dictionary/log UI)
+  - `MunifTanjim/nui.nvim` (record/progress/compare popups)
+  - `rcarriga/nvim-notify` (optional richer notifications)
+
+## Installation (lazy.nvim)
 
 ```lua
 {
@@ -22,43 +24,42 @@ Neovim 内一键录音（SoX）→ 豆包 ASR 转写（Python bridge）→（可
   },
   config = function()
     require("s2t").setup({
-      -- 可选覆盖配置
+      -- optional overrides
     })
   end,
 }
 ```
 
-## 快速开始
+## Quick Start
 
-1. `:S2TConfig` 打开凭证文件 `stdpath('data')/s2t/credentials.json`（首次会写入模板并设为 `0600`）
-2. `:S2TRecord` 开始录音，再执行一次 `:S2TRecord` 停止并转写（会弹出确认窗口，Enter 贴入，y 复制，q 取消）
-3. `:S2THistory` 打开历史列表（fzf-lua）
-4. `:S2TPolish` 对选区/当前行/最近转写做 DeepSeek 处理并对比确认
+1. Run `:S2TConfig` to open `stdpath('data')/s2t/credentials.json` (template is auto-created on first run with `0600` mode).
+2. Run `:S2TRecord` to start recording, run `:S2TRecord` again to stop and transcribe.
+3. Confirm result in popup: `Enter` paste, `y` copy, `q` cancel.
+4. Run `:S2THistory` for searchable history list.
+5. Run `:S2TPolish` to process selection/current line/latest transcription with DeepSeek.
 
-## 命令
+## Commands
 
-- `:S2TRecord`：开始/停止录音并转写
-- `:S2TTranscribeLast`：重新转写最近一次音频
-- `:S2TCancel`：取消录音/转写/DeepSeek 任务
-- `:S2THistory`：历史列表（Enter 插入，`ctrl-y` 复制，`ctrl-r` 重新转写，`ctrl-d` 删除，`ctrl-p` DeepSeek 处理）
-- `:S2TPolish`：DeepSeek（固定 `vibe coding`，对比窗口确认后再贴入）
-- `:S2TDictionary`：术语词典管理（`ctrl-a` 新增，`ctrl-e` 编辑，`ctrl-d` 删除）
-- `:S2TLogs`：查看日志
-- `:S2TDebugOn` / `:S2TDebugOff`：调试日志开关（flag：`/tmp/speech-to-text-debug.flag`）
-- `:S2TTraceOn` / `:S2TTraceOff`：Trace 日志开关（flag：`/tmp/speech-to-text-trace.flag`，更详细）
+- `:S2TRecord`: start/stop recording and transcribe
+- `:S2TTranscribeLast`: retranscribe last audio file
+- `:S2TCancel`: cancel recording/transcription/DeepSeek task
+- `:S2THistory`: history list (`Enter` insert, `ctrl-y` copy, `ctrl-r` retranscribe, `ctrl-d` delete, `ctrl-p` DeepSeek)
+- `:S2TPolish`: DeepSeek `vibe coding` workflow with compare confirmation
+- `:S2TDictionary`: term dictionary management (`ctrl-a` add, `ctrl-e` edit, `ctrl-d` delete)
+- `:S2TLogs`: view logs
+- `:S2TDebugOn` / `:S2TDebugOff`: debug log switch (flag: `/tmp/speech-to-text-debug.flag`)
+- `:S2TTraceOn` / `:S2TTraceOff`: trace log switch (flag: `/tmp/speech-to-text-trace.flag`)
 
-## 环境变量（可选）
+## Environment Variables (Optional)
 
-- `S2T_DOUBAO_API_KEY`（新版 REST API）
-- `S2T_DOUBAO_APP_KEY` / `S2T_DOUBAO_ACCESS_KEY`（旧版 WebSocket 兼容）
-- `S2T_DOUBAO_SECRET_KEY`（当前不使用，仅用于与 speech2text 配置对齐）
+- `S2T_DOUBAO_API_KEY` (new REST API)
+- `S2T_DOUBAO_APP_KEY` / `S2T_DOUBAO_ACCESS_KEY` (legacy WebSocket compatibility)
+- `S2T_DOUBAO_SECRET_KEY` (currently unused; kept for speech2text config alignment)
 - `S2T_DEEPSEEK_API_KEY` / `S2T_DEEPSEEK_BASE_URL` / `S2T_DEEPSEEK_MODEL`
 
-## credentials.json 格式
+## credentials.json Format
 
-仓库内提供模板：`credentials.example.json`（请勿提交真实密钥）。
-
-文件结构与 speech2text 保持一致（camelCase）：
+Template in repository: `credentials.example.json` (never commit real keys).
 
 ```json
 {
@@ -67,9 +68,15 @@ Neovim 内一键录音（SoX）→ 豆包 ASR 转写（Python bridge）→（可
 }
 ```
 
-## 排错
+## Documentation
 
-- `:checkhealth s2t`
-- macOS 录音失败：检查麦克风权限（系统设置 → 隐私与安全性 → 麦克风，给 Terminal/iTerm/Neovim 授权）
-- 日志：`stdpath('data')/s2t/logs/s2t.log`
-  - 日志文件在本次会话首次写入时会覆盖旧内容（便于只看本次流程）
+- English index: `docs/README.md`
+- Chinese index: `docs/README.zh.md`
+- Vim help: `doc/s2t.txt` (English tags), `docs/help.md` (English guide), `docs/help.zh.md` (中文指南)
+
+## Troubleshooting
+
+- Run `:checkhealth s2t`
+- On macOS microphone failures: grant mic permission to Terminal/iTerm/Neovim in System Settings
+- Log file: `stdpath('data')/s2t/logs/s2t.log`
+  - File is overwritten on first write in each session for cleaner debugging
