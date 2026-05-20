@@ -88,7 +88,11 @@ function M.show()
           return
         end
         log.trace("HistoryUI", "insert", { id = item.id, len = item.text and #item.text or 0 })
-        buffer.insert_at_cursor(item.text or "")
+        local ok = buffer.insert_at_cursor(item.text or "")
+        if not ok then
+          buffer.yank_to_register("+", item.text or "")
+          notify.warn("Buffer is not modifiable. Text copied to clipboard.")
+        end
       end,
       ["ctrl-y"] = function(selected)
         local item = get_item_from_line(selected[1])

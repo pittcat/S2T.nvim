@@ -61,16 +61,20 @@ function M.open(opts)
     local lines = vim.api.nvim_buf_get_lines(result_popup.bufnr, 0, -1, false)
     local text = table.concat(lines, "\n")
     close()
-    if opts.on_accept then
-      opts.on_accept(text)
-    end
+    vim.schedule(function()
+      if opts.on_accept then
+        opts.on_accept(text)
+      end
+    end)
   end
 
   local function cancel()
     close()
-    if opts.on_cancel then
-      opts.on_cancel()
-    end
+    vim.schedule(function()
+      if opts.on_cancel then
+        opts.on_cancel()
+      end
+    end)
   end
 
   vim.keymap.set("n", "q", cancel, { buffer = result_popup.bufnr, nowait = true, silent = true })

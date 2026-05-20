@@ -8,8 +8,13 @@ local function split_lines(text)
 end
 
 function M.insert_at_cursor(text)
+  local bufnr = vim.api.nvim_get_current_buf()
+  if not vim.api.nvim_get_option_value("modifiable", { buf = bufnr }) then
+    return false
+  end
   local lines = split_lines(text)
   vim.api.nvim_put(lines, "c", true, true)
+  return true
 end
 
 function M.yank_to_register(reg, text)
@@ -47,6 +52,10 @@ end
 function M.replace_visual_selection(text)
   local range = M.get_visual_range()
   if not range then
+    return false
+  end
+
+  if not vim.api.nvim_get_option_value("modifiable", { buf = range.bufnr }) then
     return false
   end
 

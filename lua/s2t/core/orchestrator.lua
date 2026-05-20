@@ -94,7 +94,7 @@ local function capture_origin()
   local tabpage = vim.api.nvim_get_current_tabpage()
   local bufnr = vim.api.nvim_get_current_buf()
   local cursor = vim.api.nvim_win_get_cursor(winid)
-  local filetype = vim.api.nvim_buf_get_option(bufnr, "filetype") or ""
+  local filetype = vim.api.nvim_get_option_value("filetype", { buf = bufnr }) or ""
   local mark_id = vim.api.nvim_buf_set_extmark(bufnr, origin_ns, cursor[1] - 1, cursor[2], { right_gravity = true })
 
   debug_log("origin", "capture", {
@@ -225,7 +225,11 @@ local function apply_output(text)
   end
 
   if not replaced and cfg.output.insert then
-    buffer.insert_at_cursor(text)
+    local ok = buffer.insert_at_cursor(text)
+    if not ok then
+      buffer.yank_to_register("+", text)
+      require("s2t.ui.notify").warn("Buffer is not modifiable. Text copied to clipboard.")
+    end
   end
 
   if cfg.output.yank then
@@ -238,7 +242,12 @@ local function paste_to_origin(origin, text)
     goto_origin(origin)
   end
 
-  buffer.insert_at_cursor(text)
+  local ok = buffer.insert_at_cursor(text)
+  if not ok then
+    buffer.yank_to_register("+", text)
+    require("s2t.ui.notify").warn("Buffer is not modifiable. Text copied to clipboard.")
+    return
+  end
 
   local cfg = require("s2t.config").get()
   if cfg.output.yank then
@@ -327,7 +336,7 @@ local function resolve_anchor_winid(origin)
       for _, winid in ipairs(wins) do
         if vim.api.nvim_win_is_valid(winid) then
           local bufnr = vim.api.nvim_win_get_buf(winid)
-          local buftype = vim.api.nvim_buf_get_option(bufnr, "buftype")
+          local buftype = vim.api.nvim_get_option_value("buftype", { buf = bufnr })
           debug_log("anchor", "checking_win", {
             winid = winid,
             buftype = buftype or "nil",

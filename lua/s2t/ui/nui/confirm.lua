@@ -54,16 +54,20 @@ function M.open(opts)
   local function accept()
     local text = get_buf_text(popup.bufnr)
     close()
-    if opts.on_accept then
-      opts.on_accept(text)
-    end
+    vim.schedule(function()
+      if opts.on_accept then
+        opts.on_accept(text)
+      end
+    end)
   end
 
   local function cancel()
     close()
-    if opts.on_cancel then
-      opts.on_cancel()
-    end
+    vim.schedule(function()
+      if opts.on_cancel then
+        opts.on_cancel()
+      end
+    end)
   end
 
   local function copy()
@@ -74,9 +78,11 @@ function M.open(opts)
   local function polish()
     local text = get_buf_text(popup.bufnr)
     close()
-    if opts.on_polish then
-      opts.on_polish(text)
-    end
+    vim.schedule(function()
+      if opts.on_polish then
+        opts.on_polish(text)
+      end
+    end)
   end
 
   vim.keymap.set("n", "q", cancel, { buffer = popup.bufnr, nowait = true, silent = true })

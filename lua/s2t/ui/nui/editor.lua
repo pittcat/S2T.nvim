@@ -45,25 +45,31 @@ function M.edit_text(opts)
 
   vim.keymap.set("n", "q", function()
     close()
-    if on_cancel then
-      on_cancel()
-    end
+    vim.schedule(function()
+      if on_cancel then
+        on_cancel()
+      end
+    end)
   end, { buffer = popup.bufnr, nowait = true, silent = true })
 
   vim.keymap.set("n", "<Esc>", function()
     close()
-    if on_cancel then
-      on_cancel()
-    end
+    vim.schedule(function()
+      if on_cancel then
+        on_cancel()
+      end
+    end)
   end, { buffer = popup.bufnr, nowait = true, silent = true })
 
   vim.keymap.set({ "n", "i" }, "<C-s>", function()
     local lines = vim.api.nvim_buf_get_lines(popup.bufnr, 0, -1, false)
     local text = table.concat(lines, "\n")
     close()
-    if on_save then
-      on_save(text)
-    end
+    vim.schedule(function()
+      if on_save then
+        on_save(text)
+      end
+    end)
   end, { buffer = popup.bufnr, nowait = true, silent = true })
 
   vim.keymap.set("n", "?", function()
