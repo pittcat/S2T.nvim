@@ -64,10 +64,12 @@ function M.get()
     deepseek = {
       enabled = true,
       api_key = nil,
-      base_url = "https://api.deepseek.com/v1",
-      model = "deepseek-coder",
+      base_url = "https://api.deepseek.com",
+      model = "deepseek-v4-pro",
       temperature = 0.7,
-      max_tokens = 0,
+      max_tokens = 4096,
+      reasoning_effort = "high",
+      thinking = true,
     },
     history = {
       max_items = 500,

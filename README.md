@@ -64,7 +64,7 @@ Neovim 内一键录音（SoX）→ 豆包 ASR 转写（Python bridge）→（可
 ```json
 {
   "doubao": { "apiKey": "..." },
-  "deepseek": { "apiKey": "...", "model": "deepseek-coder", "baseUrl": "https://api.deepseek.com/v1" }
+  "deepseek": { "apiKey": "...", "model": "deepseek-v4-pro", "baseUrl": "https://api.deepseek.com" }
 }
 ```
 

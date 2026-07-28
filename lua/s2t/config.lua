@@ -74,6 +74,18 @@ local function env_overrides()
       api_key = os.getenv("S2T_DEEPSEEK_API_KEY") or os.getenv("DEEPSEEK_API_KEY"),
       base_url = os.getenv("S2T_DEEPSEEK_BASE_URL") or os.getenv("DEEPSEEK_BASE_URL"),
       model = os.getenv("S2T_DEEPSEEK_MODEL") or os.getenv("DEEPSEEK_MODEL"),
+      max_tokens = tonumber(os.getenv("S2T_DEEPSEEK_MAX_TOKENS") or os.getenv("DEEPSEEK_MAX_TOKENS") or ""),
+      thinking = (function()
+        local v = os.getenv("S2T_DEEPSEEK_THINKING") or os.getenv("DEEPSEEK_THINKING")
+        if v == nil or v == "" then
+          return nil
+        end
+        v = v:lower()
+        if v == "0" or v == "false" or v == "no" or v == "off" then
+          return false
+        end
+        return v == "1" or v == "true" or v == "yes" or v == "on"
+      end)(),
     },
   }
 end

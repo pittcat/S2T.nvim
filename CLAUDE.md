@@ -89,8 +89,8 @@ S2T.nvim is a Neovim plugin for speech-to-text transcription and text polishing.
 - `S2T_DOUBAO_API_KEY` - Doubao API key (REST)
 - `S2T_DOUBAO_APP_KEY` / `S2T_DOUBAO_ACCESS_KEY` - Doubao credentials (legacy)
 - `S2T_DEEPSEEK_API_KEY` - DeepSeek API key
-- `S2T_DEEPSEEK_BASE_URL` - DeepSeek API base URL (default: https://api.deepseek.com/v1)
-- `S2T_DEEPSEEK_MODEL` - DeepSeek model (default: deepseek-coder)
+- `S2T_DEEPSEEK_BASE_URL` - DeepSeek API base URL (default: https://api.deepseek.com)
+- `S2T_DEEPSEEK_MODEL` - DeepSeek model (default: deepseek-v4-pro)
 
 ### Key Configuration Options
 ```lua
@@ -110,7 +110,7 @@ S2T.nvim is a Neovim plugin for speech-to-text transcription and text polishing.
   deepseek = {
     enabled = true,
     api_key = nil,           -- DeepSeek API key
-    model = "deepseek-coder",
+    model = "deepseek-v4-pro",
     temperature = 0.7,
   },
   output = {
@@ -246,8 +246,8 @@ See `lua/s2t/health.lua` for `:checkhealth s2t` implementation. Checks:
 
 ### DeepSeek Issues
 - Check DeepSeek API key (`S2T_DEEPSEEK_API_KEY`)
-- Verify base URL (default: `https://api.deepseek.com/v1`)
-- Check model name (`deepseek-coder` or `deepseek-chat`)
+- Verify base URL (default: `https://api.deepseek.com`)
+- Check model name (`deepseek-v4-pro`)
 
 ### Log Location
 - Application logs: `stdpath('data')/s2t/logs/s2t.log`

@@ -1073,8 +1073,8 @@ local defaults = {
     deepseek = {
         enabled = true,
         api_key = nil,
-        base_url = "https://api.deepseek.com/v1",
-        model = "deepseek-coder",
+        base_url = "https://api.deepseek.com",
+        model = "deepseek-v4-pro",
     },
     output = {
         insert = true,
@@ -1316,7 +1316,7 @@ flowchart TB
 │   {
 │     "version": 1,
 │     "audio": { "save_audio_files": true },
-│     "deepseek": { "model": "deepseek-coder" },
+│     "deepseek": { "model": "deepseek-v4-pro" },
 │     "output": { "insert": true }
 │   }
 │

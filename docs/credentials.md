@@ -41,8 +41,8 @@ With DeepSeek:
   },
   "deepseek": {
     "apiKey": "YOUR_DEEPSEEK_API_KEY",
-    "model": "deepseek-coder",
-    "baseUrl": "https://api.deepseek.com/v1"
+    "model": "deepseek-v4-pro",
+    "baseUrl": "https://api.deepseek.com"
   }
 }
 ```
@@ -51,8 +51,8 @@ With DeepSeek:
 
 - `doubao.apiKey`: Doubao REST API key. Used for ASR transcription.
 - `deepseek.apiKey`: DeepSeek API key. Used for text polishing.
-- `deepseek.model`: DeepSeek model name. Defaults to `deepseek-coder` if omitted.
-- `deepseek.baseUrl`: DeepSeek API base URL. Defaults to `https://api.deepseek.com/v1` if omitted.
+- `deepseek.model`: DeepSeek model name. Defaults to `deepseek-v4-pro` if omitted.
+- `deepseek.baseUrl`: DeepSeek API base URL. Defaults to `https://api.deepseek.com` if omitted.
 
 ## Permissions
 

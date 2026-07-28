@@ -41,8 +41,8 @@ require("s2t").setup({
   },
   "deepseek": {
     "apiKey": "YOUR_DEEPSEEK_API_KEY",
-    "model": "deepseek-coder",
-    "baseUrl": "https://api.deepseek.com/v1"
+    "model": "deepseek-v4-pro",
+    "baseUrl": "https://api.deepseek.com"
   }
 }
 ```
@@ -51,8 +51,8 @@ require("s2t").setup({
 
 - `doubao.apiKey`：豆包 REST API 密钥，用于 ASR 转写。
 - `deepseek.apiKey`：DeepSeek API 密钥，用于文本润色。
-- `deepseek.model`：DeepSeek 模型名，省略时默认 `deepseek-coder`。
-- `deepseek.baseUrl`：DeepSeek API 基础地址，省略时默认 `https://api.deepseek.com/v1`。
+- `deepseek.model`：DeepSeek 模型名，省略时默认 `deepseek-v4-pro`。
+- `deepseek.baseUrl`：DeepSeek API 基础地址，省略时默认 `https://api.deepseek.com`。
 
 ## 权限建议
 
