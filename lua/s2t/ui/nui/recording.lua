@@ -79,6 +79,11 @@ function M.open(opts)
       local current_tabpage = vim.api.nvim_get_current_tabpage()
       if current_tabpage == popup_tabpage then
         popup:unmount()
+        -- 弹窗没了但录音仍在后台继续：提示用户如何停止，避免 sox 孤儿化
+        vim.notify(
+          "S2T: recording continues — press <leader>sr to stop & transcribe, :S2TCancel to abort",
+          vim.log.levels.INFO
+        )
       end
     end)
   end)

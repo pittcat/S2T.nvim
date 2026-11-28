@@ -5,10 +5,11 @@ local M = {}
 
 local function title_from_text(text)
   local cleaned = (text or ""):gsub("\n", " "):gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
-  if #cleaned <= 50 then
+  -- 按字符数截断而非字节数，避免把多字节 UTF-8 字符拦腰截断产生非法字节序列
+  if vim.fn.strchars(cleaned) <= 50 then
     return cleaned
   end
-  return cleaned:sub(1, 47) .. "..."
+  return vim.fn.strcharpart(cleaned, 0, 47) .. "..."
 end
 
 local function read_all(cfg)

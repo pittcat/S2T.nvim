@@ -51,7 +51,8 @@ function M.check()
     health.warn("nui.nvim not installed (floating UI disabled)")
   end
 
-  if cfg.doubao.app_key and cfg.doubao.access_key then
+  -- 新版 REST API 用单一 api_key；旧版 WebSocket 用 app_key + access_key
+  if cfg.doubao.api_key or (cfg.doubao.app_key and cfg.doubao.access_key) then
     health.ok("Doubao credentials configured")
   else
     health.warn("Doubao credentials missing (run :S2TConfig)")

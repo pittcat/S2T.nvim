@@ -95,7 +95,9 @@ local function capture_origin()
   local bufnr = vim.api.nvim_get_current_buf()
   local cursor = vim.api.nvim_win_get_cursor(winid)
   local filetype = vim.api.nvim_get_option_value("filetype", { buf = bufnr }) or ""
-  local mark_id = vim.api.nvim_buf_set_extmark(bufnr, origin_ns, cursor[1] - 1, cursor[2], { right_gravity = true })
+  -- 钳制行号：headless/缓冲区瞬变场景下 cursor 行可能超出 line_count 导致 set_extmark 报错
+  local row = math.max(0, math.min(cursor[1] - 1, vim.api.nvim_buf_line_count(bufnr) - 1))
+  local mark_id = vim.api.nvim_buf_set_extmark(bufnr, origin_ns, row, cursor[2], { right_gravity = true })
 
   debug_log("origin", "capture", {
     winid = winid,
@@ -622,19 +624,40 @@ function M.toggle_record()
 
     session.recording_timer = uv.new_timer()
     session.recording_timer:start(0, 500, function()
-      if not session.recording then
-        return
-      end
-      local elapsed = (uv.hrtime() - session.recording.started_at) / 1e9
-      if session.recording_ui and session.recording_ui.update then
-        vim.schedule(function()
-          if session and session.recording_ui and session.recording_ui.update then
-            session.recording_ui.update(elapsed, session.recording.path)
-          end
-        end)
-      end
+      vim.schedule(function()
+        if not session.recording then
+          return
+        end
+        local rec = session.recording
+        -- sox 进程已退出（权限被拒/设备异常/崩溃）但 session 标志仍挂着：
+        -- 清理状态并报错，否则用户再按 <leader>sr 会永远静默无反应
+        if rec.exit_code ~= nil or rec.exit_signal ~= nil then
+          session.recording = nil
+          stop_timer(session.recording_timer)
+          session.recording_timer = nil
+          close_recording_ui(session, "recorder_exited")
+          local origin = session.record_origin
+          session.record_origin = nil
+          clear_origin(origin)
+          local details = table.concat(rec.stderr_lines or {}, "\n")
+          require("s2t.ui.notify").error(
+            details ~= "" and details or "Recording process exited unexpectedly"
+          )
+          return
+        end
+        local elapsed = (uv.hrtime() - rec.started_at) / 1e9
+        if session.recording_ui and session.recording_ui.update then
+          session.recording_ui.update(elapsed, rec.path)
+        end
+      end)
     end)
+    return
   end
+
+  -- 已在录音：再次按下 <leader>sr 即停止并转写
+  -- （录音弹窗可能已被关闭，不能把 q 当作唯一停止途径，否则 sox 会孤儿化）
+  write_debug_log("toggle_record() → 已在录音，停止并转写", "INFO")
+  M.stop_record_and_transcribe()
 end
 
 function M.transcribe_last()
