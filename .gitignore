@@ -4,3 +4,4 @@ doc/tags
 config.json
 credentials.json
 debug_log.txt
+__pycache__/
