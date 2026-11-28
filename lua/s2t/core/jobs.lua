@@ -145,4 +145,13 @@ function M.cancel(job_id, signal)
   return true
 end
 
+-- Neovim 退出时兜底：杀掉所有活跃子进程（sox/python bridge/curl），
+-- 避免 uv.spawn 的子进程在 Neovim 退出后孤儿化继续运行
+function M.shutdown_all(signal)
+  signal = signal or "sigterm"
+  for _, job in pairs(active) do
+    pcall(job.cancel, signal)
+  end
+end
+
 return M

@@ -1146,6 +1146,54 @@ function M.cancel()
   require("s2t.ui.notify").info("Nothing to cancel")
 end
 
+-- 返回本实例所有 session 正在使用的音频文件路径集合（供巡检跳过）
+function M.active_audio_paths()
+  local paths = {}
+  for _, session in iter_sessions() do
+    if session.recording and session.recording.path then
+      paths[session.recording.path] = true
+    end
+    if session.transcribe_audio_path then
+      paths[session.transcribe_audio_path] = true
+    end
+  end
+  return paths
+end
+
+-- Neovim 退出时调用：终止所有 session 的录音/转写/润色任务，
+-- 防止 uv.spawn 的子进程（尤其是 sox）在 Neovim 退出后孤儿化继续运行
+function M.shutdown()
+  local cfg = require("s2t.config").get()
+  for _, session in iter_sessions() do
+    if session.recording then
+      local rec = session.recording
+      session.recording = nil
+      recorder.stop(rec)
+      if cfg.audio and not cfg.audio.save_audio_files and rec.path then
+        fs.unlink(rec.path)
+      end
+    end
+    if session.recording_timer then
+      stop_timer(session.recording_timer)
+      session.recording_timer = nil
+    end
+    if session.transcribe_job then
+      session.transcribe_cancelled = true
+      session.transcribe_job.cancel("sigterm")
+      session.transcribe_job = nil
+      if cfg.audio and not cfg.audio.save_audio_files and session.transcribe_audio_path then
+        fs.unlink(session.transcribe_audio_path)
+        session.transcribe_audio_path = nil
+      end
+    end
+    if session.deepseek_job then
+      session.deepseek_cancelled = true
+      session.deepseek_job.cancel("sigterm")
+      session.deepseek_job = nil
+    end
+  end
+end
+
 -- 显示指定 tabpage 的待确认弹窗
 function M.show_confirm_for_tabpage(tabpage)
   local pending = pending_confirms[tabpage]

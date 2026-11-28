@@ -43,6 +43,7 @@ function M.get()
       encoding = "signed-integer",
       save_audio_files = true,
       record_command = nil,
+      sweep_interval_min = 30, -- 定时巡检孤儿录音文件的间隔（分钟），0 关闭
     },
     doubao = {
       -- 新版 REST API 配置
