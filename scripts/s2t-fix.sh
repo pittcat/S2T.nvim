@@ -105,7 +105,11 @@ fix_mic() {
     echo "  ✓ 麦克风已能采到真实音频"
     return 0
   fi
-  echo "  ✗ 仍是静音——到 系统设置→隐私与安全性→麦克风 确认 $APP_ID 已打开，再重跑 --mic"
+  echo "  ✗ 仍是静音。"
+  echo "    - 系统设置→隐私与安全性→麦克风 里确认 $APP_ID 已打开，然后重跑 --mic"
+  echo "    - 若 nvim 跑在 tmux 中：tmux server 必须由同一个终端应用（$APP_ID）启动。"
+  echo "      若 server 是 launchd 守护进程创建的，macOS 会静默拒绝麦克风且不弹授权窗。"
+  echo "      修复：保存工作后 'tmux kill-server'，再回到 $APP_ID 里重新 'tmux new -s <name>'。"
   return 2
 }
 

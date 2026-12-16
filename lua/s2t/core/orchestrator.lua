@@ -523,6 +523,33 @@ function M.stop_record_and_transcribe()
       audio_path = path,
       size = stat.size,
     })
+
+    -- 静音自检：麦克风未授权/输入设备无信号时，sox 产出的 WAV 有长度但全是零，
+    -- 豆包会返回 20000003 no valid speech。这里提前拦截并给出可诊断的原因。
+    local peak = recorder.peak_level(path)
+    debug_log("transcribe", "peak_level", { peak = peak or -1 })
+    if peak and peak < 0.0005 then
+      close_transcribe_ui(session)
+      clear_origin(session.record_origin)
+      session.record_origin = nil
+      local msg
+      if vim.fn.has("mac") == 1 then
+        msg = "S2T: 录到的是静音（未采集到任何声音），已跳过转写。\n"
+          .. "请检查：系统设置→隐私与安全性→麦克风 是否允许你的终端程序（Ghostty/Terminal/iTerm）；"
+          .. "若在 tmux 中运行，tmux server 必须由同一个终端启动，否则 macOS 会静默拒绝麦克风。"
+      else
+        msg = "S2T: 录到的是静音（未采集到任何声音），已跳过转写。请检查麦克风权限与默认输入设备。"
+      end
+      require("s2t.ui.notify").error(msg)
+      system_notify.transcription_result(false, { path = path, error = "silent_recording" })
+      -- 与正常失败路径保持一致：save_audio_files=false 时不留废弃 WAV
+      local cleanup_cfg = require("s2t.config").get()
+      if cleanup_cfg.audio and not cleanup_cfg.audio.save_audio_files and fs.exists(path) then
+        fs.unlink(path)
+      end
+      return
+    end
+
     M.transcribe_wav(path, { origin = session.record_origin })
     session.record_origin = nil
   end)
@@ -884,8 +911,18 @@ function M.transcribe_wav(path, opts)
       clear_origin(session.transcribe_origin)
       session.transcribe_origin = nil
       debug_log("transcribe", "error", { error = tostring(err) })
-      require("s2t.ui.notify").error(tostring(err))
-      system_notify.transcription_result(false, { path = path, error = err })
+
+      -- 把豆包原始错误码翻译成用户能直接行动的原因
+      local friendly = tostring(err)
+      local lowered = friendly:lower()
+      if lowered:find("no valid speech") or lowered:find("20000003") or lowered:find("silence audio") then
+        friendly = "S2T: 转写失败——录音中没有检测到有效语音（音频为静音）。\n"
+          .. "请检查麦克风权限与默认输入设备；macOS 下若在 tmux 中运行，"
+          .. "需由同一个终端应用启动 tmux server，否则系统会静默拒绝麦克风。"
+      end
+
+      require("s2t.ui.notify").error(friendly)
+      system_notify.transcription_result(false, { path = path, error = friendly })
     end,
   })
 end

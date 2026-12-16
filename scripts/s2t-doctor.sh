@@ -138,7 +138,12 @@ else
   if [ -z "$AMP" ]; then
     fail "未产出 WAV 文件"
   elif awk "BEGIN{exit !($AMP < 0.0005)}"; then
-    fail "纯静音 (amp≈$AMP) → 麦克风权限未授予终端应用（TCC 拒绝时不报错只喂静音）"
+    fail "纯静音 (amp≈$AMP) → 麦克风被 macOS 拒绝（TCC 拒绝时不报错，只喂全零音频）"
+    info "常见原因:"
+    info "  1) 终端应用未获麦克风授权 → 系统设置→隐私与安全性→麦克风 打开对应终端"
+    info "  2) nvim 跑在 tmux 里，且 tmux server 由 launchd 守护进程创建（如 tmux-mcp-server）"
+    info "     → 请求的责任进程是 launchd，macOS 会静默拒绝且不弹授权窗"
+    info "     → 需从 Ghostty/Terminal 里重建 tmux server（tmux kill-server 后重新 new）"
     info "修复: bash scripts/s2t-fix.sh --mic"
   elif awk "BEGIN{exit !($AMP < 0.002)}"; then
     warn "有信号但很弱 (amp=$AMP)，若转写仍报 no valid speech 请检查默认输入设备是否对准你说话"
