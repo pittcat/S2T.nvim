@@ -15,8 +15,8 @@ S2T.nvim is a Neovim plugin for speech-to-text transcription and text polishing.
 ```
 ┌─────────────────────────────────────────────────────────────┐
 │                        UI Layer                             │
-│  fzf-lua: History/Dictionary/Logs                           │
-│  nui.nvim: Recording UI/Progress/Comparison/Config          │
+│  fzf-lua: History/Logs/Targets                              │
+│  nui.nvim: Recording/Progress/Compare/Confirm/Status        │
 │  nvim-notify: Notifications (optional)                      │
 └─────────────────────────────────────────────────────────────┘
                               ↓
@@ -33,17 +33,22 @@ S2T.nvim is a Neovim plugin for speech-to-text transcription and text polishing.
 │  audio/recorder.lua     - SoX recording                     │
 │  ai/doubao.lua          - ASR service adapter               │
 │  ai/deepseek.lua        - Text processing                   │
+│  ai/provider.lua        - Providers available for polishing  │
 │  store/history.lua      - History persistence               │
-│  store/dictionary.lua   - Term dictionary                   │
 │  text/terms.lua         - Programming term correction       │
 │  text/sanitize.lua      - Text cleaning                     │
+│  output/dispatch.lua    - Output routing (local vs cmux)     │
+│  output/claude.lua      - Claude Code receiver adapter      │
+│  output/cmux.lua        - cmux tree/flash CLI adapter        │
 └─────────────────────────────────────────────────────────────┘
                               ↓
 ┌─────────────────────────────────────────────────────────────┐
-│                  Bridge Layer                               │
+│              Bridge / Receiver Layer                        │
 │  lua/s2t/bridge/doubao_bridge.py                            │
 │  - Python WebSocket client for Doubao ASR                   │
 │  - Binary protocol with GZIP compression                    │
+│  lua/s2t/output/claude_receiver_hub.py (+ optional Go)      │
+│  - Loopback receiver hub for Claude Code (protocol v2)      │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -53,6 +58,13 @@ S2T.nvim is a Neovim plugin for speech-to-text transcription and text polishing.
 - **lua/s2t/init.lua** - Bootstrap and setup functions
 - **lua/s2t/commands.lua** - All `:S2T*` command definitions
 - **lua/s2t/core/orchestrator.lua** - Main workflow coordinator (recording→transcribing→polishing)
+- **lua/s2t/core/target.lua** - Per-tabpage cmux target binding and validation
+- **lua/s2t/core/doctor.lua** - Read-only receiver/cmux diagnostics (`:S2TDoctor`)
+- **lua/s2t/core/claude_install.lua** - User-scope Claude receiver plugin install/update/rotate/uninstall
+- **lua/s2t/output/** - Output dispatch, cmux/Claude/Codex adapters, receiver manager and Python hub
+- **lua/s2t/output/claude_plugin/** - Claude Code function-hook receiver plugin (hooks.json + receiver.js)
+- **receiver/** - Optional Go backend for the receiver hub (`hub.go`, `main.go`)
+- **tests/** - Offline test suite (`nvim --headless -u tests/minimal_init.lua -l tests/run.lua`)
 - **lua/s2t/config.lua** - Configuration management (loads defaults, merges file/env)
 - **lua/s2t/health.lua** - Health check implementation (`:checkhealth s2t`)
 - **lua/s2t/bridge/doubao_bridge.py** - Python WebSocket bridge for Doubao ASR
@@ -75,9 +87,18 @@ S2T.nvim is a Neovim plugin for speech-to-text transcription and text polishing.
   - Ctrl-p: polish text
   - Ctrl-r: re-transcribe
   - Ctrl-d: delete entry
-- `:S2TDictionary` - Manage term dictionary (fzf-lua)
 - `:S2TLogs` - View application logs (fzf-lua)
-- `:S2TConfig` - Configuration wizard (nui.nvim input)
+- `:S2TConfig` - Open `credentials.json` for editing (creates template with 0600 on first use)
+- Note: there is no `:S2TDictionary` command; term correction is built into `text/terms.lua`
+
+### cmux Target Routing (disabled by default, `output.cmux.enabled = false`)
+- `:S2TTarget` - Bind a Claude Code / Codex cmux terminal target for the current tabpage (fzf-lua)
+- `:S2TTargetInfo` - Show current tabpage target, visibility and receiver status
+- `:S2TTargetClear` - Clear binding and revoke unsubmitted remote authorization
+- `:S2TDoctor` - Read-only diagnostics (receiver state, blocking reason, hub instance, sessions)
+- `:S2TClaudeInstall` / `:S2TClaudeUpdate` / `:S2TClaudeRotate` / `:S2TClaudeUninstall` - Manage user-scope Claude receiver plugin
+- Confirm popup in target mode: `Tab` temporarily switches target, `f` re-flashes, `Enter` submits once, `Ctrl-S` fills only, insert-mode `Enter` inserts newline, `p` polishes, `y` copies, `q`/`Esc` cancels
+- Codex adapter is explicitly disabled (no in-session composer draft/fill/submit API)
 
 ### Debugging
 - `:S2TDebugOn` / `:S2TDebugOff` - Enable/disable debug logging (`/tmp/speech-to-text-debug.flag`)
@@ -130,9 +151,10 @@ S2T.nvim is a Neovim plugin for speech-to-text transcription and text polishing.
 ### File Structure
 ```
 stdpath("data")/s2t/
-├── config.json              -- Configuration
+├── config.json              -- Non-secret configuration
+├── credentials.json         -- API keys (0600)
 ├── history.json             -- Transcription history
-├── dictionary.json          -- Term dictionary
+├── claude-receiver.json     -- Claude receiver hub state (0600)
 ├── logs/
 │   └── s2t.log             -- Application logs
 └── audio/                   -- Saved audio files (if enabled)
@@ -160,7 +182,7 @@ stdpath("data")/s2t/
 - **curl** - HTTP requests to DeepSeek API
 
 ### Required Neovim Plugins
-- **ibhagwan/fzf-lua** - Fuzzy finder for history/dictionary/logs
+- **ibhagwan/fzf-lua** - Fuzzy finder for history/logs/targets
 - **MunifTanjim/nui.nvim** - Floating UI components
 
 ### Optional Neovim Plugins
@@ -217,12 +239,11 @@ See `lua/s2t/health.lua` for `:checkhealth s2t` implementation. Checks:
 6. Final result → insert/replace/yank per config, save to history
 
 ### Polishing Workflow
-1. `:S2TPolish` → detect source (visual selection/current line/last result)
-2. Prompt for task type (润色/改写/纠错/翻译/etc.)
-3. Prompt for prompt (built-in or custom)
-4. Call DeepSeek API with retry strategy
-5. Show comparison window (original vs result)
-6. User accepts → apply to buffer, save to history
+1. `:S2TPolish` → detect source (visual selection / current line / last transcription, in that order)
+2. Task is fixed to `vibe coding`; provider is chosen interactively (`ai/provider.lua`, DeepSeek)
+3. Call DeepSeek API with retry strategy
+4. Show confirm/compare window (original vs result)
+5. User accepts → apply to buffer / confirmation target, save to history
 
 ### Configuration Loading Priority
 1. Defaults (`lua/s2t/config/defaults.lua`)
@@ -289,16 +310,7 @@ python3 lua/s2t/bridge/doubao_bridge.py --help
 ## References
 
 - **README.md** - Installation and quick start guide
-- **plan.md** - Detailed development plan and architecture decisions
-
-
-
-
-
-Error executing vim.schedule lua callback: ...rs/pittcat/Dev/lua/S2T.nvim/lua/s2t/ui/nui/recording.lua:9: Invalid 'buffer': Expected Lua number
-stack traceback:
-        [C]: in function 'nvim_buf_set_option'
-        ...rs/pittcat/Dev/lua/S2T.nvim/lua/s2t/ui/nui/recording.lua:9: in function 'set_lines'
-        ...rs/pittcat/Dev/lua/S2T.nvim/lua/s2t/ui/nui/recording.lua:72: in function 'update'
-        ...s/pittcat/Dev/lua/S2T.nvim/lua/s2t/core/orchestrator.lua:486: in function <...s/pittcat/Dev/lua/S2T.nvim/lua/s2t/core/orchestrator.lua:485>
-Press ENTER or type command to continue
+- **docs/README.md** / **docs/README.zh.md** - Documentation index
+- **docs/ARCHITECTURE.md** / **docs/ARCHITECTURE.zh.md** - Detailed architecture
+- **docs/claude-receiver-protocol.md**, **docs/cmux-compatibility.md** - cmux/Claude receiver details
+- **doc/s2t.txt**, **docs/help.md**, **docs/help.zh.md** - Vim help and guides

@@ -9,7 +9,7 @@ S2T.nvim provides:
   - SoX recording
   - Doubao ASR via a bundled python3 bridge
   - Optional DeepSeek text processing (polish/rewrite/translate/...)
-  - History/dictionary/logs UI via fzf-lua
+  - History/logs UI via fzf-lua
   - Floating UI via nui.nvim
 
 ==============================================================================
@@ -29,9 +29,6 @@ COMMANDS                                                     *s2t-commands*
 
                                                         *:S2TPolish*
 :S2TPolish            DeepSeek vibe coding (with paste confirmation).
-
-                                                        *:S2TDictionary*
-:S2TDictionary        Manage term dictionary (fzf-lua).
 
                                                         *:S2TLogs*
 :S2TLogs              View logs (fzf-lua).

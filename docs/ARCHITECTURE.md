@@ -12,7 +12,7 @@ S2T.nvim is a Neovim speech-to-text plugin with these core capabilities:
 - Record audio with SoX
 - Transcribe speech through Doubao SeedASR
 - Optionally polish/rewrite/translate with DeepSeek
-- Manage history and term dictionary
+- Manage history
 - Provide popup/fzf-based interactive UI
 
 ## Layered Architecture

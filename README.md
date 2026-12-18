@@ -2,13 +2,13 @@
 
 [English](README.md) | [中文](README.zh.md)
 
-Neovim 内一键录音（SoX）→ 豆包 ASR 转写（Python bridge）→（可选）DeepSeek（vibe coding）处理，并提供历史/词典/日志（fzf-lua）与浮窗交互（nui.nvim）。
+Neovim 内一键录音（SoX）→ 豆包 ASR 转写（Python bridge）→（可选）DeepSeek（vibe coding）处理，并提供历史/日志（fzf-lua）与浮窗交互（nui.nvim）。
 
 ## 依赖
 
 - 必需：`sox`、`python3`、`curl`
 - 推荐插件依赖：
-  - `ibhagwan/fzf-lua`（历史/词典/日志 UI）
+  - `ibhagwan/fzf-lua`（历史/日志 UI）
   - `MunifTanjim/nui.nvim`（录音/进度/对比浮窗）
   - `rcarriga/nvim-notify`（可选通知增强）
 
@@ -45,7 +45,6 @@ Neovim 内一键录音（SoX）→ 豆包 ASR 转写（Python bridge）→（可
 - `:S2TCancel`：取消录音/转写/DeepSeek 任务
 - `:S2THistory`：历史列表（`Enter` 插入，`Ctrl-y` 复制，`Ctrl-r` 重新转写，`Ctrl-d` 删除，`Ctrl-p` DeepSeek）
 - `:S2TPolish`：DeepSeek `vibe coding` 工作流，带对比确认
-- `:S2TDictionary`：术语词典管理（`Ctrl-a` 添加，`Ctrl-e` 编辑，`Ctrl-d` 删除）
 - `:S2TLogs`：查看日志
 - `:S2TDebugOn` / `:S2TDebugOff`：调试日志开关（标志文件：`/tmp/speech-to-text-debug.flag`）
 - `:S2TTraceOn` / `:S2TTraceOff`：追踪日志开关（标志文件：`/tmp/speech-to-text-trace.flag`）
