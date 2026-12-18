@@ -392,6 +392,66 @@ local function main()
     support.truthy(saw_hidden_warn, "hidden target warning explicit")
     support.truthy(saw_flash_warn, "flash failure warning explicit")
 
+    -- Scenario F2: target becomes busy / has draft / hidden after online preview;
+    -- confirmation keeps original text and never retries or sends.
+    for _, reject_case in ipairs({
+      { code = "busy", message = "目标忙碌、对话进行中或等待授权，已拒绝写入", label = "busy" },
+      { code = "draft_present", message = "目标输入框已有草稿，已拒绝覆盖", label = "draft" },
+    }) do
+      local ft_rej = make_fake_target({ t1, t2 })
+      local fd_rej = make_fake_dispatch()
+      local text_rej = "retain on " .. reject_case.label .. " 中文"
+      local h_rej = open_remote({
+        text = text_rej, target = t1, dispatch = fd_rej, target_mod = ft_rej,
+      })
+      focus(h_rej)
+      support.wait(function() return #ft_rej.preview_calls >= 1 end, 1000)
+      complete_preview(ft_rej.preview_calls[1])
+      settle(30)
+      keys("<CR>")
+      support.wait(function() return #fd_rej.requests == 1 end, 1000)
+      fd_rej.respond(1, {
+        ok = false, status = "failed", definite = true,
+        code = reject_case.code, message = reject_case.message,
+      })
+      support.wait(function() return h_rej.get_state() == "failed" end, 1000)
+      support.eq(h_rej.get_buf_text(), text_rej, reject_case.label .. " rejection keeps original text")
+      support.eq(#fd_rej.requests, 1, reject_case.label .. " rejection does not auto-retry")
+      settle(40)
+      support.eq(#fd_rej.requests, 1, reject_case.label .. " rejection remains single request")
+      support.truthy(h_rej.is_alive(), reject_case.label .. " confirmation stays open after rejection")
+      close_if_alive(h_rej)
+    end
+    -- Online preview then target becomes hidden before submit: block send, retain text.
+    local ft_became_hidden = make_fake_target({ t1, t2 })
+    local fd_hidden = make_fake_dispatch()
+    local hidden_text = "online then hidden text 保留"
+    local h_bh = open_remote({
+      text = hidden_text, target = t1, dispatch = fd_hidden, target_mod = ft_became_hidden,
+    })
+    focus(h_bh)
+    support.wait(function() return #ft_became_hidden.preview_calls >= 1 end, 1000)
+    complete_preview(ft_became_hidden.preview_calls[1])
+    settle(30)
+    support.truthy(h_bh.get_border_text().top:find("可见", 1, true) ~= nil, "initially visible preview")
+    ft_became_hidden.preview_override = function(target)
+      return {
+        status = "hidden", visible = false, flashed = false,
+        reason = "workspace_hidden", label = target.label, target = target,
+      }
+    end
+    keys("f")
+    support.wait(function()
+      return h_bh.get_border_text().top:find("隐藏", 1, true) ~= nil
+    end, 1500)
+    keys("<CR>")
+    support.wait(function() return h_bh.get_state() == "failed" end, 1000)
+    settle(40)
+    support.eq(#fd_hidden.requests, 0, "hidden target blocked before dispatch")
+    support.eq(h_bh.get_buf_text(), hidden_text, "hidden rejection keeps original text")
+    support.truthy(h_bh.is_alive(), "hidden failure keeps confirm open")
+    close_if_alive(h_bh)
+
     -- Scenario G: local mode keeps original Enter / Ctrl-S / insert Enter / q behavior.
     local accepts, cancels = {}, 0
     local lh = require("s2t.ui.nui.confirm").open({

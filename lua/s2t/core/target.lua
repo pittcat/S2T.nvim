@@ -6,6 +6,7 @@ local M = {}
 local bindings = {} -- tabpage -> binding
 local pending_auth = {} -- tabpage -> { [auth_id] = true }
 local listeners = {}
+local refresh_seq = {}
 local next_binding_version = 0
 
 local function copy(tbl)
@@ -44,6 +45,7 @@ function M.reset()
   bindings = {}
   pending_auth = {}
   listeners = {}
+  refresh_seq = {}
   next_binding_version = 0
 end
 
@@ -300,10 +302,22 @@ function M.refresh(tabpage, opts, cb)
     end)
     return nil
   end
+  refresh_seq[tabpage] = (refresh_seq[tabpage] or 0) + 1
+  local seq = refresh_seq[tabpage]
+  local bound_version = binding.version
   return load_topology(opts, function(res)
     local current = bindings[tabpage]
     if not current then
       cb({ bound = false, status = "unbound", visible = false, reason = "unbound" })
+      return
+    end
+    -- Ignore stale/out-of-order refreshes (rebind, clear, or a newer refresh started).
+    if seq ~= refresh_seq[tabpage] or current.version ~= bound_version then
+      local stale = copy(current)
+      local info = normalized_info(stale, stale.preview_status or "stale", false,
+        "stale_refresh", stale.label, nil)
+      info.stale = true
+      cb(info)
       return
     end
     if not res.ok or not res.parsed then
@@ -547,40 +561,65 @@ function M.list_candidates(opts, cb)
         candidates[#candidates + 1] = candidate
       end
     end
-    cb({
+    local base = {
       ok = true,
       candidates = candidates,
       parsed = res.parsed,
       targets = res.parsed.targets,
       discovery_ok = discovery_ok,
-    })
+    }
+    local function apply_receiver(inspect)
+      local ok_rm, receiver_manager = pcall(require, "s2t.output.receiver_manager")
+      if ok_rm and receiver_manager and type(receiver_manager.readiness_for_target) == "function" then
+        local settings = receiver_manager.settings()
+        for _, candidate in ipairs(candidates) do
+          local readiness = receiver_manager.readiness_for_target(inspect or {}, candidate, settings)
+          local display = receiver_manager.display_readiness(readiness, {
+            visible = candidate.visible,
+            hidden_reason = candidate.reason,
+          })
+          candidate.receiver_status = readiness.status
+          candidate.receiver_ready = readiness.receiver_ready == true
+          candidate.receiver_reason = readiness.reason
+          candidate.receiver_next_step = readiness.next_step
+          candidate.receiver_status_text = receiver_manager.status_text(readiness.status)
+          candidate.delivery_status = display.status
+          candidate.delivery_status_text = display.status_text
+          candidate.delivery_reason = display.reason
+          candidate.delivery_next_step = display.next_step
+        end
+        base.receiver_status = inspect and inspect.status or nil
+        base.receiver_status_text = inspect and receiver_manager.status_text(inspect.status) or nil
+        base.receiver_reason = inspect and inspect.reason or nil
+        base.receiver_next_step = inspect and inspect.next_step or nil
+      end
+      cb(base)
+    end
+    if opts.receiver_inspect ~= nil then
+      if type(opts.receiver_inspect) == "function" then
+        opts.receiver_inspect(apply_receiver)
+      else
+        vim.schedule(function()
+          apply_receiver(opts.receiver_inspect)
+        end)
+      end
+      return
+    end
+    local ok_rm, receiver_manager = pcall(require, "s2t.output.receiver_manager")
+    if ok_rm and receiver_manager then
+      receiver_manager.inspect({
+        timeout_ms = opts.receiver_timeout_ms,
+        status_timeout_ms = opts.receiver_status_timeout_ms,
+      }, apply_receiver)
+    else
+      apply_receiver({ status = "unconfigured", sessions = {}, reason = "manager_unavailable" })
+    end
   end)
 end
 
-function M.show_info(tabpage)
+function M.show_info(tabpage, opts)
   tabpage = tabpage or vim.api.nvim_get_current_tabpage()
-  local notify = require("s2t.ui.notify")
-  if not cmux().is_enabled() then
-    notify.info("cmux integration is disabled (output.cmux.enabled=false)")
-    return
-  end
-  local binding = bindings[tabpage]
-  if not binding then
-    notify.info("No cmux target bound for this tab")
-    return
-  end
-  M.refresh(tabpage, {}, function(info)
-    if info.status == "ok" then
-      notify.info(string.format("S2T target: %s%s", info.label,
-        info.visible and " (visible)" or ""))
-    elseif info.status == "hidden" then
-      notify.warn(string.format("S2T target: %s [隐藏：%s]", info.label,
-        cmux().hidden_reason_text(info.reason)))
-    else
-      notify.warn(string.format("S2T target: %s [%s：%s]", info.label,
-        info.status or "error", cmux().hidden_reason_text(info.reason or info.status)))
-    end
-  end)
+  return require("s2t.ui.fzf.targets").info(tabpage, opts)
 end
 
 return M

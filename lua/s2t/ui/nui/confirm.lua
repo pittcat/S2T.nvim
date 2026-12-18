@@ -488,6 +488,12 @@ function M._open_remote(opts, remote)
         target_info.reason or target_info.status) .. "；请复制或重选目标")
       return
     end
+    if target_info and (target_info.status == "hidden" or target_info.visible == false) then
+      local reason_text = cmux_mod.hidden_reason_text(target_info.reason or "hidden")
+      finish_failure("目标不可见：" .. reason_text)
+      notify.error("S2T 目标不可见，未写入：" .. reason_text .. "；正文已保留，请切换工作区、按 f 重试预览或重选目标")
+      return
+    end
     if target_info and target_info.status == "error" then
       finish_failure("目标状态未知：" .. tostring(target_info.reason or target_info.error or "error"))
       notify.error("S2T 目标状态未知，已停止写入；请按 f 重试预览或重选目标")

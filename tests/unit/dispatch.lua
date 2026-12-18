@@ -142,7 +142,24 @@ support.eq(res2.status, "unknown", "mismatched receipts ignored -> timeout unkno
 support.eq(res2.definite, false, "timeout is indefinite")
 
 -- 3. Claude adapter is supported via the local in-session plugin receiver but refuses
--- safely when no receiver state is configured; Codex stays disabled.
+-- safely when cmux integration is disabled or no receiver state is configured.
+local disabled_res = await_request({
+  target = target({ agent = "claude", surface_id = "claude-disabled" }),
+  action = "submit",
+  text = "hello",
+})
+support.eq(disabled_res.ok, false, "claude adapter with cmux disabled refused")
+support.eq(disabled_res.code, "cmux_disabled", "claude disabled code")
+support.eq(disabled_res.definite, true, "claude disabled definite")
+support.configure({
+  output = {
+    cmux = {
+      enabled = true,
+      dispatch_timeout_ms = 200,
+      claude_receiver = { state_file = support.root .. "/missing-receiver-state.json" },
+    },
+  },
+})
 local unconfigured_res = await_request({
   target = target({ agent = "claude", surface_id = "claude-unconfigured" }),
   action = "submit",
@@ -151,12 +168,37 @@ local unconfigured_res = await_request({
 support.eq(unconfigured_res.ok, false, "claude adapter without receiver refused")
 support.eq(unconfigured_res.code, "receiver_not_configured", "claude unconfigured code")
 support.eq(unconfigured_res.definite, true, "claude unconfigured definite")
-support.truthy(tostring(unconfigured_res.message or ""):find("接收端", 1, true) ~= nil,
-  "claude unconfigured reason explains local receiver")
+support.truthy(tostring(unconfigured_res.message or ""):find("安装", 1, true) ~= nil
+  or tostring(unconfigured_res.message or ""):find("接收端", 1, true) ~= nil,
+  "claude unconfigured reason explains local receiver setup")
 support.eq(claude.supported, true, "claude supported via plugin receiver")
 support.eq(claude.fill_supported, true, "claude fill supported")
 support.eq(claude.submit_supported, true, "claude submit supported")
 support.eq(claude.channel, "plugin-function-hooks", "claude channel")
+
+-- During backend switch, ensure_ready rejects new deliveries definitely (no transport send).
+local receiver_manager = require("s2t.output.receiver_manager")
+local orig_ensure_ready = receiver_manager.ensure_ready
+receiver_manager.ensure_ready = function(opts, cb)
+  if type(opts) == "function" then cb = opts end
+  vim.schedule(function()
+    cb({
+      ok = false, error = "hub_switching", reason = "hub_switching",
+      definite = true, message = "本地接收端正在切换后端或停止，未发送",
+    })
+  end)
+end
+local switching_res = await_request({
+  target = target({ agent = "claude", surface_id = "claude-switching" }),
+  action = "fill",
+  text = "blocked during switch",
+})
+receiver_manager.ensure_ready = orig_ensure_ready
+support.eq(switching_res.ok, false, "switch blocks new delivery")
+support.eq(switching_res.code, "hub_switching", "switch block code")
+support.eq(switching_res.definite, true, "switch block definite")
+support.truthy(tostring(switching_res.message or ""):find("切换", 1, true) ~= nil,
+  "switch block message explains state")
 
 local codex_res = await_request({
   target = target({ agent = "codex", surface_id = "disabled-codex" }),

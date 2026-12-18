@@ -1,8 +1,19 @@
 local target = require("s2t.core.target")
 local cmux = require("s2t.output.cmux")
 local notify = require("s2t.ui.notify")
+local receiver_manager = require("s2t.output.receiver_manager")
 
 local M = {}
+
+local function echo_lines(lines)
+  if type(lines) == "string" then
+    lines = { lines }
+  end
+  if not lines or #lines == 0 then
+    return
+  end
+  vim.api.nvim_echo({ { table.concat(lines, "\n"), "Normal" } }, true, {})
+end
 
 local function has_fzf()
   return pcall(require, "fzf-lua")
@@ -15,6 +26,16 @@ local function parse_line(line)
   return line:match("^(%S+)\t")
 end
 
+local function receiver_suffix(candidate)
+  if candidate.delivery_status_text then
+    return " · 接收: " .. candidate.delivery_status_text
+  end
+  if candidate.receiver_status_text then
+    return " · 接收: " .. candidate.receiver_status_text
+  end
+  return ""
+end
+
 local function candidate_line(candidate)
   local label = candidate.label or cmux.format_label(candidate)
   if not candidate.visible and candidate.reason then
@@ -23,7 +44,8 @@ local function candidate_line(candidate)
   local agent = candidate.agent and candidate.agent ~= "unknown" and (" · " .. candidate.agent) or ""
   local status = candidate.session_status and candidate.session_status ~= "unknown"
       and (" · " .. candidate.session_status) or ""
-  return string.format("%s\t%s%s%s", candidate.surface_id, label, agent, status)
+  return string.format("%s\t%s%s%s%s", candidate.surface_id, label, agent, status,
+    receiver_suffix(candidate))
 end
 
 local function candidate_preview(candidate)
@@ -44,6 +66,21 @@ local function candidate_preview(candidate)
   else
     lines[#lines + 1] = "可见性: 隐藏（" .. cmux.hidden_reason_text(candidate.reason) .. "）"
   end
+  if candidate.delivery_status then
+    lines[#lines + 1] = "接收状态: " .. tostring(candidate.delivery_status_text or candidate.delivery_status)
+      .. " [" .. tostring(candidate.delivery_status) .. "]"
+    if candidate.receiver_status and candidate.receiver_status ~= candidate.delivery_status then
+      lines[#lines + 1] = "会话接收状态: "
+        .. tostring(candidate.receiver_status_text or candidate.receiver_status)
+        .. " [" .. tostring(candidate.receiver_status) .. "]"
+    end
+    if candidate.delivery_reason and candidate.delivery_reason ~= "ok" then
+      lines[#lines + 1] = "阻断原因: " .. tostring(candidate.delivery_reason)
+    end
+    if candidate.delivery_next_step then
+      lines[#lines + 1] = "下一步: " .. tostring(candidate.delivery_next_step)
+    end
+  end
   lines[#lines + 1] = "完整 Surface UUID: " .. tostring(candidate.surface_id)
   lines[#lines + 1] = "完整 Workspace UUID: " .. tostring(candidate.workspace_id)
   return table.concat(lines, "\n")
@@ -51,11 +88,15 @@ end
 
 function M.show()
   if not cmux.is_enabled() then
-    notify.info("cmux integration is disabled (output.cmux.enabled=false)")
+    local msg = "cmux integration is disabled (output.cmux.enabled=false)"
+    echo_lines({ msg })
+    notify.info(msg)
     return
   end
   if not has_fzf() then
-    notify.error("fzf-lua not installed")
+    local msg = "fzf-lua not installed"
+    echo_lines({ msg })
+    notify.error(msg)
     return
   end
   local fzf = require("fzf-lua")
@@ -63,12 +104,16 @@ function M.show()
 
   target.list_candidates({ tabpage = origin_tab }, function(res)
     if not res.ok then
-      notify.error("Failed to read cmux targets: " .. tostring(res.error or "unknown"))
+      local msg = "Failed to read cmux targets: " .. tostring(res.error or "unknown")
+      echo_lines({ msg })
+      notify.error(msg)
       return
     end
     local candidates = res.candidates or {}
     if #candidates == 0 then
-      notify.warn("No Claude Code / Codex cmux targets found")
+      local msg = "No Claude Code / Codex cmux targets found"
+      echo_lines({ msg })
+      notify.warn(msg)
       return
     end
     local by_id = {}
@@ -78,7 +123,9 @@ function M.show()
       lines[#lines + 1] = candidate_line(candidate)
     end
     if #lines == 0 then
-      notify.warn("No Claude Code / Codex cmux targets found")
+      local msg = "No Claude Code / Codex cmux targets found"
+      echo_lines({ msg })
+      notify.warn(msg)
       return
     end
     fzf.fzf_exec(lines, {
@@ -103,38 +150,147 @@ function M.show()
           if not candidate then
             return
           end
+          if candidate.receiver_status and candidate.receiver_status ~= "connected" then
+            local msg = string.format(
+              "接收端不可用，已阻止误发：%s（%s）。下一步：%s",
+              tostring(candidate.delivery_status_text or candidate.receiver_status_text or candidate.receiver_status),
+              tostring(candidate.delivery_reason or candidate.receiver_reason or candidate.receiver_status),
+              tostring(candidate.delivery_next_step or candidate.receiver_next_step or "-")
+            )
+            echo_lines({ msg })
+            notify.error(msg)
+            return
+          end
           local bound, err = target.bind(origin_tab, candidate)
           if not bound then
-            notify.error("Failed to bind target: " .. tostring(err or "invalid_target"))
+            local msg = "Failed to bind target: " .. tostring(err or "invalid_target")
+            echo_lines({ msg })
+            notify.error(msg)
             return
           end
           local suffix = ""
           if not candidate.visible then
             suffix = string.format(" [隐藏：%s]", cmux.hidden_reason_text(candidate.reason))
           end
-          notify.info("Bound cmux target: " .. bound.label .. suffix)
+          local msg = "Bound cmux target: " .. bound.label .. suffix
+          echo_lines({ msg })
+          notify.info(msg)
         end,
       },
     })
   end)
 end
 
-function M.info(tabpage)
-  target.show_info(tabpage)
+local function info_report(binding, refreshed, inspect)
+  local visible = nil
+  local hidden_reason = nil
+  if refreshed then
+    if refreshed.status == "ok" then
+      visible = true
+    elseif refreshed.status == "hidden" then
+      visible = false
+      hidden_reason = refreshed.reason
+    elseif refreshed.status == "unbound" then
+      return { "No cmux target bound for this tab" }
+    end
+  elseif binding then
+    if binding.preview_status == "ok" then
+      visible = true
+    elseif binding.preview_status == "hidden" then
+      visible = false
+      hidden_reason = binding.preview_reason
+    end
+  end
+  local merged = vim.deepcopy(binding or {})
+  local readiness = receiver_manager.readiness_for_target(inspect or {}, merged)
+  local display = receiver_manager.display_readiness(readiness, {
+    visible = visible,
+    hidden_reason = hidden_reason or (binding and binding.preview_reason),
+  })
+  local lines = {
+    "S2T 目标信息",
+    "标签: " .. tostring((refreshed and refreshed.label) or (binding and binding.label) or "-"),
+    "Surface 短标识: " .. tostring((binding and binding.short_id) or "-"),
+    "可见性: " .. (visible == true and "可见" or (visible == false and ("隐藏（" .. cmux.hidden_reason_text(hidden_reason or "hidden") .. "）") or "未刷新")),
+    "接收状态: " .. tostring(display.status_text) .. " [" .. tostring(display.status) .. "]",
+  }
+  if display.reason and display.reason ~= "ok" then
+    lines[#lines + 1] = "阻断原因: " .. tostring(display.reason)
+  end
+  lines[#lines + 1] = "下一步: " .. tostring(display.next_step)
+  if inspect and inspect.health then
+    local h = inspect.health
+    lines[#lines + 1] = string.format("Hub: backend=%s protocol=%s port=%s managed=%s draining=%s",
+      tostring(h.backend), tostring(h.protocol), tostring(h.port), tostring(h.managed), tostring(h.draining))
+  elseif inspect and inspect.next_step then
+    lines[#lines + 1] = "服务提示: " .. tostring(inspect.next_step)
+  end
+  return lines
+end
+
+function M.info(tabpage, opts)
+  tabpage = tabpage or vim.api.nvim_get_current_tabpage()
+  opts = opts or {}
+  if not cmux.is_enabled() then
+    local msg = "cmux integration is disabled (output.cmux.enabled=false)"
+    echo_lines({ msg })
+    notify.info(msg)
+    return
+  end
+  local binding = target.get(tabpage)
+  if not binding then
+    local msg = "No cmux target bound for this tab"
+    echo_lines({ msg })
+    notify.info(msg)
+    return
+  end
+  local function with_receiver(refreshed)
+    local function handle(inspect)
+      local lines = info_report(binding, refreshed, inspect)
+      echo_lines(lines)
+      pcall(notify.info, table.concat(lines, " | "))
+    end
+    if opts.receiver_inspect ~= nil then
+      if type(opts.receiver_inspect) == "function" then
+        opts.receiver_inspect(handle)
+      else
+        vim.schedule(function()
+          handle(opts.receiver_inspect)
+        end)
+      end
+      return
+    end
+    receiver_manager.inspect({
+      timeout_ms = opts.probe_timeout_ms,
+      status_timeout_ms = opts.status_timeout_ms,
+    }, handle)
+  end
+  if opts.no_refresh then
+    with_receiver(nil)
+  else
+    target.refresh(tabpage, opts.refresh_opts or {}, function(info)
+      with_receiver(info)
+    end)
+  end
 end
 
 function M.clear(tabpage)
   tabpage = tabpage or vim.api.nvim_get_current_tabpage()
   if not cmux.is_enabled() then
-    notify.info("cmux integration is disabled (output.cmux.enabled=false)")
+    local msg = "cmux integration is disabled (output.cmux.enabled=false)"
+    echo_lines({ msg })
+    notify.info(msg)
     return
   end
   local had = target.clear(tabpage)
+  local msg
   if had then
-    notify.info("Cleared cmux target binding for this tab")
+    msg = "Cleared cmux target binding for this tab"
   else
-    notify.info("No cmux target bound for this tab")
+    msg = "No cmux target bound for this tab"
   end
+  echo_lines({ msg })
+  notify.info(msg)
 end
 
 return M

@@ -384,6 +384,246 @@ support.eq(disabled_preview.status, "error", "disabled preview error")
 support.eq(disabled_preview.error, "disabled", "disabled preview reason")
 support.eq(support.read_file(log_path), nil, "disabled config produced zero cmux CLI invocations")
 
+-- 6. Delivery readiness enrichment (disabled/unconfigured/hub/registered/stale/hidden/connected).
+support.configure({
+  output = {
+    cmux = {
+      enabled = true,
+      cli = support.root .. "/missing-cmux-cli",
+      dispatch_timeout_ms = 3000,
+      claude_receiver = { state_file = support.root .. "/missing-receiver-state.json" },
+    },
+  },
+})
+local function list_with_receiver(inspect_fixture)
+  return await(function(cb)
+    target.list_candidates({
+      parsed = parsed, sessions = sessions, force = true,
+      receiver_inspect = inspect_fixture,
+    }, cb)
+  end)
+end
+local function candidates_by_id(res)
+  local map = {}
+  for _, c in ipairs(res.candidates or {}) do map[c.surface_id] = c end
+  return map
+end
+local ws_c1 = c1.workspace_id
+local ws_c2 = c2.workspace_id
+local ws_hidden = c3.workspace_id
+local live_inspect = {
+  status = "verified",
+  sessions = {
+    { session_id = "sess-c1", surface_id = ids.claude1, workspace_id = ws_c1, live = true,
+      waiting = true, last_poll_age_ms = 12 },
+    { session_id = "sess-c2", surface_id = ids.claude2, workspace_id = ws_c2, live = false,
+      waiting = false, last_poll_age_ms = 42000 },
+    { session_id = "pid:100", surface_id = ids.hidden, workspace_id = ws_hidden, live = true,
+      waiting = true, last_poll_age_ms = 5 },
+  },
+}
+local enriched = candidates_by_id(list_with_receiver(live_inspect))
+support.eq(enriched[ids.claude1].receiver_status, "connected", "registered live session connected")
+support.eq(enriched[ids.claude1].receiver_ready, true, "connected receiver ready")
+support.eq(enriched[ids.claude1].delivery_status, "connected", "visible connected delivery ready")
+support.eq(enriched[ids.claude1].delivery_reason, "ok", "connected reason ok")
+support.eq(enriched[ids.claude2].receiver_status, "identity_stale", "stale record classified identity stale")
+support.eq(enriched[ids.claude2].receiver_reason, "session_not_live", "stale reason")
+support.truthy(type(enriched[ids.claude2].receiver_next_step) == "string"
+  and enriched[ids.claude2].receiver_next_step ~= "", "stale next step present")
+support.eq(enriched[ids.claude2].receiver_ready, false, "stale not ready")
+support.eq(enriched[ids.hidden].receiver_status, "connected", "hidden connected receiver status independent")
+support.eq(enriched[ids.hidden].delivery_status, "hidden", "hidden visibility blocks delivery display")
+support.eq(enriched[ids.hidden].delivery_reason, "workspace_hidden", "hidden display reason")
+support.eq(enriched[ids.inactive].receiver_status, "unregistered", "unregistered candidate kept in list")
+support.truthy(enriched[ids.inactive] ~= nil, "unavailable row retained for troubleshooting")
+support.truthy(type(enriched[ids.inactive].receiver_next_step) == "string"
+  and enriched[ids.inactive].receiver_next_step ~= "", "unregistered next step present")
+-- Replaced session on the same surface classifies as identity_stale/session_replaced.
+local replaced = candidates_by_id(list_with_receiver({
+  status = "verified",
+  sessions = {
+    { session_id = "sess-replaced", surface_id = ids.claude1, workspace_id = ws_c1, live = true },
+  },
+}))
+support.eq(replaced[ids.claude1].receiver_status, "identity_stale", "replaced session stale")
+support.eq(replaced[ids.claude1].receiver_reason, "session_replaced", "replaced session reason")
+-- Global receiver states flow to each candidate with visible reason/next step.
+local disabled_rc = candidates_by_id(list_with_receiver({ status = "disabled", reason = "disabled" }))
+support.eq(disabled_rc[ids.claude1].delivery_status, "disabled", "disabled receiver shown on candidate")
+support.truthy(type(disabled_rc[ids.claude1].delivery_next_step) == "string"
+  and disabled_rc[ids.claude1].delivery_next_step ~= "", "disabled next step")
+local unreachable_rc = candidates_by_id(list_with_receiver({
+  status = "hub_unavailable", reason = "hub_unavailable",
+  next_step = "自动启动提示",
+}))
+support.eq(unreachable_rc[ids.claude1].receiver_status, "hub_unavailable", "hub unavailable readiness")
+support.eq(unreachable_rc[ids.claude1].receiver_next_step, "自动启动提示", "custom next step propagated")
+-- Function-form injection is supported as well.
+local fn_res = candidates_by_id(list_with_receiver(function(cb)
+  cb({ status = "verified", sessions = {} })
+end))
+support.eq(fn_res[ids.claude1].receiver_status, "unregistered", "function receiver injector works")
+
+-- 7. Out-of-order refresh results cannot overwrite current binding/labels.
+req = nil
+support.configure({
+  output = { cmux = { enabled = true, cli = support.root .. "/missing-cmux-cli", dispatch_timeout_ms = 3000 } },
+})
+target.reset()
+local rtab = vim.api.nvim_get_current_tabpage()
+local rbound = assert(target.bind(rtab, c1))
+local old_cb, new_cb = nil, nil
+local old_res, new_res = nil, nil
+target.refresh(rtab, {
+  fetch = function(o, cb) old_cb = cb; return nil end,
+}, function(res) old_res = res end)
+target.refresh(rtab, {
+  fetch = function(o, cb) new_cb = cb; return nil end,
+}, function(res) new_res = res end)
+assert(old_cb and new_cb, "refresh callbacks captured")
+new_cb({ ok = true, parsed = assert(cmux.parse_topology(topology({ workspace_title = "S2T New Name" }))) })
+support.wait(function() return new_res ~= nil end, 1000)
+support.truthy(target.get(rtab).label:find("S2T New Name", 1, true), "newest refresh applies")
+old_cb({ ok = true, parsed = assert(cmux.parse_topology(topology({ workspace_title = "S2T Stale Old" }))) })
+support.wait(function() return old_res ~= nil end, 1000)
+support.eq(old_res.stale, true, "older refresh marked stale")
+support.truthy(target.get(rtab).label:find("S2T New Name", 1, true), "stale refresh did not overwrite label")
+support.truthy(not target.get(rtab).label:find("S2T Stale Old", 1, true), "stale label absent")
+support.eq(target.get(rtab).version, rbound.version, "stale refresh did not change binding version")
+-- Rebind while refresh in flight: old callback cannot mutate new binding.
+local rebind_cb, rebind_res = nil, nil
+target.refresh(rtab, { fetch = function(o, cb) rebind_cb = cb; return nil end },
+  function(res) rebind_res = res end)
+local new_bind = assert(target.bind(rtab, c2))
+rebind_cb({ ok = true, parsed = assert(cmux.parse_topology(topology({ workspace_title = "S2T Ghost" }))) })
+support.wait(function() return rebind_res ~= nil end, 1000)
+support.eq(rebind_res.stale, true, "rebind-interrupted refresh stale")
+support.eq(target.get(rtab).surface_id, ids.claude2, "binding stayed on rebound target")
+support.eq(target.get(rtab).version, new_bind.version, "rebind version preserved")
+support.truthy(not target.get(rtab).label:find("S2T Ghost", 1, true), "ghost label not applied")
+-- Clear tab while refresh in flight: no resurrection or mutation.
+local clear_cb, clear_res = nil, nil
+target.refresh(rtab, { fetch = function(o, cb) clear_cb = cb; return nil end },
+  function(res) clear_res = res end)
+target.clear(rtab)
+clear_cb({ ok = true, parsed = assert(cmux.parse_topology(topology())) })
+support.wait(function() return clear_res ~= nil end, 1000)
+support.eq(clear_res.bound, false, "cleared refresh reports unbound")
+support.eq(target.get(rtab), nil, "cleared binding not resurrected")
+
+-- 8. Explicit commands and Doctor stay visible with ui.notify=false; diagnostics
+-- are read-only, never start a service, and contain no sensitive fields.
+local echo_calls = {}
+local orig_echo = vim.api.nvim_echo
+vim.api.nvim_echo = function(chunks, history, opts)
+  local text = ""
+  for _, c in ipairs(chunks or {}) do text = text .. tostring(c[1] or "") end
+  table.insert(echo_calls, { text = text, history = history, opts = opts })
+end
+local function run_command_visible(cmd)
+  echo_calls = {}
+  vim.cmd(cmd)
+  vim.wait(4000, function() return #echo_calls > 0 end, 10)
+  local joined = {}
+  for _, c in ipairs(echo_calls) do table.insert(joined, c.text) end
+  return table.concat(joined, "\n"), echo_calls
+end
+local ok_cmds, cmds_err = xpcall(function()
+  support.configure({ ui = { notify = false }, output = { cmux = { enabled = false, dispatch_timeout_ms = 300 } } })
+  require("s2t.commands").register()
+  local target_out, target_calls = run_command_visible("S2TTarget")
+  support.truthy(target_out:find("disabled", 1, true) ~= nil, "S2TTarget visible despite ui.notify=false")
+  support.truthy(#target_calls >= 1 and target_calls[1].history == true, "S2TTarget uses visible history echo")
+  local clear_out = run_command_visible("S2TTargetClear")
+  support.truthy(clear_out:find("disabled", 1, true) ~= nil, "S2TTargetClear visible despite ui.notify=false")
+
+  -- Bound target info with injected receiver status stays visible under ui.notify=false.
+  support.configure({
+    ui = { notify = false },
+    output = {
+      cmux = {
+        enabled = true,
+        cli = support.root .. "/missing-cmux-cli",
+        dispatch_timeout_ms = 300,
+        claude_receiver = { state_file = support.root .. "/missing-receiver-state.json" },
+      },
+    },
+  })
+  target.reset()
+  local itab = vim.api.nvim_get_current_tabpage()
+  assert(target.bind(itab, c1))
+  local info_cmd_out = run_command_visible("S2TTargetInfo")
+  support.truthy(info_cmd_out:find("S2T 目标信息", 1, true) ~= nil,
+    "S2TTargetInfo command visible despite ui.notify=false")
+  support.truthy(info_cmd_out:find("接收状态", 1, true) ~= nil,
+    "S2TTargetInfo command reports receiver status")
+  support.truthy(info_cmd_out:find("下一步", 1, true) ~= nil,
+    "S2TTargetInfo command reports next step")
+  echo_calls = {}
+  require("s2t.ui.fzf.targets").info(itab, {
+    no_refresh = true,
+    receiver_inspect = { status = "verified", sessions = {
+      { session_id = "sess-c1", surface_id = ids.claude1, workspace_id = ws_c1, live = true },
+    } },
+  })
+  vim.wait(3000, function() return #echo_calls > 0 end, 10)
+  local info_joined = ""
+  for _, c in ipairs(echo_calls) do info_joined = info_joined .. c.text .. "\n" end
+  support.truthy(info_joined:find("S2T 目标信息", 1, true) ~= nil, "target info report visible")
+  support.truthy(info_joined:find("已连接", 1, true) ~= nil, "target info shows connected receiver status")
+  support.truthy(info_joined:find("下一步", 1, true) ~= nil, "target info shows next step")
+
+  -- Doctor with a valid but unreachable state: visible, read-only, no auto-start, no secrets.
+  local secret_control = "CTRL-SECRET-DOCTOR-TOKEN-DO-NOT-PRINT"
+  local secret_bootstrap = "BOOT-SECRET-DOCTOR-TOKEN-DO-NOT-PRINT"
+  local closed_port = 49898
+  local doctor_state = support.root .. "/doctor-state.json"
+  support.write_file(doctor_state, vim.json.encode({
+    protocol = 2,
+    instance_id = "doctor-instance",
+    port = closed_port,
+    url = "http://127.0.0.1:" .. tostring(closed_port),
+    bootstrap_token = secret_bootstrap,
+    control_token = secret_control,
+  }))
+  require("s2t.util.fs").chmod(doctor_state, 384)
+  support.configure({
+    ui = { notify = false },
+    output = {
+      cmux = {
+        enabled = true,
+        cli = support.root .. "/missing-cmux-cli",
+        dispatch_timeout_ms = 300,
+        claude_receiver = { state_file = doctor_state, auto_start = true },
+      },
+    },
+  })
+  local doctor_out, doctor_calls = run_command_visible("S2TDoctor")
+  support.truthy(doctor_out:find("S2T.nvim Doctor", 1, true) ~= nil, "Doctor report visible with ui.notify=false")
+  support.truthy(doctor_out:find("接收端状态", 1, true) ~= nil, "Doctor shows receiver state")
+  support.truthy(doctor_out:find("下一步", 1, true) ~= nil, "Doctor shows next step")
+  support.truthy(doctor_out:find(secret_control, 1, true) == nil, "Doctor does not print control secret")
+  support.truthy(doctor_out:find(secret_bootstrap, 1, true) == nil, "Doctor does not print bootstrap secret")
+  support.truthy(#doctor_calls >= 1 and doctor_calls[1].history == true, "Doctor output visible in messages")
+  support.truthy(vim.fn.filereadable(doctor_state .. ".runtime.json") == 0, "Doctor did not start a hub")
+  local probe = dofile("tests/support.lua")
+  support.truthy(vim.fn.filereadable(doctor_state .. ".runtime.json") == 0, "read-only diagnostics left no runtime file")
+end, debug.traceback)
+vim.api.nvim_echo = orig_echo
+if not ok_cmds then error(cmds_err) end
+target.reset()
+support.configure({
+  ui = { notify = true },
+  output = {
+    cmux = {
+      enabled = false,
+      dispatch_timeout_ms = 300,
+      claude_receiver = { state_file = support.root .. "/missing-receiver-state.json" },
+    },
+  },
+})
+
 -- Clean up tabs.
 for _, t in ipairs({ tab3, tab1, tab2 }) do
   if vim.api.nvim_tabpage_is_valid(t) then

@@ -6,8 +6,10 @@ local suites = {
   "tests/unit/dispatch.lua",
   "tests/integration/receiver.lua",
   "tests/integration/claude_adapter.lua",
+  "tests/integration/receiver_manager.lua",
   "tests/integration/confirm.lua",
   "tests/e2e/cmux.lua",
+  "tests/integration/external.lua",
 }
 local failed = false
 for _, path in ipairs(suites) do

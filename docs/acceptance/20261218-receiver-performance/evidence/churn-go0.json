@@ -1,0 +1,80 @@
+{
+  "generated_at": "2026-12-18T23:26:56+0800",
+  "environment": {
+    "platform": "macOS-15.7.3-arm64-arm-64bit-Mach-O",
+    "machine": "arm64",
+    "python": "3.14.7",
+    "neovim": "NVIM v0.13.0",
+    "claude": "2.1.352 (Claude Code)",
+    "go": "go version go1.26.1 darwin/arm64",
+    "commit": "ea0741d"
+  },
+  "parameters": {
+    "backend": "go",
+    "protocol": "v2",
+    "original": false,
+    "hub_script": null,
+    "go_binary": "/tmp/s2t-go-hub",
+    "warmup_s": 0.0,
+    "duration_s": 1.0,
+    "deliveries_per_action": 0,
+    "poll_wait_ms": 12000,
+    "rounds": 1,
+    "churn_s": 20.0
+  },
+  "runs": [
+    {
+      "sessions": 0,
+      "protocol": "v2",
+      "backend": "go",
+      "original": false,
+      "startup": {
+        "hub_ready_ms": 27.589,
+        "agents_registered_ms": 0.002
+      },
+      "idle": {
+        "wall_s": 1.033,
+        "rss_median_bytes": 9732096,
+        "rss_max_bytes": 9732096,
+        "rss_min_bytes": 9732096,
+        "cpu_seconds": 0.0,
+        "cpu_percent": 0.0,
+        "requests": 0,
+        "requests_per_s": 0.0,
+        "polls_per_session_per_s": 0.0,
+        "rss_samples": [
+          9732096
+        ]
+      },
+      "delivery": {
+        "fill": {
+          "n": 0
+        },
+        "submit": {
+          "n": 0
+        },
+        "errors": []
+      },
+      "churn": {
+        "duration_s": 20.0,
+        "sessions_after_settle": 0,
+        "spawned": 48,
+        "baseline_exists": false,
+        "rss_series_bytes": [
+          15237120
+        ],
+        "fd_series": [
+          11
+        ],
+        "thread_series": [
+          12
+        ],
+        "rss_start_bytes": 15237120,
+        "rss_end_bytes": 15237120,
+        "fd_end": 11,
+        "thread_end": 12
+      },
+      "round": 1
+    }
+  ]
+}

@@ -2,6 +2,10 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+## 强制规则
+
+- **未经用户明确允许，绝对禁止创建新分支**（包括 `git checkout -b`、`git switch -c`、`git worktree` 创建新分支等任何形式）。默认只在当前分支上工作；`main` 上可以直接提交。需要分支时先询问用户并获得明确同意。
+
 ## Project Overview
 
 S2T.nvim is a Neovim plugin for speech-to-text transcription and text polishing. It integrates SoX audio recording, Doubao ASR (via Python bridge), and optional DeepSeek text processing with a modern Neovim UI.

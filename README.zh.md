@@ -61,8 +61,16 @@ require("s2t").setup({
       enabled = false,          -- 设为 true 后在 cmux 终端内启用目标选择/预览
       cli = "cmux",
       dispatch_timeout_ms = 5000,
-      -- 可选 Claude 接收端覆盖项（默认读取 stdpath("data")/s2t/claude-receiver.json）：
-      -- claude_receiver = { state_file = "...", url = "http://127.0.0.1:39271", token = "...", timeout_ms = 4400 },
+      -- 可选 Claude 接收端配置（状态文件默认 stdpath("data")/s2t/claude-receiver.json）：
+      -- claude_receiver = {
+      --   state_file = "...",
+      --   backend = "python",              -- "python" | "go"；Go 二进制用 scripts/build-receiver-hub.sh 构建
+      --   go_binary = "~/.local/share/nvim/s2t/bin/s2t-receiver-hub",
+      --   fallback_to_python = true,
+      --   auto_start = true,
+      --   compatibility = "strict",        -- 仅旧版手动 v1 Hub 才显式设置 "legacy"
+      --   timeout_ms = 4400,
+      -- },
     },
   },
 })
@@ -70,8 +78,10 @@ require("s2t").setup({
 
 开启后可用的命令：
 
-- `:S2TTarget`：在当前 Tabpage 选择并绑定 Claude Code / Codex 终端目标（显示工作区、终端名与 8 位短标识；隐藏目标会明确标注原因；同一会话中每个 Tabpage 独立绑定，关页自动清理）
-- `:S2TTargetInfo`：刷新并查看当前 Tabpage 的目标、可见性与隐藏/失效原因
+- `:S2TClaudeInstall` / `:S2TClaudeUpdate` / `:S2TClaudeRotate` / `:S2TClaudeUninstall`：显式一次性用户级 Claude Code 插件安装、刷新、轮换凭据（提示重启受影响会话）与卸载。安装不会自动触发；保留无关插件/设置与手动 `--plugin-dir` 副本。
+- `:S2TDoctor`：只读诊断（接收状态、阻断原因、下一步、Hub 实例与已登记会话；不启动服务、不输出密钥；`ui.notify=false` 时也可见）
+- `:S2TTarget`：在当前 Tabpage 选择并绑定 Claude Code / Codex 终端目标（显示工作区、终端名、短标识与接收就绪状态；隐藏/未注册/身份失效行保留供排错并阻止误发；每个 Tabpage 独立绑定，关页自动清理）
+- `:S2TTargetInfo`：查看当前 Tabpage 的目标、可见性、接收状态、阻断原因与下一步
 - `:S2TTargetClear`：清除当前 Tabpage 绑定，同时撤销该页尚未提交的远端授权
 
 带目标的确认浮窗会把目标和状态显示在浮窗边框（不进入正文）：
@@ -84,19 +94,18 @@ require("s2t").setup({
 
 **版本限制与接收端状态**：已在 cmux 0.62.2、Claude Code 2.1.348、Codex CLI 0.177.4 上验证拓扑、目标选择、可见闪烁与焦点不变。
 
-- **Claude Code 2.1.348** 已通过官方会话内插件 function hooks + 本机 loopback 接收端 hub 支持。先生成插件并启动仅监听 127.0.0.1 的 hub（`0600` 状态文件位于 `stdpath("data")/s2t/claude-receiver.json`），再在 cmux 内用 `--plugin-dir` 启动目标会话：
+- **Claude Code（2.1.352 用户级安装实测；2.1.348 真机矩阵已验证）** 通过官方会话内插件 function hooks + 本机 loopback 接收端 hub 支持。一次性用户级安装由显式命令触发（对所有项目生效；已有 Claude 会话需重启加载插件）：
 
-  ```sh
-  python3 lua/s2t/output/claude_receiver_hub.py setup
-  python3 lua/s2t/output/claude_receiver_hub.py serve \
-    --state-file "$HOME/.local/share/nvim/s2t/claude-receiver.json"
-  claude --plugin-dir "$HOME/.local/share/nvim/s2t/claude-receiver-plugin"
+  ```vim
+  :S2TClaudeInstall
   ```
 
-  接收端绑定当前 Claude PID/会话注册表与 `CMUX_SURFACE_ID`，在会话内拒绝忙碌/授权弹窗与非空草稿，校验仅填入逐字一致并返回匹配回执，退出或替换会话即拒绝，丢回执标为未知且不自动重试；提交消息保留用户角色并标记插件来源（`asUser: true`）。凭据与正文不进入日志或进程参数。
+  或命令行 `python3 lua/s2t/output/claude_receiver_hub.py install`。启用 `output.cmux.enabled` 后，普通 `claude` 启动即自动注册；S2T 按需拉起同一用户共享的单个 Hub，关闭/禁用时不拉起服务。协议 v2 使用不传长期密钥的 HMAC-SHA256 请求签名、挑战证明实例身份、写入正文前的同连接服务端证明、长轮询与指数退避、逐会话草稿/忙碌保护、匹配回执与未知结果禁止自动重试。后端支持优化 Python（默认）和可选 Go（`scripts/build-receiver-hub.sh`，`backend="go"`，同协议，失败时报告原因并恢复经验证 Python）。状态文件 `0600`/目录 `0700`，安装副本 `0700/0600`；凭据与正文不进入日志或进程参数。
+
+  仍保留手动 `--plugin-dir` 兼容：`claude_receiver_hub.py setup` 渲染插件目录，`serve --state-file …` 手动启动 Hub，随后 `claude --plugin-dir <rendered-plugin-dir>`。旧版 v1 线协议需显式设置 `compatibility="legacy"`。
 - **Codex CLI 0.177.4 仍阻塞**：未找到既有 TUI 会话内读取草稿/仅填入/提交的官方接口；`codex queue` 在已有草稿时仍开启新轮次且无动作回执，Codex 适配器保持显式禁用。
 
-详见 `docs/cmux-compatibility.md` 与最新验收报告 `docs/acceptance/20261217-011917/report.md`（Claude 真机 V1–V10 已验证；Codex V1–V10 阻塞）。离线测试不访问真实 cmux 或云端：
+详见 `docs/claude-receiver-protocol.md`、`docs/cmux-compatibility.md`、`docs/acceptance/claude-receiver-performance.md` 与真机矩阵报告 `docs/acceptance/20261217-011917/report.md`。离线测试不访问真实 cmux 或云端：
 
 ```sh
 nvim --headless -u tests/minimal_init.lua -l tests/run.lua

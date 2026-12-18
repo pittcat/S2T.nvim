@@ -53,6 +53,29 @@ COMMANDS                                                     *s2t-commands*
 :S2TTargetClear       Clear the current tabpage cmux target binding and revoke
                       unsubmitted remote authorization for that tabpage.
 
+                                                        *:S2TDoctor*
+:S2TDoctor            Read-only receiver/cmux diagnostics: status, blocking
+                      reason, next step, hub instance and registered sessions.
+                      Never starts a service or prints secrets; visible even
+                      when ui.notify=false.
+
+                                                        *:S2TClaudeInstall*
+:S2TClaudeInstall     One-time explicit user-scope Claude Code receiver plugin
+                      install (local marketplace; affects all projects). Existing
+                      Claude sessions need a restart to load the plugin.
+
+                                                        *:S2TClaudeUpdate*
+:S2TClaudeUpdate      Refresh the installed Claude receiver plugin copy using
+                      current credentials/template; restart affected sessions.
+
+                                                        *:S2TClaudeRotate*
+:S2TClaudeRotate      Rotate receiver bootstrap/control credentials, refresh
+                      installed copy and advise restarting affected sessions.
+
+                                                        *:S2TClaudeUninstall*
+:S2TClaudeUninstall   Uninstall the user-scope Claude receiver plugin and local
+                      marketplace; unrelated settings and manual copies stay.
+
                                                         *:S2TDebugOn*
 :S2TDebugOn           Enable debug logging (creates /tmp/speech-to-text-debug.flag).
 
@@ -136,31 +159,36 @@ cmux target integration (default off):
         enabled = false,          -- when false no cmux CLI calls are made
         cli = "cmux",
         dispatch_timeout_ms = 5000,
-        -- Optional Claude receiver overrides (default state file:
+        -- Optional Claude receiver settings (state file defaults to
         -- stdpath("data")/s2t/claude-receiver.json):
-        -- claude_receiver = { state_file = "...", url = "http://127.0.0.1:39271",
-        --                      token = "...", timeout_ms = 4400 },
+        -- claude_receiver = { state_file = "...", backend = "python",
+        --                      go_binary = "...", fallback_to_python = true,
+        --                      auto_start = true, compatibility = "strict",
+        --                      timeout_ms = 4400 },
       },
     },
   })
 
-  - Commands :S2TTarget, :S2TTargetInfo, :S2TTargetClear.
+  - Commands :S2TTarget, :S2TTargetInfo, :S2TTargetClear, :S2TDoctor,
+    :S2TClaudeInstall, :S2TClaudeUpdate, :S2TClaudeRotate, :S2TClaudeUninstall.
   - Per-tabpage bindings store workspace/surface UUID, session identity and
     display labels; closing a tabpage clears its binding and pending auth.
   - Only structured `tree` reads and `trigger-flash` are issued; focus/workspace
     selection commands are never used.
-  - Version limits: verified on cmux 0.62.2, Claude Code 2.1.348 and Codex CLI
-    0.177.4. Claude Code is supported via an official in-session plugin using
-    function hooks plus a local loopback receiver hub:
-      python3 lua/s2t/output/claude_receiver_hub.py setup
-      python3 lua/s2t/output/claude_receiver_hub.py serve \
-        --state-file "$HOME/.local/share/nvim/s2t/claude-receiver.json"
-      claude --plugin-dir "$HOME/.local/share/nvim/s2t/claude-receiver-plugin"
-    The receiver binds PID/sessionId/CMUX_SURFACE_ID, rejects busy/approval and
-    non-empty drafts, verifies fill-only equality, returns matched receipts and
-    marks lost receipts unknown without retry. Codex CLI 0.177.4 remains
-    blocked (no in-session composer draft/fill/submit API; see
-    docs/cmux-compatibility.md); the Codex adapter is disabled.
+  - Version limits: verified on cmux 0.62.2, Claude Code 2.1.352 (user-scope
+    install hook registration) / 2.1.348 (live matrix) and Codex CLI 0.177.4.
+    Claude Code uses an official in-session plugin with function hooks and a
+    per-user on-demand loopback hub (protocol v2: signed HMAC requests,
+    challenge proof, same-connection server proof, long polling/backoff,
+    per-session guards, matched receipts, unknown-result no-retry). One-time
+    explicit install: :S2TClaudeInstall or
+      python3 lua/s2t/output/claude_receiver_hub.py install
+    Manual compatibility: claude_receiver_hub.py setup, serve --state-file ...
+    and claude --plugin-dir <rendered-plugin-dir> still work. Optional Go
+    backend: scripts/build-receiver-hub.sh, then backend = "go". See
+    docs/claude-receiver-protocol.md and docs/claude-receiver-performance.md.
+    Codex CLI 0.177.4 remains blocked (no in-session composer draft/fill/submit
+    API; see docs/cmux-compatibility.md); the Codex adapter is disabled.
   - Offline tests: nvim --headless -u tests/minimal_init.lua -l tests/run.lua
 
 Notification configuration (Lua only):

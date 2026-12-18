@@ -77,6 +77,26 @@ function M.register()
     require("s2t.ui.fzf.targets").clear()
   end, { desc = "S2T: clear cmux target binding for this tab" })
 
+  vim.api.nvim_create_user_command("S2TDoctor", function()
+    require("s2t.core.doctor").show()
+  end, { desc = "S2T: read-only receiver/cmux diagnostics" })
+
+  vim.api.nvim_create_user_command("S2TClaudeInstall", function()
+    require("s2t.core.claude_install").install()
+  end, { desc = "S2T: one-time user-scope Claude receiver plugin install" })
+
+  vim.api.nvim_create_user_command("S2TClaudeUpdate", function()
+    require("s2t.core.claude_install").update()
+  end, { desc = "S2T: refresh installed Claude receiver plugin copy" })
+
+  vim.api.nvim_create_user_command("S2TClaudeRotate", function()
+    require("s2t.core.claude_install").rotate()
+  end, { desc = "S2T: rotate receiver credentials and refresh installed copy" })
+
+  vim.api.nvim_create_user_command("S2TClaudeUninstall", function()
+    require("s2t.core.claude_install").uninstall()
+  end, { desc = "S2T: uninstall user-scope Claude receiver plugin" })
+
   vim.api.nvim_create_user_command("S2TDebugOn", function()
     log.enable_debug()
     require("s2t.ui.notify").info("S2T debug enabled")

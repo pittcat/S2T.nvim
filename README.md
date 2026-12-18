@@ -61,8 +61,16 @@ require("s2t").setup({
       enabled = false,          -- enable target selection/preview inside cmux
       cli = "cmux",
       dispatch_timeout_ms = 5000,
-      -- Optional Claude receiver overrides (defaults to stdpath("data")/s2t/claude-receiver.json):
-      -- claude_receiver = { state_file = "...", url = "http://127.0.0.1:39271", token = "...", timeout_ms = 4400 },
+      -- Optional Claude receiver settings (state file defaults to stdpath("data")/s2t/claude-receiver.json):
+      -- claude_receiver = {
+      --   state_file = "...",
+      --   backend = "python",              -- "python" | "go"; Go binary built via scripts/build-receiver-hub.sh
+      --   go_binary = "~/.local/share/nvim/s2t/bin/s2t-receiver-hub",
+      --   fallback_to_python = true,
+      --   auto_start = true,
+      --   compatibility = "strict",        -- explicit "legacy" only for old manual v1 hub
+      --   timeout_ms = 4400,
+      -- },
     },
   },
 })
@@ -70,8 +78,10 @@ require("s2t").setup({
 
 Commands available when enabled:
 
-- `:S2TTarget`: choose and bind a Claude Code / Codex terminal target for the current tabpage (shows workspace, terminal name, and an 8-character short id; hidden targets are marked with a reason; bindings are per tabpage and cleaned up when a tab closes)
-- `:S2TTargetInfo`: refresh and show the current tabpage target, visibility, and hidden/invalid reason
+- `:S2TClaudeInstall` / `:S2TClaudeUpdate` / `:S2TClaudeRotate` / `:S2TClaudeUninstall`: explicit one-time user-scope Claude Code plugin install, refresh, credential rotation (restart affected sessions), and uninstall. Installation is never automatic; unrelated plugins/settings and manual `--plugin-dir` copies are preserved.
+- `:S2TDoctor`: read-only diagnostics (receiver state, blocking reason, next step, hub instance and registered sessions; never starts a service or prints secrets; visible even when `ui.notify=false`)
+- `:S2TTarget`: choose and bind a Claude Code / Codex terminal target for the current tabpage (shows workspace, terminal name, short id, and receiver readiness; hidden/unregistered/stale targets keep their row for troubleshooting and are blocked from mis-delivery; bindings are per tabpage and cleaned up when a tab closes)
+- `:S2TTargetInfo`: show the current tabpage target, visibility, receiver status, blocking reason, and next step
 - `:S2TTargetClear`: clear the current tabpage binding and revoke unsubmitted remote authorization for that page
 
 A bound confirmation popup shows target and state in the popup border (never in the text body):
@@ -84,19 +94,18 @@ A bound confirmation popup shows target and state in the popup border (never in 
 
 **Version limits and receiver status**: topology, target selection, visible flashing, and focus preservation are verified on cmux 0.62.2, Claude Code 2.1.348, and Codex CLI 0.177.4.
 
-- **Claude Code 2.1.348** is supported through the official in-session plugin function hooks plus a local loopback receiver hub. Render the plugin and start the hub on loopback (`0600` state file at `stdpath("data")/s2t/claude-receiver.json`), then launch the target session inside cmux with `--plugin-dir`:
+- **Claude Code (2.1.352 user-scope install verified; 2.1.348 live matrix verified)** uses the official in-session plugin function hooks plus a local loopback receiver hub. One-time user-scope install (explicit command, affects all projects; existing Claude sessions need a restart to load the plugin):
 
-  ```sh
-  python3 lua/s2t/output/claude_receiver_hub.py setup
-  python3 lua/s2t/output/claude_receiver_hub.py serve \
-    --state-file "$HOME/.local/share/nvim/s2t/claude-receiver.json"
-  claude --plugin-dir "$HOME/.local/share/nvim/s2t/claude-receiver-plugin"
+  ```vim
+  :S2TClaudeInstall
   ```
 
-  The receiver binds the live Claude PID/session registry entry and `CMUX_SURFACE_ID`, rejects busy turns/approval dialogs and non-empty drafts, verifies fill-only byte equality, returns matched receipts, rejects exited/replaced sessions, and marks lost receipts as unknown without automatic retry. Submitted prompts keep user role with plugin origin (`asUser: true`). Tokens and prompt text are not written to logs or process arguments.
+  Or from shell: `python3 lua/s2t/output/claude_receiver_hub.py install`. After enabling `output.cmux.enabled`, ordinary `claude` launches register automatically; S2T starts one shared per-user hub on demand and stops it when idle/disabled. The protocol v2 hub uses signed HMAC-SHA256 requests without sending long-term secrets, challenge-proof instance verification, same-connection server proof before prompt text is written, long polling with exponential backoff, per-session draft/busy guards, matched receipts, and unknown-result semantics without automatic retry. Backends: optimized Python (default) and optional Go built with `scripts/build-receiver-hub.sh` (`backend = "go"`, same wire protocol, automatic fallback reports reason and recovers Python). State `0600`/dir `0700`, installed copy `0700/0600`; tokens and prompt text are never logged or placed in process arguments.
+
+  Manual `--plugin-dir` compatibility remains available: `claude_receiver_hub.py setup` renders a plugin directory and `serve --state-file …` runs a manual hub; launch `claude --plugin-dir <rendered-plugin-dir>`. Explicit `compatibility="legacy"` is required for old v1 wire auth.
 - **Codex CLI 0.177.4 remains blocked**: no in-session composer read/fill/submit API was found; `codex queue` starts a new turn even while a draft is present and has no fill-only or matched action receipt. The Codex adapter stays explicitly disabled.
 
-See `docs/cmux-compatibility.md` and the latest report `docs/acceptance/20261217-011917/report.md` (Claude live V1–V10 verified; Codex V1–V10 blocked). The offline suite never touches real cmux or cloud services:
+See `docs/claude-receiver-protocol.md`, `docs/cmux-compatibility.md`, `docs/acceptance/claude-receiver-performance.md`, and the latest live matrix report `docs/acceptance/20261217-011917/report.md`. The offline suite never touches real cmux or cloud services:
 
 ```sh
 nvim --headless -u tests/minimal_init.lua -l tests/run.lua

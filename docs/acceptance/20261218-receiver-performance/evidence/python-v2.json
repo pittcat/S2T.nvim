@@ -1,0 +1,238 @@
+{
+  "generated_at": "2026-12-18T23:21:26+0800",
+  "environment": {
+    "platform": "macOS-15.7.3-arm64-arm-64bit-Mach-O",
+    "machine": "arm64",
+    "python": "3.14.7",
+    "neovim": "NVIM v0.13.0",
+    "claude": "2.1.352 (Claude Code)",
+    "go": "go version go1.26.1 darwin/arm64",
+    "commit": "ea0741d"
+  },
+  "parameters": {
+    "backend": "python",
+    "protocol": "v2",
+    "original": false,
+    "hub_script": null,
+    "go_binary": null,
+    "warmup_s": 5.0,
+    "duration_s": 30.0,
+    "deliveries_per_action": 100,
+    "poll_wait_ms": 12000,
+    "rounds": 1,
+    "churn_s": 0.0
+  },
+  "runs": [
+    {
+      "sessions": 0,
+      "protocol": "v2",
+      "backend": "python",
+      "original": false,
+      "startup": {
+        "hub_ready_ms": 78.334,
+        "agents_registered_ms": 0.004
+      },
+      "idle": {
+        "wall_s": 31.093,
+        "rss_median_bytes": 10420224,
+        "rss_max_bytes": 33062912,
+        "rss_min_bytes": 10420224,
+        "cpu_seconds": 0.02,
+        "cpu_percent": 0.0643,
+        "requests": 0,
+        "requests_per_s": 0.0,
+        "polls_per_session_per_s": 0.0,
+        "rss_samples": [
+          33062912,
+          33062912,
+          33062912,
+          28770304,
+          28770304,
+          10420224,
+          10420224,
+          10420224,
+          10420224,
+          10420224,
+          10420224,
+          10420224,
+          10420224,
+          10420224,
+          10420224,
+          10420224,
+          10420224,
+          10420224,
+          10420224,
+          10420224,
+          10420224,
+          10420224,
+          10420224,
+          10420224,
+          10420224,
+          10420224,
+          10420224,
+          10420224,
+          10420224,
+          10420224
+        ]
+      },
+      "delivery": {
+        "fill": {
+          "n": 0
+        },
+        "submit": {
+          "n": 0
+        },
+        "errors": []
+      },
+      "round": 1
+    },
+    {
+      "sessions": 1,
+      "protocol": "v2",
+      "backend": "python",
+      "original": false,
+      "startup": {
+        "hub_ready_ms": 96.874,
+        "agents_registered_ms": 582.84
+      },
+      "idle": {
+        "wall_s": 31.141,
+        "rss_median_bytes": 33783808,
+        "rss_max_bytes": 33882112,
+        "rss_min_bytes": 25411584,
+        "cpu_seconds": 0.06,
+        "cpu_percent": 0.1927,
+        "requests": 3,
+        "requests_per_s": 0.0963,
+        "polls_per_session_per_s": 0.0963,
+        "rss_samples": [
+          33783808,
+          33783808,
+          33783808,
+          33783808,
+          33783808,
+          33783808,
+          33783808,
+          33783808,
+          33783808,
+          33783808,
+          33783808,
+          33882112,
+          33882112,
+          33882112,
+          33882112,
+          33882112,
+          33882112,
+          33849344,
+          33882112,
+          33882112,
+          33882112,
+          29065216,
+          29081600,
+          29081600,
+          29081600,
+          29081600,
+          29081600,
+          29081600,
+          25411584,
+          25444352
+        ]
+      },
+      "delivery": {
+        "fill": {
+          "n": 100,
+          "first_ms": 8.229,
+          "p50_ms": 8.577,
+          "p95_ms": 10.705,
+          "max_ms": 14.409,
+          "min_ms": 1.058
+        },
+        "submit": {
+          "n": 100,
+          "first_ms": 14.367,
+          "p50_ms": 8.244,
+          "p95_ms": 13.177,
+          "max_ms": 15.127,
+          "min_ms": 1.084
+        },
+        "errors": [],
+        "losses": 0
+      },
+      "round": 1
+    },
+    {
+      "sessions": 10,
+      "protocol": "v2",
+      "backend": "python",
+      "original": false,
+      "startup": {
+        "hub_ready_ms": 96.809,
+        "agents_registered_ms": 699.004
+      },
+      "idle": {
+        "wall_s": 30.943,
+        "rss_median_bytes": 23478272,
+        "rss_max_bytes": 31703040,
+        "rss_min_bytes": 21430272,
+        "cpu_seconds": 0.16,
+        "cpu_percent": 0.5171,
+        "requests": 21,
+        "requests_per_s": 0.6787,
+        "polls_per_session_per_s": 0.0679,
+        "rss_samples": [
+          31703040,
+          29933568,
+          21430272,
+          21430272,
+          21463040,
+          21479424,
+          23150592,
+          23478272,
+          23478272,
+          23478272,
+          23478272,
+          23478272,
+          23478272,
+          23478272,
+          23478272,
+          23478272,
+          23478272,
+          23478272,
+          23576576,
+          23592960,
+          23592960,
+          23609344,
+          23609344,
+          23609344,
+          23609344,
+          23609344,
+          23609344,
+          23609344,
+          23609344,
+          23363584
+        ]
+      },
+      "delivery": {
+        "fill": {
+          "n": 100,
+          "first_ms": 9.443,
+          "p50_ms": 8.728,
+          "p95_ms": 12.057,
+          "max_ms": 14.937,
+          "min_ms": 7.308
+        },
+        "submit": {
+          "n": 100,
+          "first_ms": 7.28,
+          "p50_ms": 8.015,
+          "p95_ms": 9.982,
+          "max_ms": 12.564,
+          "min_ms": 7.257
+        },
+        "errors": [],
+        "losses": 0
+      },
+      "round": 1
+    }
+  ]
+}

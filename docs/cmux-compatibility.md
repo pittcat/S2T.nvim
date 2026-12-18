@@ -1,114 +1,194 @@
-# S2T.nvim 与 cmux 的会话兼容性验证
+# S2T.nvim 与 cmux / Claude Code 接收端兼容性
 
-最近运行编号：`20261217-011917`（2026-12-17，上海时间）。  
-历史运行：`20261216-225749`（首轮 U1/离线验证）。  
-环境：macOS（Darwin 24.6.0），Neovim 0.13.0，cmux 0.62.2 (77) [6c203b514]，Claude Code 2.1.348，Codex CLI 0.177.4，DeepSeek `deepseek-v4-pro`，Doubao ASR。
+本文件说明当前实现、启用方式和验证边界。协议细节见 `docs/claude-receiver-protocol.md`，
+性能与测量报告见 `docs/acceptance/claude-receiver-performance.md`；历史真机矩阵报告见
+`docs/acceptance/20261217-011917/report.md`（Claude 2.1.348 V1–V10 通过）与
+`docs/acceptance/20261216-225749/report.md`。
 
-## U1 最终结论（20261217 更新）
+环境参考：macOS（Darwin 24.6.0，arm64），Neovim 0.13.0，cmux 0.62.2 (77)，Claude Code
+2.1.352（用户级安装 hook 实测）/ 2.1.348（历史真机矩阵），Python 3.14.7，Go 1.26.1，
+Node 24.22.1，Codex CLI 0.177.4（仍阻塞）。
 
-- **Claude Code 2.1.348：已找到并真机验证安全接收通道。** 使用 Claude Code 官方 plugin function hooks（插件目录的 `hooks/hooks.json` 引用 `"modules": ["./receiver.js"]`，模块导出 `register = on => {...}`），在既有 TUI 会话内通过 `$.prompt.read()`、`$.prompt.fill({ text, mode: "replace" })`、`$.prompt.submit({ text, asUser: true, wait: false })` 和 `$.http.fetch` 完成“同一次接收操作内校验 + 写入 + 回执”。S2T 提供本机 loopback receiver hub（`lua/s2t/output/claude_receiver_hub.py`）与插件模板（`lua/s2t/output/claude_plugin/`），`output/claude.lua` 通过本机原始 TCP HTTP（无 curl 参数、无 shell 拼接）请求 hub；生产适配器已启用（`supported=true`，`fill_supported=true`，`submit_supported=true`）。
-- **Codex CLI 0.177.4：仍阻塞。** 已进一步排查插件系统、生命周期 hooks、statusline MCP provider、app-server 协议与 `codex queue`，未发现能绑定既有 TUI 会话并原子读取草稿、仅填入或提交的官方接口；`codex queue` 仍在已有未发送草稿时直接开启新轮次（违反 R6）。`output/codex.lua` 保持显式禁用（`supported=false`）。
-- Pi 不在本轮验证范围，也未标为兼容。
-- 真实测试只操作隔离的测试目标（独立 session id、独立 workspace、插件目录与 hub state 文件），未向非测试 Agent 会话发送输入。V1 的真实语音语料使用合成 TTS 经虚拟音频设备回环送入 `:S2TRecord`/SoX（无人工口述），在验收报告中单独注明。
+## 当前状态
 
-## Claude Code 接收通道（已验证）
+- **Claude Code：可用。** 用户主动执行一次 `:S2TClaudeInstall`（或
+  `python3 lua/s2t/output/claude_receiver_hub.py install`）后，普通 `claude` 启动（无需
+  `--plugin-dir`）会通过官方 plugin function hooks 加载本机接收插件；`output.cmux.enabled=true`
+  的 Neovim 按需拉起同一用户共享的单个 Hub。`tests/e2e/claude_install.py` 在隔离
+  `CLAUDE_CONFIG_DIR` 下实测了用户级安装副本的 function hook 注册、Hub 未启动后的自动恢复、
+  跨两个项目普通启动、未加载插件会话保持未注册并在诊断中显示“未注册/下一步”、TUI 草稿填入。
+- **Codex CLI 0.177.4：阻塞。** 未找到既有交互 TUI 会话内读取草稿/仅填入/提交的官方接口；
+  `codex queue` 在已有草稿时直接开启新轮次且无动作完成回执（见下文“Codex 阻塞项”）。适配器
+  保持显式禁用，不折算通过。
+- **旧协议兼容：** 手动 `claude_receiver_hub.py setup` + `serve --state-file …` +
+  `claude --plugin-dir <rendered-plugin-dir>` 仍可用；旧 v1 线协议仅在显式配置
+  `output.cmux.claude_receiver.compatibility = "legacy"` 且手动 Hub 带 `--legacy-compat`
+  时接受，严格模式不会自动降级。
 
-### 结构
+## 启用与生命周期
 
-1. `claude_receiver_hub.py setup` 生成 `0600` 的 `claude-receiver.json`（`port`、`url`、`bootstrap_token`、`control_token`）并把插件模板渲染到插件目录（目录 `0700`、文件 `0600`，替换 hub URL 与 bootstrap token 占位符）。
-2. `claude_receiver_hub.py serve --state-file <path>` 只监听 `127.0.0.1:<port>`，快速登记控制回执与可选的 `--test-faults` 错误注入（生产不启用）。
-3. 目标会话以 `claude --plugin-dir <plugin_dir>` 启动；插件的 `session.start` 钩子启动 150ms 轮询。首次 `POST /register` 携带 bootstrap token，hub **在请求连接仍打开时** 用 `lsof -nP -iTCP:<client_port> -sTCP:ESTABLISHED -Fpcu` 解析客户端 PID，校验 `uid` 为当前用户、`~/.claude/sessions/<pid>.json` 为 `interactive` 且 `sessionId` 有效，并用 `ps eww -p <pid>` 只读取 `CMUX_SURFACE_ID` / `CMUX_WORKSPACE_ID` / `CMUX_TAB_ID`，建立 `pid + sessionId + surface/workspace` 绑定并下发随机会话 token。
-4. Neovim 的 `output/claude.lua` 读取 `stdpath("data")/s2t/claude-receiver.json`（或 `output.cmux.claude_receiver.state_file/url/token/timeout_ms`），发送 `POST /request`（控制 token 放在 `X-S2T-Control-Token` 头部，正文只在内存 HTTP body 中），请求含唯一 `request_id`、`target_version`、`action`、`text` 与目标 `session_id/surface_id/workspace_id`。
-5. hub 仅向绑定且存活的会话投递一次 `next`；插件在同一个处理函数内完成：
-   - 忙碌/对话进行中：`busy || turnActive` 时拒绝 `busy`（`turn.start`/`turn.complete`、`prompt.submit` 维护状态；授权弹窗期间回合处于 active，同样拒绝）。
-   - 仅填入：`$.prompt.read()` 非空则拒绝 `draft_present`；调用 `$.prompt.fill({ text, mode: "replace" })`，再次 `$.prompt.read()` 确认 `after.text === 请求 text` 才返回 `filled`，不触发新回合。
-   - 提交：草稿为空后调用 `$.prompt.submit({ text, asUser: true, wait: false })`，确认返回的 `origin.kind === "plugin"` 才返回 `submitted`；真实用户角色进入 transcript，来源标记为 `{kind:"plugin", name:"s2t-claude-receiver", asUser:true}`，UI 显示 “Prompt from the s2t-claude-receiver plugin”；不是跨会话 peer 消息，不需要人工审批。
-   - 结果通过 `POST /result` 只回传 `request_id/target_version/action/ok/status/definite/code` 等元数据（不回传正文）；hub 校验 token 与请求匹配后唤醒等待中的控制请求。
-6. 超时/断开语义：请求未投递到插件前超时为明确失败（`target_timeout`）；已投递后无回执为 `unknown`（`receipt_lost`，`definite=false`），不自动重试；投递前 hub 不可达为明确失败 `hub_unavailable`。退出/会话替换后 hub 的 PID/注册表校验与心跳使目标立即不可用；同 PID 重新注册会把旧在途请求标为未知，不会静默重试。
-7. 依赖与本机约束：hub 必须运行且目标需在 cmux 内（有 `CMUX_SURFACE_ID`）并用 `--plugin-dir` 加载渲染后的插件；Claude Code 2.1.348 的 plugin function hooks 属于版本敏感接口，旧版本无此能力时适配器会以明确失败拒绝写入。插件 HTTP 请求带 2s 超时兜底；hub 重启后插件自动重新登记。凭据、正文不进入 hub 日志或进程参数；hub 在投递后清除 pending 中的正文，不保留会话消息历史；状态文件/插件文件仅当前用户可读写。
+1. 在 Neovim 中启用并完成一次性安装（显式命令，安装到用户作用域、对所有项目生效；说明跨项目
+   影响，Claude 的信任确认仍由官方 CLI 管理）：
 
-### 复现与启用
+   ```vim
+   :S2TClaudeInstall
+   ```
+
+   或命令行：
+
+   ```sh
+   python3 lua/s2t/output/claude_receiver_hub.py install
+   ```
+
+2. 配置 `output.cmux.enabled = true`（默认 `false`；关闭时不调用 cmux CLI、不安装、不拉起
+   服务、不发出远端请求，本地录音/粘贴/复制/润色保持原行为）。
+3. 新启动或重启 cmux 内的 `claude` 会话（已有会话需重启才会加载新插件），打开
+   `:S2TTarget` 即可看到接收状态。Hub 在首次查目标或已绑定发送前按需启动，多个 Neovim /
+   多个 Claude 会话共享同一 PID；关闭单个编辑器不中断其他窗口；服务崩溃或退出后下次使用自动
+   恢复。插件在非 cmux 终端收到 `not_in_cmux` 后停止本会话注册；Hub 暂不可达时指数退避并在
+   恢复后自动重新注册。
+4. 其他显式管理命令：
+
+   - `:S2TClaudeUpdate`：按当前凭据/模板刷新安装副本（提示重启受影响会话）。
+   - `:S2TClaudeRotate`：轮换 bootstrap/control 凭据，停止已验证自管 Hub、刷新安装副本并
+     提示重启；旧令牌在新 Hub 上失效。
+   - `:S2TClaudeUninstall`：卸载用户作用域插件与本地 marketplace；保留无关设置、状态文件与
+     手动兼容副本。
+   - `:S2TDoctor`：只读诊断（不会启动服务、不输出密钥/正文）；`ui.notify=false` 时三个
+     Target 命令与 Doctor 仍通过可见命令回显输出。
+   - `:S2TClaudeUninstall` 不删除状态文件（除非显式 `--purge-state`）。
+
+配置项（`output.cmux.claude_receiver`）：
+
+```lua
+require("s2t").setup({
+  output = {
+    cmux = {
+      enabled = true,
+      dispatch_timeout_ms = 5000,
+      claude_receiver = {
+        -- state_file = "/custom/claude-receiver.json", -- 默认 stdpath("data")/s2t/
+        backend = "python",           -- "python" | "go"
+        -- go_binary = "~/.local/share/nvim/s2t/bin/s2t-receiver-hub",
+        fallback_to_python = true,
+        auto_start = true,
+        compatibility = "strict",     -- 仅旧版手动 v1 Hub 才用 "legacy"
+        -- timeout_ms = 4400,
+        -- hub_script = "...", go_binary = "...", claude_config_dir = "...",
+        -- claude_cli = "...", marketplace_dir = "...",
+      },
+    },
+  },
+})
+```
+
+`url` / `token` 直连覆盖只属于显式 legacy 模式。状态文件缺失/权限不安全/损坏/旧协议分别产生
+`unconfigured` / `state_insecure` / `state_corrupt` / `legacy_state` 诊断，不覆盖凭据。
+
+## 接收状态与安全
+
+- 选择器、`:S2TTargetInfo` 与 `:S2TDoctor` 展示并区分：集成禁用、无配置、Hub 不可达/未启动、
+  状态或端口冲突（未知监听者，不杀进程也不发送令牌）、服务身份不匹配、未注册、会话身份失效
+  （含同窗口重启后旧绑定 `session_replaced`）、隐藏、已连接。不可用行保留用于排错；选择器
+  阻止绑定非 `connected` 目标，Hub 在发送时再次核验身份与拓扑；确认框在目标忙碌、出现草稿或
+  隐藏时保留原文且不重试。最终授权以发送时最新拓扑与接收端检查为准，`Tab` 临时切换不改默认
+  绑定。
+- 安装产物（插件副本）只含注册 URL 与 bootstrap 凭据；`control_token` 只留在 `0600` 状态
+  文件。实际安装副本权限收紧并校验为目录 `0700`/文件 `0600`，无法保证时中止安装；拒绝覆盖
+  非本插件目录。安装前运行 `claude plugin validate`，安装后确认 hook 副本存在且无未渲染占位符。
+- 协议 v2 所有请求使用 HMAC-SHA256 签名（nonce/时间戳/角色/路径/正文哈希），不在线路上传输
+  长期密钥；`/health` 以挑战证明实例身份；Lua 控制端发送正文前在**同一连接**上校验服务端
+  100 Continue 证明，端口易主时替代进程拿不到正文或长期密钥。会话凭据短期有效，注册同 PID
+  刷新保留在途请求；退出/替换的会话不会被静默重试，确认前超时为明确失败 `target_timeout`，
+  领取后丢回执为未知 `receipt_lost`，未知结果禁止自动重试。
+- 会话列表通过一次批量 `/status` 读取并在锁外等待；长轮询使用条件变量/Varint 等待通道，
+  每会话至多一个等待请求，唤醒只针对被选中的会话，任务早于等待到达也只领取一次。
+- 凭据、转写内容和完整进程环境不进入日志、参数或诊断输出；Hub 投递后立即清除 pending 正文，
+  `/status` 不返回正文或令牌。
+
+## 可选 Go 后端与回退
 
 ```sh
-# 1) 生成 0600 状态文件并渲染插件目录（默认 stdpath("data")/s2t/）
-python3 lua/s2t/output/claude_receiver_hub.py setup
-# 可选：--state-file <path> --plugin-dir <dir> --port <port>
+scripts/build-receiver-hub.sh   # 默认输出 ~/.local/share/nvim/s2t/bin/s2t-receiver-hub
+```
 
-# 2) 启动本机 loopback hub（前台运行；生产不要加 --test-faults）
+Go 后端使用标准库实现同一套协议、状态文件和跨语言 flock，管理器只接受当前用户拥有、非符号
+链接、组/其他不可写的本地二进制并检查 `version` 输出（backend=go, protocol=2）。设置
+`backend = "go"` 后按需启动 Go Hub；二进制缺失、架构不符、版本不兼容时报告原因并恢复经验证
+的 Python 实例（`fallback_to_python=true`），显式切换失败时返回 `recovered=true,
+active_backend="python"`，不重放正文。旧配置与手动管理的实例（`managed=false`）不会自动停止。
+Python/Go 黑盒对照由 `tests/integration/hub_contract.py` 对同一组协议向量分别运行；Go 并发
+测试使用 `go test -race ./...`。
+
+## 手动兼容入口
+
+```sh
+# 渲染 0600 状态文件与插件目录（默认 stdpath("data")/s2t/）
+python3 lua/s2t/output/claude_receiver_hub.py setup
+# 手动启动本机 loopback Hub（前台运行；生产不要加 --test-faults）
 python3 lua/s2t/output/claude_receiver_hub.py serve \
   --state-file "$HOME/.local/share/nvim/s2t/claude-receiver.json"
-
-# 3) 在 cmux 内启动目标 Claude Code，并加载渲染后的插件
+# 在 cmux 内启动目标会话并加载渲染后的插件
 claude --plugin-dir "$HOME/.local/share/nvim/s2t/claude-receiver-plugin"
 ```
 
-在 Neovim 中启用 `output.cmux.enabled = true`，`:S2TTarget` 绑定目标后使用确认浮窗的 `Enter` / `Ctrl-S`。可选配置项：
+旧版 v1 状态/客户端需显式 `compatibility = "legacy"` 且 Hub 加 `--legacy-compat`；认证失败
+不会自动降级。手动 Hub 的元数据 `managed=false`，管理器不会自动停止或接管。
 
-```lua
-output = {
-  cmux = {
-    enabled = true,
-    dispatch_timeout_ms = 5000,
-    claude_receiver = {
-      -- state_file = "/custom/path/claude-receiver.json",
-      -- url = "http://127.0.0.1:39271",
-      -- token = "<control_token>",
-      timeout_ms = 4400,
-    },
-  },
-}
+## 验证命令
+
+```sh
+# 全部离线单元/集成/黑盒/安装契约/Go race 套件（失败返回非零）
+nvim --headless -u tests/minimal_init.lua -l tests/run.lua
+
+# 协议黑盒对照（Python 与 Go 同一组向量）
+python3 tests/integration/hub_contract.py
+
+# 渲染后 receiver.js 的 Node 协议测试（签名线缆、长轮询、退避恢复、超时释放、not_in_cmux）
+python3 tests/integration/plugin_js.py
+
+# 用户级安装契约（可加 --skip-real 跳过真实 Claude TUI；真实 TUI 需要 claude/tmux 与
+# 可用的 ANTHROPIC_BASE_URL/ANTHROPIC_API_KEY，运行在隔离 CLAUDE_CONFIG_DIR 与临时目录）
+python3 tests/e2e/claude_install.py
+python3 tests/e2e/claude_install.py --skip-real
+
+# Go 并发/竞态测试
+(cd receiver && go test -race ./...)
+
+# 基准测量（示例参数；完整方法见 docs/claude-receiver-performance.md）
+python3 tests/bench/receiver.py --backend python --protocol v2 \
+  --sessions 0 1 10 --warmup-s 5 --duration-s 30 --deliveries 100
 ```
 
-## Codex CLI 0.177.4 阻塞项（已排查）
+真机 cmux 测试使用专用测试工作区、隔离配置与唯一普通文本标记，先核对 PID/窗口再投递；模拟
+进程/Node 夹具只提供负载与协议验证，不能替代 hook 加载、进程归属与实际输入框变化（真实
+Claude TUI 的 hook 注册与草稿填入由 `claude_install.py` 单独实测）。
+
+## Codex CLI 0.177.4 阻塞项
 
 | 核对项 | 证据与结论 |
 |---|---|
 | 身份 | 隔离 `CODEX_HOME` 启动真实 TUI；线程 id 只在本地 session/queue 存储与 rollout；协议层无 Surface UUID 绑定；本插件以实时进程 identity `pid:<pid>` + 进程环境 `CMUX_SURFACE_ID` 映射候选。 |
-| `codex queue` | `codex queue --thread <id> --message <text>` 只返回 “Queued message ...”，无动作完成回执；真实测试在 composer 保留 `DRAFT-保留不发送` 时仍直接开启并完成新用户轮次（rollout：queued user 15:12:19.430Z、assistant 15:12:21.341Z；草稿 15:12:53.413Z 才提交），违反 R5/R6。 |
-| 插件/扩展 | `codex plugin` 仅市场/安装管理；`plugins`/`hooks` 稳定特性只提供生命周期 hooks（`UserPromptSubmit`、`PreToolUse`、`PostToolUse`、`SessionStart` 等命令/MCP/agent 处理器），没有 composer 读取/填入/提交接口，也没有空闲可触发的会话内接收函数模块（不等同 Claude Code 的 plugin function hooks）。 |
-| statusline provider | `tui_extensions_statusline` 为实验且未启用；其状态 provider 是只读 MCP `resources/read`（`com.openai/codex-statusline-state`），只读取账户/应用/配置/线程状态，不能读写 composer 或注入用户消息。 |
-| app-server / `--remote` | 生成的 app-server v2 JSON Schema 没有 composer/draft 字段（`ThreadStartParams`、`TurnStartParams`、`QueuedSubmission` 等）；`--remote` TUI 的 composer 仍在 TUI 客户端内部，服务端无填充/读取草稿通知；自建客户端只能启动新会话（KTD2 规定仅支持启动新会话的接口不合格）。 |
+| `codex queue` | 只返回 queued 文案，无动作完成回执；真实测试在 composer 保留草稿时仍直接开启并完成新用户轮次，违反 R5/R6。 |
+| 插件/扩展 | 仅市场/生命周期 hooks，没有 composer 读取/填入/提交接口。 |
+| statusline provider | 只读 MCP statusline，不能读写 composer 或注入消息。 |
+| app-server / `--remote` | 无 composer/draft 字段；只能启动新会话。 |
 | 当前判定 | 填入和提交均阻塞；未找到安全接收通道。 |
 
-**Codex 解除阻塞所需上游能力**：在既有交互 TUI 会话内提供官方扩展/接收接口，能在同一次操作内读取 composer 草稿与空闲/忙碌/授权弹窗状态，原子执行仅填入或提交，并返回匹配 `request_id/version/action` 的回执；退出、会话替换、草稿非空、忙碌、授权中必须明确拒绝，不能排队、扣留或唤醒。当前 `codex queue` 与只读 statusline/hooks 不满足。
+## 定位与预览边界
 
-## 定位与预览边界（已验证）
+- `cmux ping`、`cmux --json --id-format uuids tree --all` 可稳定解析窗口/工作区/Pane/Surface；
+  真实检查必须在 cmux 终端内运行。
+- `cmux trigger-flash --workspace <uuid> --surface <uuid>` 对可见目标执行后逐帧截图可见目标边框
+  高亮恢复，非目标无变化，`cmux identify --json` 的焦点/工作区不变。
+- cmux 0.62.2 CLI 无 agent message 命令；`cmux send` 字面 `\n` 转 CR，禁止用于投递；标题、
+  屏幕文字、进程名与健康状态不能替代写入瞬间校验。
+- 插件只执行结构化 `tree` 读取与 `trigger-flash`，没有 focus/select 命令；隐藏、拓扑读取失败、
+  重复短编号、目标移走或身份变化均显式标明且不会隐式重绑。
 
-- 本机 cmux 进程和 Unix socket 均存在；`cmux ping` 返回 `PONG`；`cmux --json --id-format uuids tree --all` 可稳定解析窗口、工作区、Pane、Surface UUID、标题与 selected/active 状态。真实检查必须在 cmux 终端内运行。
-- 真实 `cmux trigger-flash --workspace <uuid> --surface <uuid>` 对可见目标执行后，逐帧 `screencapture -l <window>` 在目标 Pane 边框观察到高亮变化并恢复；非目标 Pane 无该高亮。前后 `cmux identify --json` 的 focused workspace/surface 一致，未切换焦点或工作区。
-- 本机 cmux 0.62.2 CLI 与 `capabilities` 方法列表没有 agent message 命令或方法；只有 `surface.trigger_flash` / `surface.send_text` / `surface.send_key`。`cmux send` 会把字面 `\n` 转为 CR，禁止用于投递。标题、屏幕文字、进程名与健康状态均不能替代写入瞬间的输入状态校验。
-- 插件只执行结构化 `tree` 读取与 `trigger-flash`，没有 focus/select 命令。隐藏目标、拓扑读取失败、重复短编号、目标移走或身份变化均显式标明且不会隐式重绑；真实目标可见闪烁与隐藏/闪烁失败提示见验收证据。
+## 历史真机记录
 
-## 插件当前行为
-
-- `output.cmux.enabled` 默认 `false`；关闭时启动、本地转写、复制、取消与选区润色不调用 cmux CLI，原快捷键与本地粘贴行为不变。
-- 开启后 `:S2TTarget` / `:S2TTargetInfo` / `:S2TTargetClear` 可绑定/查看/清除当前 Tabpage 目标；绑定按 Tabpage 保存，关闭标签页会清理绑定并撤销未提交授权。
-- 带绑定的确认浮窗把目标与状态显示在浮窗边框（不属于正文），支持 `Tab` 临时切换、`f` 重闪、普通模式 `Enter` 提交、普通/插入模式 `Ctrl-S` 仅填入、`y` 复制、`p` 润色、`q` 取消与插入模式 `Enter` 换行；等待回执时禁用改投并屏蔽重复确认，失败解锁保留正文与目标，结果未知提示先核对接收端并禁止自动重试，编辑正文后解除未知锁定并允许重新确认。
-- 本地选区润色：`:S2TPolish` 注册为 range 命令，从可视选择执行时使用真实选区（含 `v$` 等字符/行选择）替换所选范围；无选区时仍按最近转写/当前行本地流程处理。
-- Claude 适配器已启用；无本地 hub 状态文件或插件未加载时返回明确失败（`receiver_not_configured` / `target_unavailable` / `hub_unavailable`），不进行裸终端写入。Codex 适配器继续返回 `unsupported_channel`。
-
-## 复现
-
-```sh
-# 全部离线单元/集成/headless E2E 套件（含本地 loopback 适配器协议测试，失败返回非零）
-nvim --headless -u tests/minimal_init.lua -l tests/run.lua
-
-# 仅 U1 离线协议模拟
-nvim --headless -u tests/minimal_init.lua -l tests/e2e/session_capabilities.lua
-
-# cmux CLI 线协议捕获（私有临时 socket，不接触真实目标）
-python3 tests/e2e/cmux_wire.py
-
-# 在 cmux 内做只读连通性/拓扑探测
-S2T_CMUX_PROBE=1 nvim --headless -u tests/minimal_init.lua -l tests/run.lua
-
-# 显式启用离线套件中的真实 cmux 只读拓扑检查（不做远端投递）
-S2T_CMUX_LIVE=1 nvim --headless -u tests/minimal_init.lua -l tests/e2e/cmux.lua
-
-# Claude 插件静态校验（可选，需要本机 claude CLI）
-python3 lua/s2t/output/claude_receiver_hub.py setup \
-  --state-file /tmp/s2t-state.json --plugin-dir /tmp/s2t-plugin
-claude plugin validate /tmp/s2t-plugin --json
-```
-
-实时验证记录与逐用例判定见 `docs/acceptance/20261217-011917/report.md`（历史首轮见 `docs/acceptance/20261216-225749/report.md`）；测试协议与记录模板见 `tests/e2e/voice.md`、`tests/e2e/report-template.md`。
+`docs/acceptance/20261217-011917/report.md` 记录 Claude Code 2.1.348 下 V1–V10 通过（V1 音频为
+合成 TTS 回环，非人工口述）、Codex 0.177.4 全阻塞，以及清理与限制；`docs/acceptance/20261216-225749/`
+为首轮 U1/离线验证证据。本轮新增的协议/生命周期/性能证据见
+`docs/acceptance/claude-receiver-performance.md` 与测试目录。

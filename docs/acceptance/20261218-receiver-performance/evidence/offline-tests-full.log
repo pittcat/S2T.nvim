@@ -1,0 +1,21 @@
+PASS simulated fill + 6 state changes
+PASS simulated submit + 6 state changes
+SKIP cmux (set S2T_CMUX_PROBE=1 for read-only checks)
+PASS target unit suite
+PASS dispatch unit suite
+PASS receiver integration suite
+PASS claude adapter integration suite
+PASS receiver manager integration suite
+PASS confirm integration suite
+S2T pastedS2T pastedCopied to clipboardCanceledS2T pastedS2T pasted
+SKIP live cmux (set S2T_CMUX_LIVE=1 inside a dedicated cmux workspace)
+PASS e2e cmux offline suite
+PASS hub contract (python): health_and_auth, identity_routing_and_receipts, timeout_lost_receipt_and_late_result, session_cleanup_and_expiry, long_poll_and_old_client_compat, drain_and_restart, single_instance_lock_and_state_safety, concurrent_setup_and_stale_state, legacy_compat
+PASS hub contract (go): health_and_auth, identity_routing_and_receipts, timeout_lost_receipt_and_late_result, session_cleanup_and_expiry, long_poll_and_old_client_compat, drain_and_restart, single_instance_lock_and_state_safety, concurrent_setup_and_stale_state, go_binary_metadata, legacy_compat
+PASS plugin JS: plugin_interaction
+PASS plugin JS: backoff_and_recovery
+PASS plugin JS: hung_server_timeout
+PASS plugin JS: non_cmux_stops_retrying
+PASS claude install contract (CLI-only)
+ok  ^Igithub.com/pittcat/s2t-receiver^I(cached)
+PASS external contract suites

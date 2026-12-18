@@ -1,4 +1,6 @@
 local fs = require("s2t.util.fs")
+local http = require("s2t.output.receiver_http")
+local receiver_manager = require("s2t.output.receiver_manager")
 
 local uv = vim.uv or vim.loop
 
@@ -101,284 +103,233 @@ function M.discover_sessions(opts)
   return { ok = true, sessions = sessions }
 end
 
-local function receiver_settings()
-  local cfg = require("s2t.config").get()
-  local cmux_cfg = (cfg.output and cfg.output.cmux) or {}
-  local rc = cmux_cfg.claude_receiver or {}
-  local state_path = rc.state_file
-  if not state_path and cfg.paths and cfg.paths.base_dir then
-    state_path = fs.join(cfg.paths.base_dir, "claude-receiver.json")
-  end
-  local state = {}
-  if state_path and fs.exists(state_path) then
-    local ok, decoded = pcall(fs.read_json, state_path)
-    if ok and type(decoded) == "table" then
-      state = decoded
-    end
-  end
-  local url = rc.url or state.url
-  local port = state.port
-  if not url and port then
-    url = "http://127.0.0.1:" .. tostring(port)
-  end
-  url = url or "http://127.0.0.1:39271"
-  local token = rc.token or rc.control_token or state.control_token
-  local dispatch_timeout = cmux_cfg.dispatch_timeout_ms or 5000
-  local hub_timeout = rc.timeout_ms
-  if not hub_timeout then
-    hub_timeout = math.max(100, dispatch_timeout - math.min(600, math.floor(dispatch_timeout / 4)))
-  end
+function M.receiver_settings()
+  local s = receiver_manager.settings()
   return {
-    url = url,
-    token = token,
-    hub_timeout_ms = hub_timeout,
-    state_file = state_path,
+    url = s.url,
+    token = s.control_token,
+    hub_timeout_ms = s.hub_timeout_ms,
+    state_file = s.state_file,
+    enabled = s.enabled,
+    legacy = s.legacy,
+    compatibility = s.compatibility,
+    backend = s.backend,
   }
 end
 
-function M.receiver_settings()
-  return receiver_settings()
-end
-
-local function parse_loopback_url(url)
-  local host, port = tostring(url or ""):match("^http://([^/:]+):(%d+)/*$")
-  if not host or (host ~= "127.0.0.1" and host ~= "localhost") then
-    return nil
-  end
-  port = tonumber(port)
-  if not port or port < 1 or port > 65535 then
-    return nil
-  end
-  return host, port
-end
-
-local function post_json(url, token, payload, timeout_ms, cb)
-  local host, port = parse_loopback_url(url)
-  if not host then
-    vim.schedule(function()
-      cb({ transport_error = "invalid_url", definite = true, code = "receiver_unconfigured" })
-    end)
-    return
-  end
-  if type(token) ~= "string" or token == "" or token:find("[\r\n]") then
-    vim.schedule(function()
-      cb({ transport_error = "invalid_token", definite = true, code = "receiver_unconfigured" })
-    end)
-    return
-  end
-  local body = vim.json.encode(payload)
-  local request = table.concat({
-    "POST /request HTTP/1.1",
-    "Host: " .. host .. ":" .. tostring(port),
-    "Content-Type: application/json",
-    "Content-Length: " .. tostring(#body),
-    "X-S2T-Control-Token: " .. token,
-    "Connection: close",
-    "",
-    body,
-  }, "\r\n")
-
-  local tcp = uv.new_tcp()
-  local timer = uv.new_timer()
-  local chunks = {}
-  local finished = false
-  local connected = false
-  local wrote = false
-
-  local function close_all()
-    if not timer:is_closing() then
-      timer:stop()
-      timer:close()
-    end
-    if tcp and not tcp:is_closing() then
-      pcall(tcp.read_stop, tcp)
-      tcp:close()
-    end
-  end
-
-  local function finish(result)
-    if finished then
-      return
-    end
-    finished = true
-    close_all()
-    vim.schedule(function()
-      cb(result)
-    end)
-  end
-
-  local function parse_response(raw)
-    local head, rest = raw:match("^(.-)\r\n\r\n(.*)$")
-    if not head then
-      return nil, nil
-    end
-    local status = tonumber(head:match("^HTTP/%d%.%d%s+(%d+)"))
-    local data = nil
-    if rest and rest ~= "" then
-      local ok, decoded = pcall(vim.json.decode, rest)
-      if ok and type(decoded) == "table" then
-        data = decoded
-      end
-    end
-    return status, data
-  end
-
-  timer:start(timeout_ms, 0, function()
-    finish({
-      transport_error = connected and wrote and "receipt_lost" or "connect_timeout",
-      definite = not (connected and wrote),
-      code = connected and wrote and "receipt_lost" or "hub_unavailable",
+local function schedule_reject(cb, req, code, message, definite, status)
+  vim.schedule(function()
+    cb({
+      ok = false,
+      status = status or (definite == false and "unknown" or "failed"),
+      definite = definite ~= false,
+      code = code,
+      message = message,
+      request_id = req and req.request_id,
+      target_version = req and req.target_version,
+      action = req and req.action,
     })
   end)
+end
 
-  local ok_connect, connect_err = pcall(tcp.connect, tcp, host, port, function(err)
-    if err then
-      finish({ transport_error = "connect_failed", definite = true, code = "hub_unavailable" })
+local function map_response(req, res, settings, on_done)
+  if res.transport_error then
+    local connected_and_wrote = res.connected == true and res.wrote == true
+    local definite = not (connected_and_wrote and res.transport_error ~= "write_failed")
+    if res.transport_error == "invalid_url" then
+      on_done({
+        ok = false, status = "failed", definite = true,
+        code = "receiver_unconfigured",
+        message = "Claude 接收端地址无效，未发送",
+        request_id = req.request_id,
+        target_version = req.target_version,
+        action = req.action,
+      })
       return
     end
-    connected = true
-    wrote = true
-    local ok_write, write_err = pcall(tcp.write, tcp, request, function(werr)
-      if werr then
-        finish({ transport_error = "write_failed", definite = false, code = "receipt_lost" })
-      end
-    end)
-    if not ok_write then
-      finish({ transport_error = "write_failed", definite = false, code = "receipt_lost", detail = tostring(write_err) })
+    if res.transport_error == "receipt_lost" or res.transport_error == "write_failed"
+      or res.transport_error == "read_failed" then
+      definite = false
     end
-    tcp:read_start(function(rerr, chunk)
-      if rerr then
-        finish({ transport_error = "read_failed", definite = false, code = "receipt_lost" })
-        return
-      end
-      if chunk and chunk ~= "" then
-        table.insert(chunks, chunk)
-        return
-      end
-      local raw = table.concat(chunks)
-      local status, data = parse_response(raw)
-      if not status then
-        finish({ transport_error = "invalid_response", definite = false, code = "receipt_lost" })
-        return
-      end
-      if status == 401 or status == 403 then
-        finish({
-          transport_error = "auth_failed",
-          definite = true,
-          code = "receiver_auth_failed",
-          http_status = status,
-        })
-        return
-      end
-      if type(data) ~= "table" then
-        finish({ transport_error = "invalid_body", definite = true, code = "hub_bad_response", http_status = status })
-        return
-      end
-      finish({ http_status = status, data = data })
-    end)
-  end)
-  if not ok_connect then
-    finish({ transport_error = "connect_failed", definite = true, code = "hub_unavailable", detail = tostring(connect_err) })
+    local proof_failure = res.transport_error == "server_proof_failed"
+    on_done({
+      ok = false,
+      status = definite and "failed" or "unknown",
+      definite = definite,
+      code = proof_failure and "server_proof_failed"
+        or (definite and (res.code or "hub_unavailable") or "receipt_lost"),
+      message = proof_failure and "本地 Claude 接收端身份验证失败，正文未发送"
+        or (definite
+          and "本地 Claude 接收端不可用，未发送"
+          or "本地 Claude 接收端回执丢失，结果未知；请先核对接收端"),
+      request_id = req.request_id,
+      target_version = req.target_version,
+      action = req.action,
+    })
+    return
   end
+  local status = res.status or res.http_status
+  local data = res.data
+  if status == 401 or status == 403 then
+    local code = "receiver_auth_failed"
+    on_done({
+      ok = false,
+      status = "failed",
+      definite = true,
+      code = code,
+      http_error = type(data) == "table" and data.error or nil,
+      message = "本地 Claude 接收端拒绝了控制认证（请确认状态文件与 Hub 一致）",
+      request_id = req.request_id,
+      target_version = req.target_version,
+      action = req.action,
+    })
+    return
+  end
+  if type(data) ~= "table" then
+    on_done({
+      ok = false,
+      status = "failed",
+      definite = true,
+      code = "hub_bad_response",
+      message = "本地 Claude 接收端响应格式无效",
+      request_id = req.request_id,
+      target_version = req.target_version,
+      action = req.action,
+    })
+    return
+  end
+  if status and status >= 400 then
+    on_done({
+      ok = false,
+      status = "failed",
+      definite = true,
+      code = data.error or "hub_error",
+      message = "本地 Claude 接收端拒绝了该请求",
+      request_id = req.request_id,
+      target_version = req.target_version,
+      action = req.action,
+    })
+    return
+  end
+  if data.request_id == nil then
+    data.request_id = req.request_id
+  end
+  if data.target_version == nil then
+    data.target_version = req.target_version
+  end
+  if data.action == nil then
+    data.action = req.action
+  end
+  on_done(data)
 end
 
 --- Send a guarded fill/submit request to the local Claude receiver hub.
 --- The hub routes it to the live in-session plugin bound to the target session.
----@param req table
----@param cb fun(result: table)
+--- @param req table
+--- @param cb fun(result: table)
 function M.request(req, cb)
   cb = cb or function() end
-  local settings = receiver_settings()
-  local function reject(code, message, definite)
-    vim.schedule(function()
-      cb({
-        ok = false,
-        status = "failed",
-        definite = definite ~= false,
-        code = code,
-        message = message,
-        request_id = req and req.request_id,
-        target_version = req and req.target_version,
-        action = req and req.action,
-      })
-    end)
-  end
-  if not settings.token or settings.token == "" then
-    reject(
-      "receiver_not_configured",
-      "Claude 接收端未配置：请运行 claude_receiver_hub.py setup 并启动 serve，重启会话时使用 --plugin-dir 加载生成的插件",
-      true
-    )
+  local settings = receiver_manager.settings()
+  if not settings.enabled then
+    schedule_reject(cb, req, "cmux_disabled",
+      "cmux 集成已关闭（output.cmux.enabled=false），未发送", true)
     return
   end
-  local target = (req and req.target) or {}
-  local payload = {
-    request_id = req.request_id,
-    target_version = req.target_version,
-    action = req.action,
-    text = req.text,
-    target = {
-      session_id = target.session_id,
-      surface_id = target.surface_id,
-      workspace_id = target.workspace_id,
-    },
-    timeout_ms = settings.hub_timeout_ms,
-  }
-  local adapter_timeout = settings.hub_timeout_ms + 1000
-  post_json(settings.url, settings.token, payload, adapter_timeout, function(res)
-    if res.transport_error then
-      local definite = res.definite ~= false
-      cb({
-        ok = false,
-        status = definite and "failed" or "unknown",
-        definite = definite,
-        code = res.code,
-        message = definite and "本地 Claude 接收端不可用，未发送"
-          or "本地 Claude 接收端回执丢失，结果未知；请先核对接收端",
-        request_id = req.request_id,
-        target_version = req.target_version,
-        action = req.action,
-      })
+  if settings.legacy then
+    local token = settings.control_token
+    if not token or token == "" then
+      schedule_reject(cb, req, "receiver_not_configured",
+        "Claude 旧版兼容模式缺少控制凭据，未发送", true)
       return
     end
-    local data = res.data
-    if type(data) ~= "table" then
-      cb({
-        ok = false,
-        status = "failed",
-        definite = true,
-        code = "hub_bad_response",
-        message = "本地 Claude 接收端响应格式无效",
-        request_id = req.request_id,
-        target_version = req.target_version,
-        action = req.action,
-      })
+    local target = (req and req.target) or {}
+    local payload = {
+      request_id = req.request_id,
+      target_version = req.target_version,
+      action = req.action,
+      text = req.text,
+      target = {
+        session_id = target.session_id,
+        surface_id = target.surface_id,
+        workspace_id = target.workspace_id,
+      },
+      timeout_ms = settings.hub_timeout_ms,
+    }
+    local raw = http.encode_body(payload)
+    local adapter_timeout = settings.hub_timeout_ms + 1000
+    http.request({
+      url = settings.url,
+      method = "POST",
+      path = "/request",
+      headers = {
+        ["Content-Type"] = "application/json",
+        ["X-S2T-Control-Token"] = tostring(token),
+      },
+      body = raw,
+      timeout_ms = adapter_timeout,
+    }, function(res)
+      map_response(req, res, settings, cb)
+    end)
+    return
+  end
+
+  receiver_manager.ensure_ready(function(ready)
+    if not ready or not ready.ok then
+      local code = (ready and ready.error) or "hub_unavailable"
+      local message = (ready and ready.message)
+        or (ready and ready.reason) or "本地 Claude 接收端不可用，未发送"
+      if code == "unconfigured" then
+        code = "receiver_not_configured"
+      end
+      schedule_reject(cb, req, code, message, true)
       return
     end
-    if res.http_status and res.http_status >= 400 then
-      cb({
-        ok = false,
-        status = "failed",
-        definite = true,
-        code = data.error or "hub_error",
-        message = "本地 Claude 接收端拒绝了该请求",
-        request_id = req.request_id,
-        target_version = req.target_version,
-        action = req.action,
-      })
-      return
-    end
-    if data.request_id == nil then
-      data.request_id = req.request_id
-    end
-    if data.target_version == nil then
-      data.target_version = req.target_version
-    end
-    if data.action == nil then
-      data.action = req.action
-    end
-    cb(data)
+    local active = ready.settings or settings
+    local target = (req and req.target) or {}
+    local payload = {
+      request_id = req.request_id,
+      target_version = req.target_version,
+      action = req.action,
+      text = req.text,
+      target = {
+        session_id = target.session_id,
+        surface_id = target.surface_id,
+        workspace_id = target.workspace_id,
+      },
+      timeout_ms = active.hub_timeout_ms,
+    }
+    local adapter_timeout = active.hub_timeout_ms + 1000
+    http.request_with_server_proof({
+      url = active.url,
+      method = "POST",
+      path = "/request",
+      payload = payload,
+      role = "control",
+      secret = active.control_token,
+      timeout_ms = adapter_timeout,
+    }, function(res)
+      map_response(req, res, active, cb)
+    end)
   end)
+end
+
+--- Expose helpers used by commands/tests for signed control operations.
+function M.signed_request(path, payload, timeout_ms, cb)
+  local settings = receiver_manager.settings()
+  if settings.legacy or not settings.configured then
+    vim.schedule(function()
+      cb({ transport_error = "not_configured", definite = true, status = 0, data = nil })
+    end)
+    return
+  end
+  http.signed_request({
+    url = settings.url,
+    path = path,
+    payload = payload or {},
+    role = "control",
+    secret = settings.control_token,
+    timeout_ms = timeout_ms or 1500,
+  }, cb)
 end
 
 return M

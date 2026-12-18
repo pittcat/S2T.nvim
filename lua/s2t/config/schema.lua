@@ -62,6 +62,27 @@ function M.validate_config(cfg)
         if cr.timeout_ms ~= nil and (type(cr.timeout_ms) ~= "number" or cr.timeout_ms <= 0) then
           table.insert(errors, "output.cmux.claude_receiver.timeout_ms must be a positive number")
         end
+        if cr.compatibility ~= nil and cr.compatibility ~= "strict" and cr.compatibility ~= "legacy" then
+          table.insert(errors, "output.cmux.claude_receiver.compatibility must be 'strict' or 'legacy'")
+        end
+        if cr.backend ~= nil and cr.backend ~= "python" and cr.backend ~= "go" then
+          table.insert(errors, "output.cmux.claude_receiver.backend must be 'python' or 'go'")
+        end
+        for _, key in ipairs({ "fallback_to_python", "auto_start" }) do
+          if cr[key] ~= nil and type(cr[key]) ~= "boolean" then
+            table.insert(errors, "output.cmux.claude_receiver." .. key .. " must be a boolean")
+          end
+        end
+        for _, key in ipairs({ "start_timeout_ms", "probe_timeout_ms", "status_timeout_ms" }) do
+          if cr[key] ~= nil and (type(cr[key]) ~= "number" or cr[key] <= 0) then
+            table.insert(errors, "output.cmux.claude_receiver." .. key .. " must be a positive number")
+          end
+        end
+        for _, key in ipairs({ "hub_script", "go_binary", "claude_config_dir", "claude_cli", "marketplace_dir" }) do
+          if cr[key] ~= nil and (type(cr[key]) ~= "string" or cr[key] == "") then
+            table.insert(errors, "output.cmux.claude_receiver." .. key .. " must be a non-empty string")
+          end
+        end
       end
     end
   end

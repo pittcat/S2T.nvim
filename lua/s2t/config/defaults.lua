@@ -37,6 +37,12 @@ function M.get()
         enabled = false, -- 默认关闭；关闭时不调用 cmux CLI，保持本地工作流
         cli = "cmux",
         dispatch_timeout_ms = 5000,
+        claude_receiver = {
+          compatibility = "strict", -- "strict" | "legacy"(显式旧协议兼容)
+          backend = "python", -- "python" | "go"（Go 为公开可切换后端，默认仍为 Python）
+          fallback_to_python = true,
+          auto_start = true,
+        },
       },
     },
     audio = {

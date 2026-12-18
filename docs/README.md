@@ -29,6 +29,8 @@ This project maintains separate Chinese and English documentation sets.
 
 ## cmux Integration & Verification
 
+- `claude-receiver-protocol.md` — protocol v2 wire contract, auth, lifecycle, errors
+- `acceptance/claude-receiver-performance.md` — receiver lifecycle/performance measurement report
 - `cmux-compatibility.md` — U1 live capability results, Claude in-session receiver, Codex gaps
 - `acceptance/20261217-011917/report.md` — latest run report (Claude V1–V10 live verified; Codex blocked)
 - `acceptance/20261216-225749/report.md` — earlier U1/UI/offline run report
