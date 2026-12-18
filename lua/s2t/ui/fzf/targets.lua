@@ -102,33 +102,34 @@ function M.show()
   local fzf = require("fzf-lua")
   local origin_tab = vim.api.nvim_get_current_tabpage()
 
-  target.list_candidates({ tabpage = origin_tab }, function(res)
-    if not res.ok then
-      local msg = "Failed to read cmux targets: " .. tostring(res.error or "unknown")
-      echo_lines({ msg })
-      notify.error(msg)
-      return
-    end
-    local candidates = res.candidates or {}
-    if #candidates == 0 then
-      local msg = "No Claude Code / Codex cmux targets found"
-      echo_lines({ msg })
-      notify.warn(msg)
-      return
-    end
-    local by_id = {}
-    local lines = {}
-    for _, candidate in ipairs(candidates) do
-      by_id[candidate.surface_id] = candidate
-      lines[#lines + 1] = candidate_line(candidate)
-    end
-    if #lines == 0 then
-      local msg = "No Claude Code / Codex cmux targets found"
-      echo_lines({ msg })
-      notify.warn(msg)
-      return
-    end
-    fzf.fzf_exec(lines, {
+  local function open_target_list()
+    target.list_candidates({ tabpage = origin_tab }, function(res)
+      if not res.ok then
+        local msg = "Failed to read cmux targets: " .. tostring(res.error or "unknown")
+        echo_lines({ msg })
+        notify.error(msg)
+        return
+      end
+      local candidates = res.candidates or {}
+      if #candidates == 0 then
+        local msg = "No Claude Code / Codex cmux targets found"
+        echo_lines({ msg })
+        notify.warn(msg)
+        return
+      end
+      local by_id = {}
+      local lines = {}
+      for _, candidate in ipairs(candidates) do
+        by_id[candidate.surface_id] = candidate
+        lines[#lines + 1] = candidate_line(candidate)
+      end
+      if #lines == 0 then
+        local msg = "No Claude Code / Codex cmux targets found"
+        echo_lines({ msg })
+        notify.warn(msg)
+        return
+      end
+      fzf.fzf_exec(lines, {
       prompt = "S2T Target> ",
       fzf_opts = {
         ["--with-nth"] = "2..",
@@ -175,9 +176,29 @@ function M.show()
           local msg = "Bound cmux target: " .. bound.label .. suffix
           echo_lines({ msg })
           notify.info(msg)
-        end,
-      },
-    })
+          end,
+        },
+      })
+    end)
+  end
+
+  -- On-demand first-use start: :S2TTarget is the user's "check targets" entry, so inspect
+  -- the receiver only after attempting to start/verify the shared hub once. Diagnostics
+  -- (:S2TDoctor/:S2TTargetInfo) remain read-only.
+  receiver_manager.ensure_ready({}, function(ready)
+    if not ready or not ready.ok then
+      local code = tostring((ready and ready.error) or "hub_unavailable")
+      local reason = tostring((ready and ready.reason) or code)
+      local msg = string.format(
+        "S2T 接收端未就绪：%s（%s）。下一步：%s",
+        tostring(receiver_manager.status_text(code)),
+        reason,
+        tostring((ready and ready.message) or receiver_manager.next_step(code))
+      )
+      echo_lines({ msg })
+      notify.warn(msg)
+    end
+    open_target_list()
   end)
 end
 

@@ -624,6 +624,55 @@ support.configure({
   },
 })
 
+-- 9. :S2TTarget starts the receiver on first use before inspecting/listing targets,
+-- and still opens the selector with a visible warning when startup fails.
+local receiver_manager = require("s2t.output.receiver_manager")
+local orig_ensure_ready = receiver_manager.ensure_ready
+local orig_list_candidates = target.list_candidates
+local had_fzf = package.loaded["fzf-lua"]
+local order = {}
+receiver_manager.ensure_ready = function(opts, cb)
+  if type(opts) == "function" then cb = opts end
+  table.insert(order, "ensure")
+  vim.schedule(function() cb({ ok = true, verified = true }) end)
+end
+target.list_candidates = function(opts, cb)
+  table.insert(order, "list")
+  vim.schedule(function() cb({ ok = true, candidates = { c1 } }) end)
+end
+package.loaded["fzf-lua"] = { fzf_exec = function(_, _) table.insert(order, "fzf") end }
+support.configure({ output = { cmux = { enabled = true, dispatch_timeout_ms = 300 } } })
+require("s2t.ui.fzf.targets").show()
+support.wait(function() return #order >= 3 end, 1500)
+support.eq(order[1], "ensure", "selector ensures receiver ready before listing")
+support.eq(order[2], "list", "selector lists candidates after ensure_ready")
+support.eq(order[3], "fzf", "selector opens fzf after receiver startup")
+local failure_echoed = false
+local orig_capture_echo = vim.api.nvim_echo
+vim.api.nvim_echo = function(chunks, history, opts)
+  local text = ""
+  for _, c in ipairs(chunks or {}) do text = text .. tostring(c[1] or "") end
+  if text:find("接收端未就绪", 1, true) then failure_echoed = true end
+end
+order = {}
+receiver_manager.ensure_ready = function(opts, cb)
+  if type(opts) == "function" then cb = opts end
+  table.insert(order, "ensure_fail")
+  vim.schedule(function()
+    cb({ ok = false, error = "hub_unavailable", reason = "connect_failed", message = "测试下一步" })
+  end)
+end
+require("s2t.ui.fzf.targets").show()
+support.wait(function() return #order >= 3 end, 1500)
+vim.api.nvim_echo = orig_capture_echo
+support.truthy(failure_echoed, "selector startup failure shows visible warning")
+support.eq(order[2], "list", "selector still lists candidates after startup failure")
+support.eq(order[3], "fzf", "selector still opens fzf after startup failure")
+receiver_manager.ensure_ready = orig_ensure_ready
+target.list_candidates = orig_list_candidates
+package.loaded["fzf-lua"] = had_fzf
+target.reset()
+
 -- Clean up tabs.
 for _, t in ipairs({ tab3, tab1, tab2 }) do
   if vim.api.nvim_tabpage_is_valid(t) then
