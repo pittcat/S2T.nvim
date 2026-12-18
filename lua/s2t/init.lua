@@ -158,6 +158,25 @@ function M.setup_autocmds()
     end,
   })
 
+  -- 关闭标签页时清理该页的 cmux 目标绑定、待确认结果和未提交的远端授权
+  vim.api.nvim_create_autocmd("TabClosed", {
+    group = group,
+    pattern = "*",
+    callback = function()
+      vim.schedule(function()
+        pcall(function()
+          require("s2t.core.target").prune_invalid()
+        end)
+        pcall(function()
+          local orch = require("s2t.core.orchestrator")
+          if orch.prune_closed_tabs then
+            orch.prune_closed_tabs()
+          end
+        end)
+      end)
+    end,
+  })
+
   -- Neovim 退出前终止所有未完成的录音/转写/润色任务：
   -- uv.spawn 的子进程不会随 Neovim 退出而终止（与 jobstart 不同），
   -- 不处理的话 sox 会孤儿化并持续录音写入 WAV 文件
@@ -169,6 +188,9 @@ function M.setup_autocmds()
       end)
       pcall(function()
         require("s2t.core.jobs").shutdown_all()
+      end)
+      pcall(function()
+        require("s2t.output.dispatch").reset()
       end)
     end,
   })

@@ -28,29 +28,48 @@ function M.get_visual_range()
   end
 
   local bufnr = vim.api.nvim_get_current_buf()
-  local start_pos = vim.fn.getpos("'<")
-  local end_pos = vim.fn.getpos("'>")
-  local start_row = start_pos[2] - 1
-  local start_col = start_pos[3] - 1
-  local end_row = end_pos[2] - 1
-  local end_col = end_pos[3]
-
-  if start_row > end_row or (start_row == end_row and start_col > end_col) then
-    start_row, end_row = end_row, start_row
-    start_col, end_col = end_col, start_col
+  local vpos = vim.fn.getpos("v")
+  local cpos = vim.fn.getpos(".")
+  if vpos[2] == 0 or cpos[2] == 0 then
+    return nil
   end
 
+  local modechar = mode:sub(1, 1)
+  local vrow, vcol = vpos[2] - 1, vpos[3] - 1
+  local crow, ccol = cpos[2] - 1, cpos[3] - 1
+
+  if modechar == "V" then
+    local start_row = math.min(vrow, crow)
+    local end_row = math.max(vrow, crow)
+    local last_line = vim.api.nvim_buf_get_lines(bufnr, end_row, end_row + 1, false)[1] or ""
+    return {
+      bufnr = bufnr,
+      start_row = start_row,
+      start_col = 0,
+      end_row = end_row,
+      end_col = #last_line,
+    }
+  end
+
+  -- Characterwise / blockwise: use the live visual anchor and cursor so
+  -- selection polish works without requiring stale '< '> marks.
+  if vrow > crow or (vrow == crow and vcol > ccol) then
+    vrow, crow = crow, vrow
+    vcol, ccol = ccol, vcol
+  end
+  local end_line = vim.api.nvim_buf_get_lines(bufnr, crow, crow + 1, false)[1] or ""
+  local end_col = math.min(ccol + 1, #end_line)
   return {
     bufnr = bufnr,
-    start_row = start_row,
-    start_col = start_col,
-    end_row = end_row,
+    start_row = vrow,
+    start_col = vcol,
+    end_row = crow,
     end_col = end_col,
   }
 end
 
-function M.replace_visual_selection(text)
-  local range = M.get_visual_range()
+function M.replace_visual_selection(text, explicit_range)
+  local range = explicit_range or M.get_visual_range()
   if not range then
     return false
   end
@@ -68,8 +87,8 @@ function M.get_current_line()
   return vim.api.nvim_get_current_line()
 end
 
-function M.get_selection_text()
-  local range = M.get_visual_range()
+function M.get_selection_text(explicit_range)
+  local range = explicit_range or M.get_visual_range()
   if not range then
     return nil
   end

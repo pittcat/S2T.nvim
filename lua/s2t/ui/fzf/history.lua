@@ -121,7 +121,7 @@ function M.show()
           notify.warn("No audio file for this item")
           return
         end
-        require("s2t.core.orchestrator").transcribe_wav(item.audio_path)
+        require("s2t.core.orchestrator").transcribe_wav(item.audio_path, { local_only = true })
       end,
       ["ctrl-p"] = function(selected)
         local item = get_item_from_line(selected[1])

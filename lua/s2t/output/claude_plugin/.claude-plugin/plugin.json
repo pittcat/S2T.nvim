@@ -1,0 +1,5 @@
+{
+  "name": "s2t-claude-receiver",
+  "version": "0.1.0",
+  "description": "S2T.nvim local Claude Code session receiver (function hooks; loopback only)"
+}

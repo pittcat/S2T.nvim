@@ -2,6 +2,7 @@ local Popup = require("nui.popup")
 local event = require("nui.utils.autocmd").event
 
 local notify = require("s2t.ui.notify")
+local uv = vim.uv or vim.loop
 
 local M = {}
 
@@ -14,9 +15,32 @@ local function set_buf_text(bufnr, text)
   vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, vim.split(text or "", "\n", { plain = true }))
 end
 
+local STATE_LABELS = {
+  pending = "待确认",
+  sending = "发送中",
+  filled = "已填入",
+  submitted = "已提交",
+  unknown = "结果未知",
+  failed = "失败",
+}
+
+local function stop_timer(timer)
+  if timer and not timer:is_closing() then
+    timer:stop()
+    timer:close()
+  end
+end
+
+---@param opts table
 function M.open(opts)
   opts = opts or {}
 
+  local remote = opts.remote
+  if remote then
+    return M._open_remote(opts, remote)
+  end
+
+  -- Local mode: preserve the original behavior and keymaps exactly.
   local title = opts.title or " Result "
   local initial = opts.text or ""
 
@@ -119,7 +143,596 @@ function M.open(opts)
     close = close,
     accept = accept,
     cancel = cancel,
-    winid = popup.winid,  -- 返回窗口 ID，用于焦点管理
+    winid = popup.winid,
+    bufnr = popup.bufnr,
+    is_alive = function()
+      return popup ~= nil and popup.winid ~= nil and vim.api.nvim_win_is_valid(popup.winid)
+    end,
+  }
+end
+
+function M._open_remote(opts, remote)
+  local target_mod = (opts.deps and opts.deps.target) or require("s2t.core.target")
+  local dispatch_mod = (opts.deps and opts.deps.dispatch) or require("s2t.output.dispatch")
+  local cmux_mod = require("s2t.output.cmux")
+
+  local width = math.min(120, math.floor(vim.o.columns * 0.9))
+  local height = math.min(30, math.floor(vim.o.lines * 0.8))
+  local initial = opts.text or ""
+  local tabpage = remote.tabpage or vim.api.nvim_get_current_tabpage()
+  local base_version = remote.target and (remote.target.version or remote.target.target_version)
+    or 1
+  local base_auth_id = remote.target and remote.target.auth_id or nil
+
+  local selected_target = vim.deepcopy(remote.target or {})
+  selected_target.version = selected_target.version or base_version
+  if selected_target.auth_id == nil then
+    selected_target.auth_id = base_auth_id
+  end
+
+  local state = "pending"
+  local failure_reason = nil
+  local border_top = ""
+  local border_bottom = ""
+  local target_info = nil
+  local closed = false
+  local bufnr = nil
+  local winid = nil
+  local preview_seq = 0
+  local preview_timer = nil
+  local candidates = nil
+  local candidates_loading = false
+  local pending_tab_presses = 0
+  local unknown_text = nil
+  local need_ack_unknown = false
+  local augroup = nil
+
+  local function label_for(target)
+    if type(target) ~= "table" then
+      return "未绑定目标"
+    end
+    if type(target.label) == "string" and target.label ~= "" then
+      return target.label
+    end
+    return cmux_mod.format_label(target)
+  end
+
+  local function marker_for(info)
+    if not info then
+      return ""
+    end
+    if info.status == "hidden" then
+      return " [隐藏：" .. cmux_mod.hidden_reason_text(info.reason) .. "]"
+    elseif info.status == "missing" or info.status == "identity_changed" then
+      return " [" .. cmux_mod.hidden_reason_text(info.reason or info.status) .. "]"
+    elseif info.status == "error" then
+      return " [预览失败：" .. tostring(info.reason or info.error or "error") .. "]"
+    elseif info.flash_failed then
+      return " [闪烁失败：" .. tostring(info.flash_error or info.reason or "flash_failed") .. "]"
+    elseif info.visible then
+      return " [可见]"
+    end
+    return ""
+  end
+
+  local popup
+
+  local function is_alive()
+    return not closed and popup ~= nil and popup.winid ~= nil
+      and vim.api.nvim_win_is_valid(popup.winid)
+  end
+
+  local function update_border()
+    if not popup then
+      return
+    end
+    local label = label_for(selected_target)
+    local state_label = STATE_LABELS[state] or state
+    border_top = string.format(" %s | %s%s ", state_label, label, marker_for(target_info))
+    if state == "pending" then
+      border_bottom = " Enter 提交 | C-s 填入 | Tab 切换目标 | f 重闪 | y 复制 | p 润色 | q 取消 "
+    elseif state == "sending" then
+      border_bottom = " 正在发送，等待接收端回执；请勿重复确认或改投目标 "
+    elseif state == "unknown" then
+      border_bottom = " 结果未知：请先核对接收端，禁止自动重试；编辑正文后可重新确认 "
+    elseif state == "failed" then
+      local reason = tostring(failure_reason or "失败")
+      if #reason > 60 then
+        reason = reason:sub(1, 60) .. "…"
+      end
+      border_bottom = " 失败：" .. reason .. " | 保留正文与目标，可复制、重选或修正后重试 "
+    elseif state == "filled" then
+      border_bottom = " 已填入目标（仅填入，未提交） "
+    elseif state == "submitted" then
+      border_bottom = " 已提交到目标（不代表 Agent 已回复） "
+    end
+    if is_alive() and popup.border then
+      pcall(popup.border.set_text, popup.border, "top", border_top, "center")
+      pcall(popup.border.set_text, popup.border, "bottom", border_bottom, "center")
+    end
+  end
+
+  local function on_close_cleanup()
+    stop_timer(preview_timer)
+    preview_timer = nil
+    if augroup then
+      pcall(vim.api.nvim_del_augroup_by_id, augroup)
+      augroup = nil
+    end
+  end
+
+  local function close_ui()
+    if closed then
+      return
+    end
+    local alive = popup ~= nil and popup.winid ~= nil and vim.api.nvim_win_is_valid(popup.winid)
+    closed = true
+    on_close_cleanup()
+    if alive then
+      pcall(popup.unmount, popup)
+    end
+  end
+
+  local function set_modifiable(value)
+    if bufnr and vim.api.nvim_buf_is_valid(bufnr) then
+      pcall(vim.api.nvim_set_option_value, "modifiable", value and true or false, { buf = bufnr })
+    end
+  end
+
+  local function read_text()
+    if not bufnr or not vim.api.nvim_buf_is_valid(bufnr) then
+      return get_buf_text(0)
+    end
+    return get_buf_text(bufnr)
+  end
+
+  local function notify_preview_failure(res)
+    if res.status == "hidden" then
+      notify.warn(string.format("目标不可见：%s（%s）", label_for(selected_target),
+        cmux_mod.hidden_reason_text(res.reason)))
+    elseif res.flash_failed then
+      notify.warn(string.format("目标闪烁失败：%s（%s）", label_for(selected_target),
+        tostring(res.flash_error or res.reason or "flash_failed")))
+    elseif res.status == "missing" or res.status == "identity_changed" then
+      notify.warn(string.format("目标失效：%s", cmux_mod.hidden_reason_text(res.reason or res.status)))
+    elseif res.status == "error" then
+      notify.warn(string.format("读取目标拓扑失败：%s", tostring(res.reason or res.error or "error")))
+    end
+  end
+
+  local function invalidate_preview()
+    preview_seq = preview_seq + 1
+    stop_timer(preview_timer)
+    preview_timer = nil
+  end
+
+  local function run_preview(seq, target_snapshot)
+    if not is_alive() or seq ~= preview_seq then
+      return
+    end
+    target_mod.preview(target_snapshot, { flash = true }, function(res)
+      if not is_alive() or seq ~= preview_seq then
+        return
+      end
+      if state == "sending" or state == "filled" or state == "submitted" then
+        return
+      end
+      target_info = res
+      notify_preview_failure(res)
+      update_border()
+    end)
+  end
+
+  local function schedule_preview(delay_ms)
+    if not is_alive() then
+      return
+    end
+    preview_seq = preview_seq + 1
+    local seq = preview_seq
+    stop_timer(preview_timer)
+    local target_snapshot = vim.deepcopy(selected_target)
+    local timer = uv.new_timer()
+    preview_timer = timer
+    local delay = delay_ms or 0
+    timer:start(delay, 0, function()
+      vim.schedule(function()
+        stop_timer(timer)
+        if preview_timer == timer then
+          preview_timer = nil
+        end
+        if seq == preview_seq then
+          run_preview(seq, target_snapshot)
+        end
+      end)
+    end)
+  end
+
+  local cycle_selected
+
+  local function load_candidates(auto_cycle_presses)
+    if candidates or candidates_loading then
+      return
+    end
+    candidates_loading = true
+    target_mod.list_candidates({ tabpage = tabpage }, function(res)
+      candidates_loading = false
+      if not is_alive() then
+        return
+      end
+      if not res or not res.ok or type(res.candidates) ~= "table" or #res.candidates == 0 then
+        pending_tab_presses = 0
+        notify.warn("没有可切换的 Claude Code / Codex 目标")
+        return
+      end
+      candidates = res.candidates
+      local presses = pending_tab_presses
+      pending_tab_presses = 0
+      if auto_cycle_presses ~= false and presses <= 0 then
+        presses = 1
+      end
+      if presses > 0 then
+        for _ = 1, presses do
+          cycle_selected()
+        end
+      end
+    end)
+  end
+
+  local function apply_selected(target, info_override)
+    if not target then
+      return
+    end
+    selected_target = vim.deepcopy(target)
+    selected_target.version = selected_target.version or base_version
+    if selected_target.auth_id == nil then
+      selected_target.auth_id = base_auth_id
+    end
+    if info_override then
+      target_info = info_override
+    end
+    state = "pending"
+    failure_reason = nil
+    unknown_text = nil
+    need_ack_unknown = false
+    update_border()
+  end
+
+  cycle_selected = function()
+    if not is_alive() then
+      return
+    end
+    if state == "sending" or state == "unknown" then
+      if state == "sending" then
+        notify.warn("发送进行中，禁止切换目标")
+      else
+        notify.warn("结果未知，请先核对接收端或编辑正文后再操作")
+      end
+      return
+    end
+    if not candidates then
+      pending_tab_presses = pending_tab_presses + 1
+      if candidates_loading then
+        return
+      end
+      load_candidates(true)
+      return
+    end
+    if #candidates == 0 then
+      notify.warn("没有可切换的 Claude Code / Codex 目标")
+      return
+    end
+    local idx = 0
+    for i, c in ipairs(candidates) do
+      if c.surface_id == selected_target.surface_id then
+        idx = i
+        break
+      end
+    end
+    local next_idx = idx == 0 and 1 or (idx % #candidates) + 1
+    local candidate = vim.deepcopy(candidates[next_idx])
+    local info = {
+      status = candidate.visible and "ok" or "hidden",
+      visible = candidate.visible == true,
+      reason = candidate.reason,
+      label = candidate.label,
+      flashed = false,
+    }
+    apply_selected(candidate, info)
+    invalidate_preview()
+    schedule_preview(15)
+  end
+
+  local function on_buf_changed()
+    vim.schedule(function()
+      if not is_alive() or state ~= "unknown" then
+        return
+      end
+      local current = read_text()
+      if current ~= unknown_text then
+        state = "pending"
+        unknown_text = nil
+        need_ack_unknown = true
+        failure_reason = nil
+        update_border()
+        notify.info("正文已修改，可重新确认；请确认已核对接收端")
+      end
+    end)
+  end
+
+  local function finish_failure(message)
+    state = "failed"
+    failure_reason = message
+    set_modifiable(true)
+    update_border()
+  end
+
+  local function confirm_action(action)
+    if not is_alive() then
+      return
+    end
+    if state == "sending" then
+      notify.warn("提交进行中，已屏蔽重复确认")
+      return
+    end
+    if state == "unknown" then
+      notify.warn("结果未知，请先核对接收端；禁止自动重试")
+      return
+    end
+    if state == "filled" or state == "submitted" then
+      return
+    end
+    if target_info and (target_info.status == "missing" or target_info.status == "identity_changed") then
+      finish_failure("目标失效：" .. cmux_mod.hidden_reason_text(
+        target_info.reason or target_info.status))
+      notify.error("S2T 目标失效，未写入：" .. cmux_mod.hidden_reason_text(
+        target_info.reason or target_info.status) .. "；请复制或重选目标")
+      return
+    end
+    if target_info and target_info.status == "error" then
+      finish_failure("目标状态未知：" .. tostring(target_info.reason or target_info.error or "error"))
+      notify.error("S2T 目标状态未知，已停止写入；请按 f 重试预览或重选目标")
+      return
+    end
+
+    local final_text = read_text()
+    local valid, code, message = dispatch_mod.validate_text(final_text)
+    if not valid then
+      finish_failure(message or code or "文本无效")
+      notify.error("S2T 发送失败：" .. tostring(message or code or "文本无效"))
+      return
+    end
+
+    local snapshot_text = final_text
+    local snapshot_target = vim.deepcopy(selected_target)
+    state = "sending"
+    failure_reason = nil
+    set_modifiable(false)
+    update_border()
+
+    local ack = need_ack_unknown
+    local handle = dispatch_mod.request({
+      target = snapshot_target,
+      action = action,
+      text = snapshot_text,
+      tabpage = tabpage,
+      timeout_ms = remote.timeout_ms,
+      transport = remote.transport,
+      adapter = remote.adapter,
+      acknowledge_unknown = ack,
+    }, function(result)
+      if result and (result.status == "filled" or result.status == "submitted" or result.ok) then
+        if ack then
+          need_ack_unknown = false
+        end
+        state = result.status == "submitted" and "submitted" or "filled"
+        failure_reason = nil
+        update_border()
+        if remote.on_result then
+          pcall(remote.on_result, result, action, snapshot_text)
+        end
+        notify.info(state == "filled" and "S2T 已填入目标" or "S2T 已提交到目标")
+        close_ui()
+        if not (target_info and (target_info.status == "hidden" or target_info.visible == false)) then
+          pcall(target_mod.preview, snapshot_target, { flash = true }, function() end)
+        end
+      elseif result and result.status == "unknown" then
+        state = "unknown"
+        failure_reason = result.message or "写入结果未知，请先核对接收端；禁止自动重试"
+        unknown_text = snapshot_text
+        need_ack_unknown = false
+        set_modifiable(true)
+        update_border()
+        notify.warn(string.format("S2T 结果未知：%s", tostring(failure_reason)))
+        if remote.on_result then
+          pcall(remote.on_result, result, action, snapshot_text)
+        end
+      else
+        local msg = result and (result.message or result.code) or "发送失败"
+        finish_failure(msg)
+        notify.error(string.format("S2T 发送失败（%s）：%s", tostring(action), tostring(msg)))
+        if remote.on_result then
+          pcall(remote.on_result, result or { status = "failed", code = "unknown_error" },
+            action, snapshot_text)
+        end
+      end
+    end)
+    if handle and handle.state == "sending" and ack then
+      need_ack_unknown = false
+    end
+  end
+
+  local function cancel()
+    if not is_alive() then
+      return
+    end
+    if state == "sending" then
+      notify.warn("发送进行中，请等待回执")
+      return
+    end
+    close_ui()
+    vim.schedule(function()
+      if remote.on_cancel then
+        remote.on_cancel()
+      end
+    end)
+  end
+
+  local function copy()
+    vim.fn.setreg("+", read_text())
+    notify.info("Copied to clipboard")
+  end
+
+  local function polish()
+    if not is_alive() then
+      return
+    end
+    if state == "sending" then
+      notify.warn("发送进行中，请等待回执")
+      return
+    end
+    if state == "unknown" then
+      notify.warn("结果未知，请先核对接收端或编辑正文后再润色")
+      return
+    end
+    local text = read_text()
+    local target_snapshot = vim.deepcopy(selected_target)
+    close_ui()
+    vim.schedule(function()
+      if remote.on_polish then
+        remote.on_polish(text, target_snapshot)
+      end
+    end)
+  end
+
+  local function reflash()
+    if not is_alive() then
+      return
+    end
+    if state == "sending" then
+      return
+    end
+    schedule_preview(0)
+  end
+
+  -- Remote mode border shows target and state outside the text body.
+  border_top = string.format(" %s | %s ", STATE_LABELS.pending, label_for(selected_target))
+  border_bottom = " Enter 提交 | C-s 填入 | Tab 切换目标 | f 重闪 | y 复制 | p 润色 | q 取消 "
+
+  popup = Popup({
+    relative = "editor",
+    position = "50%",
+    size = { width = width, height = height },
+    border = {
+      style = "rounded",
+      text = {
+        top = border_top,
+        top_align = "center",
+        bottom = border_bottom,
+        bottom_align = "center",
+      },
+    },
+    enter = opts.enter == true,
+    focusable = true,
+    win_options = { winblend = 5, wrap = true, linebreak = true, breakindent = true },
+  })
+
+  popup:mount()
+  bufnr = popup.bufnr
+  winid = popup.winid
+
+  vim.api.nvim_set_option_value("buftype", "nofile", { buf = popup.bufnr })
+  vim.api.nvim_set_option_value("swapfile", false, { buf = popup.bufnr })
+  vim.api.nvim_set_option_value("bufhidden", "wipe", { buf = popup.bufnr })
+  vim.api.nvim_set_option_value("modifiable", true, { buf = popup.bufnr })
+
+  set_buf_text(popup.bufnr, initial)
+
+  augroup = vim.api.nvim_create_augroup("S2TConfirmRemote_" .. tostring(bufnr), { clear = true })
+  vim.api.nvim_create_autocmd({ "TextChanged", "TextChangedI" }, {
+    group = augroup,
+    buffer = popup.bufnr,
+    callback = on_buf_changed,
+  })
+
+  vim.keymap.set("n", "q", cancel, { buffer = popup.bufnr, nowait = true, silent = true })
+  vim.keymap.set("n", "<Esc>", cancel, { buffer = popup.bufnr, nowait = true, silent = true })
+  vim.keymap.set("n", "<CR>", function()
+    confirm_action("submit")
+  end, { buffer = popup.bufnr, nowait = true, silent = true })
+  vim.keymap.set({ "n", "i" }, "<C-s>", function()
+    confirm_action("fill")
+  end, { buffer = popup.bufnr, nowait = true, silent = true })
+  vim.keymap.set("n", "<Tab>", function()
+    cycle_selected()
+  end, { buffer = popup.bufnr, nowait = true, silent = true })
+  vim.keymap.set("n", "f", reflash, { buffer = popup.bufnr, nowait = true, silent = true })
+  vim.keymap.set("n", "y", copy, { buffer = popup.bufnr, nowait = true, silent = true })
+  vim.keymap.set("n", "p", polish, { buffer = popup.bufnr, nowait = true, silent = true })
+  vim.keymap.set("n", "?", function()
+    vim.api.nvim_echo({ {
+      "Enter: submit, Ctrl-s: fill, Tab: cycle target, f: flash, y: copy, p: polish, q: cancel",
+      "Normal",
+    } }, false, {})
+  end, { buffer = popup.bufnr, nowait = true, silent = true })
+
+  local popup_tabpage = vim.api.nvim_win_get_tabpage(popup.winid)
+  popup:on(event.BufLeave, function()
+    vim.schedule(function()
+      if not is_alive() then
+        return
+      end
+      local current_tabpage = vim.api.nvim_get_current_tabpage()
+      if current_tabpage == popup_tabpage then
+        if state == "sending" then
+          return
+        end
+        if state == "pending" or state == "failed" or state == "unknown" then
+          cancel()
+        else
+          close_ui()
+        end
+      end
+    end)
+  end)
+
+  update_border()
+  schedule_preview(0)
+  load_candidates(false)
+
+  return {
+    close = close_ui,
+    accept = function()
+      confirm_action("submit")
+    end,
+    cancel = cancel,
+    submit = function()
+      confirm_action("submit")
+    end,
+    fill = function()
+      confirm_action("fill")
+    end,
+    cycle_target = function()
+      cycle_selected()
+    end,
+    winid = popup.winid,
+    bufnr = popup.bufnr,
+    is_alive = is_alive,
+    get_state = function()
+      return state
+    end,
+    get_target = function()
+      return vim.deepcopy(selected_target)
+    end,
+    get_target_info = function()
+      return vim.deepcopy(target_info)
+    end,
+    get_border_text = function()
+      return { top = border_top, bottom = border_bottom }
+    end,
+    get_failure_reason = function()
+      return failure_reason
+    end,
+    get_buf_text = read_text,
   }
 end
 

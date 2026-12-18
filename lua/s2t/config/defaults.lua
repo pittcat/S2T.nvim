@@ -33,6 +33,11 @@ function M.get()
       replace_selection = false,
       yank_register = "+",
       yank = false,
+      cmux = {
+        enabled = false, -- 默认关闭；关闭时不调用 cmux CLI，保持本地工作流
+        cli = "cmux",
+        dispatch_timeout_ms = 5000,
+      },
     },
     audio = {
       sox = "sox",

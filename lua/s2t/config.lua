@@ -117,11 +117,13 @@ local function load_if_needed()
   end
 
   local cfg = defaults.get()
-  local file_cfg = load_file(cfg.paths.config_file) or {}
-  deep_merge(cfg, file_cfg)
-  local creds_cfg = map_credentials(load_file(cfg.paths.credentials_file))
-  deep_merge(cfg, creds_cfg)
-  deep_merge(cfg, env_overrides())
+  if vim.env.S2T_CONFIG_TEST_ISOLATED ~= "1" then
+    local file_cfg = load_file(cfg.paths.config_file) or {}
+    deep_merge(cfg, file_cfg)
+    local creds_cfg = map_credentials(load_file(cfg.paths.credentials_file))
+    deep_merge(cfg, creds_cfg)
+    deep_merge(cfg, env_overrides())
+  end
 
   state.config = normalize(cfg)
   state.loaded = true

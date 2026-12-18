@@ -37,6 +37,35 @@ function M.validate_config(cfg)
   end
 
 
+  if cfg.output and cfg.output.cmux then
+    local cmux = cfg.output.cmux
+    if cmux.enabled ~= nil and type(cmux.enabled) ~= "boolean" then
+      table.insert(errors, "output.cmux.enabled must be a boolean")
+    end
+    if cmux.cli ~= nil and not is_nonempty_string(cmux.cli) then
+      table.insert(errors, "output.cmux.cli must be a non-empty string")
+    end
+    if cmux.dispatch_timeout_ms ~= nil
+      and (type(cmux.dispatch_timeout_ms) ~= "number" or cmux.dispatch_timeout_ms <= 0) then
+      table.insert(errors, "output.cmux.dispatch_timeout_ms must be a positive number")
+    end
+    if cmux.claude_receiver ~= nil then
+      if type(cmux.claude_receiver) ~= "table" then
+        table.insert(errors, "output.cmux.claude_receiver must be a table")
+      else
+        local cr = cmux.claude_receiver
+        for _, key in ipairs({ "url", "token", "state_file" }) do
+          if cr[key] ~= nil and (type(cr[key]) ~= "string" or cr[key] == "") then
+            table.insert(errors, "output.cmux.claude_receiver." .. key .. " must be a non-empty string")
+          end
+        end
+        if cr.timeout_ms ~= nil and (type(cr.timeout_ms) ~= "number" or cr.timeout_ms <= 0) then
+          table.insert(errors, "output.cmux.claude_receiver.timeout_ms must be a positive number")
+        end
+      end
+    end
+  end
+
   if cfg.system_notify then
     if cfg.system_notify.backend ~= nil and not is_nonempty_string(cfg.system_notify.backend) then
       table.insert(errors, "system_notify.backend must be a non-empty string")

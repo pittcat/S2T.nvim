@@ -1,0 +1,25 @@
+-- Run from the repository root. Never load the user's Neovim config.
+vim.env.S2T_CONFIG_TEST_ISOLATED = "1"
+local suites = {
+  "tests/e2e/session_capabilities.lua",
+  "tests/unit/target.lua",
+  "tests/unit/dispatch.lua",
+  "tests/integration/receiver.lua",
+  "tests/integration/claude_adapter.lua",
+  "tests/integration/confirm.lua",
+  "tests/e2e/cmux.lua",
+}
+local failed = false
+for _, path in ipairs(suites) do
+  local ok, err = xpcall(function()
+    dofile(path)
+  end, debug.traceback)
+  if not ok then
+    failed = true
+    print("FAIL " .. path .. "\n" .. err)
+  end
+end
+if failed then
+  vim.cmd("cquit 1")
+end
+vim.cmd("quitall!")

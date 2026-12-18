@@ -171,7 +171,48 @@ local state = {
 local sessions = {}
 
 -- 存储待确认的转录结果（用户切换到对应 tab 后才显示）
-local pending_confirms = {}  -- tabpage -> { text, origin, metadata, timestamp, model_info }
+local pending_confirms = {}  -- tabpage -> { text, origin, metadata, timestamp, model_info, target_ctx }
+
+local function release_target_auth(tabpage, target)
+  if not target or not target.auth_id then
+    return
+  end
+  pcall(function()
+    require("s2t.core.target").release_auth(tabpage, target.auth_id)
+  end)
+end
+
+local function release_ctx_auth(ctx)
+  if not ctx then
+    return
+  end
+  local tab = ctx.origin and ctx.origin.tabpage or ctx.tabpage
+  release_target_auth(tab, ctx.target)
+end
+
+local function release_session_target(session)
+  if session and session.transcribe_target then
+    release_target_auth(session.transcribe_target_tab
+      or (session.transcribe_origin and session.transcribe_origin.tabpage),
+      session.transcribe_target)
+    session.transcribe_target = nil
+    session.transcribe_target_tab = nil
+  end
+end
+
+local function target_label(target)
+  if not target then
+    return nil
+  end
+  if type(target.label) == "string" and target.label ~= "" then
+    return target.label
+  end
+  local ok, cmux = pcall(require, "s2t.output.cmux")
+  if ok then
+    return cmux.format_label(target)
+  end
+  return tostring(target.surface_id or "")
+end
 
 -- 获取或创建 session
 local function get_session(tabpage)
@@ -193,6 +234,8 @@ local function get_session(tabpage)
     deepseek_origin = nil,
     record_origin = nil,
     transcribe_origin = nil,
+    transcribe_target = nil,
+    transcribe_target_tab = nil,
   }
   sessions[tabpage] = session
   return session
@@ -695,6 +738,148 @@ function M.transcribe_last()
   M.transcribe_wav(state.last_audio_path, { origin = capture_origin() })
 end
 
+local function do_open_confirm(ctx, text, opts)
+  opts = opts or {}
+  local origin = ctx.origin
+  local ok_confirm, confirm_mod = pcall(require, "s2t.ui.nui.confirm")
+  if not ok_confirm then
+    if ctx.target then
+      buffer.yank_to_register("+", text)
+      require("s2t.ui.notify").warn("No confirmation UI; result copied to clipboard and not sent")
+    end
+    release_ctx_auth(ctx)
+    clear_origin(origin)
+    debug_log("transcribe", "confirm_module_not_found", {})
+    return nil
+  end
+
+  local origin_tab = origin and origin.tabpage
+  local is_remote = ctx.target ~= nil
+  local enter = opts.enter
+  if enter == nil then
+    enter = true
+  end
+
+  if not is_remote then
+    local confirm_ui
+    confirm_ui = confirm_mod.open({
+      title = opts.title or string.format(" Trans (Enter paste | y copy | p polish | q cancel) %s ",
+        opts.model_info or ""),
+      text = text,
+      enter = enter,
+      on_accept = function(final_text)
+        debug_log("confirm", "accept", {
+          text_len = #final_text,
+          origin_tabpage = origin_tab or "nil",
+        })
+        if confirm_ui and confirm_ui.close then
+          confirm_ui.close()
+        end
+        paste_to_origin(origin, final_text)
+        clear_origin(origin)
+        require("s2t.ui.notify").info("S2T pasted")
+      end,
+      on_polish = function(final_text)
+        debug_log("confirm", "polish", {
+          text_len = #final_text,
+          origin_tabpage = origin_tab or "nil",
+        })
+        if confirm_ui and confirm_ui.close then
+          confirm_ui.close()
+        end
+        M._polish_vibe(final_text, { type = "cursor" }, {
+          origin = origin,
+          source_history_id = ctx.source_history_id,
+        })
+      end,
+      on_cancel = function()
+        debug_log("confirm", "cancel", {
+          origin_tabpage = origin_tab or "nil",
+        })
+        if confirm_ui and confirm_ui.close then
+          confirm_ui.close()
+        end
+        clear_origin(origin)
+        require("s2t.ui.notify").info("Canceled")
+      end,
+    })
+    return confirm_ui
+  end
+
+  local remote_opts = {
+    target = ctx.target,
+    tabpage = origin_tab,
+    timeout_ms = ctx.timeout_ms,
+    transport = ctx.transport,
+    adapter = ctx.adapter,
+    on_result = function(result, action, final_text)
+      if result and (result.ok or result.status == "filled" or result.status == "submitted") then
+        release_ctx_auth(ctx)
+        clear_origin(origin)
+        log.info("Orchestrator", "remote confirmation succeeded", {
+          action = action,
+          status = result.status,
+          text_len = final_text and #final_text or 0,
+        })
+      end
+    end,
+    on_cancel = function()
+      release_ctx_auth(ctx)
+      clear_origin(origin)
+      require("s2t.ui.notify").info("Canceled")
+    end,
+    on_polish = function(final_text, selected_target)
+      if selected_target then
+        ctx.target = vim.deepcopy(selected_target)
+      end
+      M._polish_vibe(final_text, { type = "cursor" }, {
+        origin = origin,
+        source_history_id = ctx.source_history_id,
+        confirm_ctx = ctx,
+        pre_polish_text = final_text,
+      })
+    end,
+  }
+
+  local confirm_ui = confirm_mod.open({
+    title = opts.title,
+    text = text,
+    enter = enter,
+    remote = remote_opts,
+    deps = ctx.deps,
+  })
+  return confirm_ui
+end
+
+local function open_confirm_entry(ctx, text, opts)
+  opts = opts or {}
+  local origin = ctx.origin
+  local origin_tab = origin and origin.tabpage or (ctx.target and ctx.tabpage)
+  if not origin_tab or not vim.api.nvim_tabpage_is_valid(origin_tab) then
+    release_ctx_auth(ctx)
+    clear_origin(origin)
+    require("s2t.ui.notify").warn("Original tab closed; result not sent")
+    return nil
+  end
+  local current_tab = vim.api.nvim_get_current_tabpage()
+  if origin_tab ~= current_tab then
+    pending_confirms[origin_tab] = {
+      text = text,
+      origin = origin,
+      metadata = opts.metadata,
+      model_info = opts.model_info,
+      source_history_id = ctx.source_history_id,
+      target_ctx = ctx,
+      title = opts.title,
+      timestamp = os.time(),
+    }
+    return nil
+  end
+  return run_in_origin_context(origin, function()
+    return do_open_confirm(ctx, text, opts)
+  end)
+end
+
 function M.transcribe_wav(path, opts)
   opts = opts or {}
   local origin_tabpage = (opts.origin and opts.origin.tabpage) or vim.api.nvim_get_current_tabpage()
@@ -717,6 +902,19 @@ function M.transcribe_wav(path, opts)
   end
 
   session.transcribe_origin = opts.origin or capture_origin()
+  if not opts.local_only then
+    local ok_target, target_mod = pcall(require, "s2t.core.target")
+    if ok_target and target_mod and target_mod.snapshot then
+      session.transcribe_target = target_mod.snapshot(origin_tabpage)
+      session.transcribe_target_tab = origin_tabpage
+    else
+      session.transcribe_target = nil
+      session.transcribe_target_tab = nil
+    end
+  else
+    session.transcribe_target = nil
+    session.transcribe_target_tab = nil
+  end
 
   local stat = uv.fs_stat(path)
   write_debug_log(string.format("transcribe_wav() → 音频文件信息 | size=%d bytes", stat and stat.size or 0), "DEBUG")
@@ -781,6 +979,15 @@ function M.transcribe_wav(path, opts)
 
       local origin = session.transcribe_origin
       session.transcribe_origin = nil
+      local request_target = session.transcribe_target
+      session.transcribe_target = nil
+      session.transcribe_target_tab = nil
+      local ctx = {
+        origin = origin,
+        target = request_target,
+        source_history_id = state.last_history_id,
+        stage = "transcribe",
+      }
 
       -- 详细日志：定位 same_tab 判断问题
       local origin_tab = origin and origin.tabpage or nil
@@ -796,12 +1003,6 @@ function M.transcribe_wav(path, opts)
       })
 
       -- 准备 model info
-      local ok_confirm, confirm_mod = pcall(require, "s2t.ui.nui.confirm")
-      if not ok_confirm then
-        debug_log("transcribe", "confirm_module_not_found", {})
-        return
-      end
-      
       local polish_model
       local ok_provider, provider = pcall(require, "s2t.ai.provider")
       local provider_key = ok_provider and provider.get_default_provider() or nil
@@ -813,84 +1014,40 @@ function M.transcribe_wav(path, opts)
         end
       end
       local model_info = polish_model and string.format("[polish:%s]", polish_model) or "[polish:unset]"
+      local confirm_title = string.format(" Trans (Enter paste | y copy | p polish | q cancel) %s ", model_info)
+      local confirm_opts = {
+        enter = true,
+        model_info = model_info,
+        title = confirm_title,
+        metadata = metadata,
+      }
 
-      -- 如果 origin tabpage 就是当前 tabpage，直接显示
-      local current_tab = vim.api.nvim_get_current_tabpage()
       if origin and origin_tab and origin_tab == current_tab then
         debug_log("transcribe", "same_tab_show_confirm", {
           origin_tabpage = origin_tab,
           current_tab = current_tab,
         })
-        run_in_origin_context(origin, function()
-          local enter = true
-          local confirm_ui = confirm_mod.open({
-            title = string.format(" Trans (Enter paste | y copy | p polish | q cancel) %s ", model_info),
-            text = text,
-            enter = enter,
-            on_accept = function(final_text)
-              debug_log("confirm", "accept", {
-                text_len = #final_text,
-                origin_tabpage = origin and origin.tabpage or "nil",
-              })
-              if confirm_ui and confirm_ui.close then
-                confirm_ui.close()
-              end
-              paste_to_origin(origin, final_text)
-              clear_origin(origin)
-              require("s2t.ui.notify").info("S2T pasted")
-            end,
-            on_polish = function(final_text)
-              debug_log("confirm", "polish", {
-                text_len = #final_text,
-                origin_tabpage = origin and origin.tabpage or "nil",
-              })
-              if confirm_ui and confirm_ui.close then
-                confirm_ui.close()
-              end
-              M._polish_vibe(final_text, { type = "cursor" }, { origin = origin, source_history_id = state.last_history_id })
-            end,
-            on_cancel = function()
-              debug_log("confirm", "cancel", {
-                origin_tabpage = origin and origin.tabpage or "nil",
-              })
-              if confirm_ui and confirm_ui.close then
-                confirm_ui.close()
-              end
-              clear_origin(origin)
-              require("s2t.ui.notify").info("Canceled")
-            end,
-          })
-        end)
-        return
+      else
+        debug_log("transcribe", "save_to_pending", {
+          origin_tabpage = origin_tab,
+          current_tabpage = current_tab,
+        })
       end
 
-      -- 不同 tabpage：保存到 pending，等待用户切换
-      debug_log("transcribe", "save_to_pending", {
-        origin_tabpage = origin_tab,
-        current_tabpage = current_tab,
-      })
+      -- 即时候选与 pending 共用同一个确认入口
+      open_confirm_entry(ctx, text, confirm_opts)
 
-      -- 保存到 pending_confirms
-      pending_confirms[origin.tabpage] = {
-        text = text,
-        origin = origin,
-        metadata = metadata,
-        model_info = model_info,
-        source_history_id = state.last_history_id,
-        timestamp = os.time(),
-      }
-
-      -- 发送通知提醒用户
-      vim.schedule(function()
-        require("s2t.ui.notify").info(
-          string.format("Transcription complete (Tab %d), switch to this tab to view", origin.tabpage)
-        )
-      end)
-
-      debug_log("transcribe", "pending_saved", {
-        pending_tabpage = origin.tabpage,
-        pending_count = #pending_confirms,
-      })
+      if not (origin and origin_tab and origin_tab == current_tab) then
+        vim.schedule(function()
+          require("s2t.ui.notify").info(
+            string.format("Transcription complete (Tab %d), switch to this tab to view", origin_tab or 0)
+          )
+        end)
+        debug_log("transcribe", "pending_saved", {
+          pending_tabpage = origin_tab,
+          pending_count = vim.tbl_count(pending_confirms),
+        })
+      end
     end,
     on_error = function(err)
       session.transcribe_job = nil
@@ -904,10 +1061,12 @@ function M.transcribe_wav(path, opts)
       end
 
       if session.transcribe_cancelled then
+        release_session_target(session)
         clear_origin(session.transcribe_origin)
         session.transcribe_origin = nil
         return
       end
+      release_session_target(session)
       clear_origin(session.transcribe_origin)
       session.transcribe_origin = nil
       debug_log("transcribe", "error", { error = tostring(err) })
@@ -927,7 +1086,7 @@ function M.transcribe_wav(path, opts)
   })
 end
 
-function M.polish_interactive()
+function M.polish_interactive(explicit_range)
   local session = get_session()
   if session.deepseek_job or session.transcribe_job or session.recording then
     require("s2t.ui.notify").warn("S2T is busy.")
@@ -938,11 +1097,13 @@ function M.polish_interactive()
   local target = nil
   local source_text = nil
 
-  local range = buffer.get_visual_range()
+  local range = explicit_range or buffer.get_visual_range()
   if range then
-    source_text = buffer.get_selection_text() or ""
+    source_text = buffer.get_selection_text(range) or ""
     target = vim.tbl_extend("force", { type = "range" }, range)
-    vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<Esc>", true, false, true), "n", true)
+    if vim.fn.mode():match("[vV\22]") then
+      vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<Esc>", true, false, true), "n", true)
+    end
     log.trace("Orchestrator", "polish source=visual", { len = #source_text })
   elseif state.last_text and state.last_text ~= "" then
     source_text = state.last_text
@@ -982,14 +1143,19 @@ end
 
 function M._polish_vibe(text, target, meta)
   meta = meta or {}
+  local polish_ctx = meta.confirm_ctx
   local session = get_session((meta.origin and meta.origin.tabpage) or nil)
   local task = "vibe coding"
 
   local provider = require("s2t.ai.provider")
   local selected_provider = provider.select_provider_interactive()
   if not selected_provider then
-    clear_origin(meta.origin)
     require("s2t.ui.notify").info("Canceled")
+    if polish_ctx then
+      open_confirm_entry(polish_ctx, meta.pre_polish_text or text, { enter = true })
+      return
+    end
+    clear_origin(meta.origin)
     return
   end
 
@@ -1034,11 +1200,7 @@ function M._polish_vibe(text, target, meta)
         model = result.model,
       })
 
-      local function finalize_accept(final_text)
-        apply_target(target, final_text, meta.origin)
-        clear_origin(meta.origin)
-        session.deepseek_origin = nil
-
+      local function record_polish_history(final_text)
         local item = history.add({
           text = final_text,
           provider = selected_provider,
@@ -1051,13 +1213,20 @@ function M._polish_vibe(text, target, meta)
         })
         state.last_text = final_text
         state.last_history_id = item and item.id or nil
-
         log.info("Orchestrator", "ai processing applied", {
           provider = selected_provider,
           task = task,
           history_id = state.last_history_id,
           output_len = #final_text,
         })
+        return item
+      end
+
+      local function finalize_accept(final_text)
+        apply_target(target, final_text, meta.origin)
+        clear_origin(meta.origin)
+        session.deepseek_origin = nil
+        record_polish_history(final_text)
         require("s2t.ui.notify").info("S2T pasted")
       end
 
@@ -1067,6 +1236,29 @@ function M._polish_vibe(text, target, meta)
         require("s2t.ui.notify").info("Canceled")
       end
 
+      -- 语音确认润色后的结果回到统一确认入口，不直接本地替换
+      local function finalize_remote_accept(final_text)
+        session.deepseek_origin = nil
+        record_polish_history(final_text)
+        local origin_tab = polish_ctx.origin and polish_ctx.origin.tabpage
+        local pending_after = origin_tab ~= nil
+          and vim.api.nvim_tabpage_is_valid(origin_tab)
+          and origin_tab ~= vim.api.nvim_get_current_tabpage()
+        open_confirm_entry(polish_ctx, final_text, { enter = true })
+        if pending_after then
+          vim.schedule(function()
+            require("s2t.ui.notify").info(string.format(
+              "Polished result ready (Tab %d), switch to this tab to view", origin_tab))
+          end)
+        end
+      end
+
+      local function finalize_remote_cancel()
+        session.deepseek_origin = nil
+        require("s2t.ui.notify").info("Canceled")
+        open_confirm_entry(polish_ctx, meta.pre_polish_text or text, { enter = true })
+      end
+
       local ok2, compare = pcall(require, "s2t.ui.nui.compare")
       if ok2 then
         run_in_origin_context(meta.origin, function()
@@ -1074,21 +1266,30 @@ function M._polish_vibe(text, target, meta)
           if meta.origin and meta.origin.tabpage and vim.api.nvim_tabpage_is_valid(meta.origin.tabpage) then
             enter = meta.origin.tabpage == vim.api.nvim_get_current_tabpage()
           end
-          compare.open({
+          local compare_opts = {
             original_title = " Original ",
             result_title = string.format(" Result - %s (Enter accept, y copy, q cancel) ", provider_name),
             original = result.original_text,
             result = result.output_text,
             enter = enter,
-            on_accept = finalize_accept,
-            on_cancel = finalize_cancel,
-          })
+            on_accept = polish_ctx and finalize_remote_accept or finalize_accept,
+            on_cancel = polish_ctx and finalize_remote_cancel or finalize_cancel,
+          }
+          if polish_ctx then
+            compare_opts.target_label = target_label(polish_ctx.target)
+            compare_opts.status_label = "待确认"
+          end
+          compare.open(compare_opts)
         end)
         return
       end
 
       local ok_confirm, confirm = pcall(require, "s2t.ui.nui.confirm")
       if ok_confirm then
+        if polish_ctx then
+          open_confirm_entry(polish_ctx, result.output_text, { enter = true })
+          return
+        end
         run_in_origin_context(meta.origin, function()
           local enter = true
           if meta.origin and meta.origin.tabpage and vim.api.nvim_tabpage_is_valid(meta.origin.tabpage) then
@@ -1102,6 +1303,15 @@ function M._polish_vibe(text, target, meta)
             on_cancel = finalize_cancel,
           })
         end)
+        return
+      end
+
+      if polish_ctx then
+        buffer.yank_to_register("+", result.output_text)
+        release_ctx_auth(polish_ctx)
+        clear_origin(meta.origin)
+        session.deepseek_origin = nil
+        require("s2t.ui.notify").warn("No confirmation UI; polished result copied to clipboard and not sent")
         return
       end
 
@@ -1127,8 +1337,20 @@ function M._polish_vibe(text, target, meta)
       close_deepseek_ui(session)
       if session.deepseek_cancelled then
         session.deepseek_cancelled = false
+        if polish_ctx then
+          session.deepseek_origin = nil
+          open_confirm_entry(polish_ctx, meta.pre_polish_text or text, { enter = true })
+          return
+        end
         clear_origin(meta.origin)
         session.deepseek_origin = nil
+        return
+      end
+      if polish_ctx then
+        session.deepseek_origin = nil
+        log.error("Orchestrator", "ai processing error", { provider = selected_provider, error = tostring(err) })
+        require("s2t.ui.notify").error(tostring(err))
+        open_confirm_entry(polish_ctx, meta.pre_polish_text or text, { enter = true })
         return
       end
       clear_origin(meta.origin)
@@ -1159,6 +1381,7 @@ function M.cancel()
     session.transcribe_job.cancel("sigterm")
     session.transcribe_job = nil
     close_transcribe_ui(session)
+    release_session_target(session)
     local cfg = require("s2t.config").get()
     if cfg.audio and not cfg.audio.save_audio_files and transcribe_audio_path and fs.exists(transcribe_audio_path) then
       fs.unlink(transcribe_audio_path)
@@ -1218,6 +1441,7 @@ function M.shutdown()
       session.transcribe_cancelled = true
       session.transcribe_job.cancel("sigterm")
       session.transcribe_job = nil
+      release_session_target(session)
       if cfg.audio and not cfg.audio.save_audio_files and session.transcribe_audio_path then
         fs.unlink(session.transcribe_audio_path)
         session.transcribe_audio_path = nil
@@ -1245,59 +1469,42 @@ function M.show_confirm_for_tabpage(tabpage)
     model_info = pending.model_info,
   })
 
-  local ok_confirm, confirm_mod = pcall(require, "s2t.ui.nui.confirm")
-  if not ok_confirm then
-    debug_log("pending", "confirm_module_not_found", {})
-    return false
-  end
-
   local origin = pending.origin
-  local confirm_ui
-  run_in_origin_context(origin, function()
-    confirm_ui = confirm_mod.open({
-      title = string.format(" Trans (Enter paste | y copy | p polish | q cancel) %s ", pending.model_info),
-      text = pending.text,
-      enter = true,
-      on_accept = function(final_text)
-        debug_log("confirm", "pending_accept", {
-          text_len = #final_text,
-          origin_tabpage = origin and origin.tabpage or "nil",
-        })
-        if confirm_ui and confirm_ui.close then
-          confirm_ui.close()
-        end
-        paste_to_origin(origin, final_text)
-        clear_origin(origin)
-        require("s2t.ui.notify").info("S2T pasted")
-      end,
-      on_polish = function(final_text)
-        debug_log("confirm", "pending_polish", {
-          text_len = #final_text,
-          origin_tabpage = origin and origin.tabpage or "nil",
-        })
-        if confirm_ui and confirm_ui.close then
-          confirm_ui.close()
-        end
-        M._polish_vibe(final_text, { type = "cursor" }, { origin = origin, source_history_id = pending.source_history_id })
-      end,
-      on_cancel = function()
-        debug_log("confirm", "pending_cancel", {
-          origin_tabpage = origin and origin.tabpage or "nil",
-        })
-        if confirm_ui and confirm_ui.close then
-          confirm_ui.close()
-        end
-        clear_origin(origin)
-        require("s2t.ui.notify").info("Canceled")
-      end,
-    })
-  end)
+  local ctx = pending.target_ctx or {
+    origin = origin,
+    target = pending.target,
+    source_history_id = pending.source_history_id,
+    stage = "transcribe",
+  }
 
-  -- 清除 pending
+  -- 清除 pending 后通过统一入口展示
   pending_confirms[tabpage] = nil
+  local opts = {
+    enter = true,
+    model_info = pending.model_info,
+    title = pending.title,
+    metadata = pending.metadata,
+  }
+  local confirm_ui = open_confirm_entry(ctx, pending.text, opts)
+  debug_log("pending", "shown_and_cleared", { tabpage = tabpage, shown = confirm_ui ~= nil })
+  return confirm_ui ~= nil
+end
 
-  debug_log("pending", "shown_and_cleared", { tabpage = tabpage })
-  return true
+-- 清理已关闭标签页对应的待确认结果与授权
+function M.prune_closed_tabs()
+  for tabpage, pending in pairs(pending_confirms) do
+    if type(tabpage) ~= "number" or not vim.api.nvim_tabpage_is_valid(tabpage) then
+      pending_confirms[tabpage] = nil
+      local ctx = pending.target_ctx
+      if ctx then
+        release_ctx_auth(ctx)
+      end
+      clear_origin(pending.origin)
+      pcall(function()
+        require("s2t.output.dispatch").revoke_tab(tabpage)
+      end)
+    end
+  end
 end
 
 function M.show_pending_confirm(session)

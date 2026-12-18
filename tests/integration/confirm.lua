@@ -1,0 +1,679 @@
+local support = dofile("tests/support.lua")
+assert(support.ensure_nui(), "nui.nvim is required for confirm integration tests")
+support.configure({ output = { cmux = { enabled = false, dispatch_timeout_ms = 300 } } })
+
+local real_dispatch = require("s2t.output.dispatch")
+local dispatch_validate_text = real_dispatch.validate_text
+
+local function settle(ms)
+  vim.wait(ms or 40, function() return false end)
+end
+
+local function keys(seq)
+  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(seq, true, false, true), "x", false)
+end
+
+local function focus(handle)
+  if handle and handle.winid and vim.api.nvim_win_is_valid(handle.winid) then
+    vim.api.nvim_set_current_win(handle.winid)
+  end
+end
+
+local function make_candidate(id, label, agent)
+  local short = id:gsub("%-", ""):sub(1, 8)
+  return {
+    surface_id = id,
+    workspace_id = "ws-" .. short,
+    surface_title = label,
+    workspace_title = "S2T Test",
+    short_id = short,
+    label = "S2T Test · " .. label .. " · " .. short,
+    visible = true,
+    agent = agent or "claude",
+    session_id = "sess-" .. short,
+    version = 1,
+  }
+end
+
+local function make_fake_dispatch()
+  local fd = {
+    requests = {},
+    revoked = {},
+    validate_text = dispatch_validate_text,
+  }
+  function fd.request(opts, cb)
+    local id = "req-" .. tostring(#fd.requests + 1)
+    local item = { id = id, opts = opts, cb = cb }
+    table.insert(fd.requests, item)
+    return { request_id = id, state = "sending" }
+  end
+  function fd.respond(index, result)
+    local item = assert(fd.requests[index], "missing fake dispatch request " .. tostring(index))
+    local payload = vim.tbl_extend("force", {
+      request_id = item.id,
+      target_version = item.opts.target.version,
+      action = item.opts.action,
+      definite = true,
+      elapsed_ms = 1,
+    }, result)
+    if payload.ok == nil then
+      payload.ok = payload.status == "filled" or payload.status == "submitted"
+    end
+    item.cb(payload)
+  end
+  function fd.revoke_tab(tabpage)
+    table.insert(fd.revoked, tabpage)
+  end
+  function fd.reset() end
+  return fd
+end
+
+local function make_fake_target(candidates)
+  local ft = {
+    candidates = candidates or {},
+    preview_calls = {},
+    list_calls = 0,
+    auto_preview = true,
+    preview_override = nil,
+  }
+  function ft.preview(target, opts, cb)
+    local call = { target = vim.deepcopy(target), opts = opts, cb = cb }
+    table.insert(ft.preview_calls, call)
+    if ft.auto_preview then
+      vim.schedule(function()
+        if ft.preview_override then
+          cb(ft.preview_override(target, opts))
+          return
+        end
+        cb({
+          status = "ok",
+          visible = true,
+          flashed = true,
+          label = target.label,
+          target = vim.deepcopy(target),
+        })
+      end)
+    end
+  end
+  function ft.list_candidates(opts, cb)
+    ft.list_calls = ft.list_calls + 1
+    vim.schedule(function()
+      cb({ ok = true, candidates = vim.deepcopy(ft.candidates) })
+    end)
+  end
+  return ft
+end
+
+local function complete_preview(call, result)
+  assert(call and call.cb, "missing preview call")
+  result = result or {
+    status = "ok",
+    visible = true,
+    flashed = true,
+    label = call.target.label,
+    target = vim.deepcopy(call.target),
+  }
+  call.cb(result)
+end
+
+local function open_remote(opts)
+  local fd = opts.dispatch or make_fake_dispatch()
+  local ft = opts.target_mod or make_fake_target(opts.candidates or {})
+  local events = { results = {}, cancels = 0, polishes = {} }
+  local handle = require("s2t.ui.nui.confirm").open({
+    text = opts.text or "hello",
+    enter = opts.enter ~= false,
+    deps = { target = ft, dispatch = fd },
+    remote = {
+      target = opts.target,
+      tabpage = vim.api.nvim_get_current_tabpage(),
+      on_result = function(result, action, text)
+        table.insert(events.results, { result = result, action = action, text = text })
+      end,
+      on_cancel = function()
+        events.cancels = events.cancels + 1
+      end,
+      on_polish = function(text, selected)
+        table.insert(events.polishes, { text = text, target = selected })
+      end,
+    },
+  })
+  return handle, fd, ft, events
+end
+
+local function close_if_alive(handle)
+  if handle and handle.is_alive and handle.is_alive() then
+    pcall(handle.close)
+  end
+end
+
+local function main()
+  local notify_messages, restore_notify = support.capture_notify()
+  local t1 = make_candidate("cccc0001-0000-4000-8000-000000000011", "Claude Code", "claude")
+  local t2 = make_candidate("dddd0002-0000-4000-8000-000000000012", "Codex", "codex")
+  local t3 = make_candidate("eeee0003-0000-4000-8000-000000000013", "Pi Terminal", "unknown")
+
+  local ok, err = xpcall(function()
+    -- Scenario B: rapid Tab switching coalesces preview; stale first preview callback is ignored.
+    local ft = make_fake_target({ t1, t2, t3 })
+    ft.auto_preview = false
+    local fd = make_fake_dispatch()
+    local handle, _, _, events = open_remote({
+      text = "rapid switch text",
+      target = t1,
+      dispatch = fd,
+      target_mod = ft,
+    })
+    assert(handle and handle.is_alive(), "rapid confirm opened")
+    focus(handle)
+    support.wait(function() return #ft.preview_calls >= 1 end, 1000)
+    support.wait(function() return ft.list_calls >= 1 end, 1000)
+    settle(30)
+    local first_preview = ft.preview_calls[1]
+    support.eq(first_preview.target.surface_id, t1.surface_id, "initial preview target")
+    -- Two Tab presses in one input sequence, before any preview timer fires.
+    keys("<Tab><Tab>")
+    support.wait(function() return #ft.preview_calls >= 2 end, 1000)
+    settle(40)
+    support.eq(#ft.preview_calls, 2, "rapid Tab previews coalesced")
+    support.eq(ft.preview_calls[2].target.surface_id, t3.surface_id, "coalesced preview targets final selection")
+    support.eq(handle.get_target().surface_id, t3.surface_id, "selected target is final Tab target")
+    support.truthy(handle.get_border_text().top:find(t3.short_id, 1, true), "border shows final target")
+    complete_preview(ft.preview_calls[2])
+    settle(20)
+    -- First preview returns last; must be ignored.
+    complete_preview(first_preview)
+    settle(20)
+    support.eq(handle.get_target().surface_id, t3.surface_id, "late preview does not change target")
+    support.truthy(handle.get_border_text().top:find(t3.short_id, 1, true), "late preview does not change label")
+    support.truthy(not handle.get_border_text().top:find(t1.short_id, 1, true), "stale target label not shown")
+    keys("<CR>")
+    support.wait(function() return #fd.requests == 1 end, 1000)
+    support.eq(fd.requests[1].opts.target.surface_id, t3.surface_id, "send target matches visible selected target")
+    support.eq(fd.requests[1].opts.text, "rapid switch text", "send text exact")
+    support.eq(fd.requests[1].opts.action, "submit", "normal Enter submits")
+    fd.respond(1, { ok = true, status = "submitted" })
+    support.wait(function() return handle.get_state() == "submitted" end, 1000)
+    support.wait(function() return not handle.is_alive() end, 1000)
+    support.eq(#events.results, 1, "on_result called once")
+
+    -- Scenario C: edit newline, copy, reflash, cancel, and closed-tab callbacks never deliver.
+    ft = make_fake_target({ t1, t2, t3 })
+    fd = make_fake_dispatch()
+    local h2, _, _, ev2 = open_remote({
+      text = "line1",
+      target = t1,
+      dispatch = fd,
+      target_mod = ft,
+    })
+    focus(h2)
+    support.wait(function() return #ft.preview_calls >= 1 end, 1000)
+    complete_preview(ft.preview_calls[1])
+    settle(30)
+    keys("iPRE<CR>POST<Esc>")
+    settle(30)
+    support.eq(h2.get_buf_text(), "PRE\nPOSTline1", "insert mode Enter preserves newline")
+    support.eq(#fd.requests, 0, "editing did not dispatch")
+    local preview_before_f = #ft.preview_calls
+    keys("f")
+    support.wait(function() return #ft.preview_calls > preview_before_f end, 1000)
+    support.eq(#fd.requests, 0, "reflash f did not dispatch")
+    complete_preview(ft.preview_calls[#ft.preview_calls])
+    settle(20)
+    keys("y")
+    settle(30)
+    support.eq(vim.fn.getreg("+"), "PRE\nPOSTline1", "copy y copies final text")
+    support.eq(#fd.requests, 0, "copy y did not dispatch")
+    support.truthy(h2.is_alive(), "copy keeps confirm open")
+    keys("q")
+    support.wait(function() return not h2.is_alive() end, 1000)
+    support.wait(function() return ev2.cancels == 1 end, 1000)
+    support.eq(ev2.cancels, 1, "q cancels without dispatch")
+    support.eq(#fd.requests, 0, "cancel produced zero dispatch")
+
+    -- Callback arriving after tabpage closed is ignored and never dispatches.
+    local orig_tab = vim.api.nvim_get_current_tabpage()
+    vim.cmd("tabnew")
+    local temp_tab = vim.api.nvim_get_current_tabpage()
+    local ft_close = make_fake_target({ t1, t2 })
+    ft_close.auto_preview = false
+    local fd_close = make_fake_dispatch()
+    local h_close = open_remote({
+      text = "closed tab text",
+      target = t1,
+      dispatch = fd_close,
+      target_mod = ft_close,
+    })
+    focus(h_close)
+    support.wait(function() return #ft_close.preview_calls >= 1 end, 1000)
+    local held_call = ft_close.preview_calls[1]
+    support.wait(function() return ft_close.list_calls >= 1 end, 1000)
+    settle(20)
+    support.eq(h_close.is_alive(), true, "confirm alive before closing its tab")
+    vim.api.nvim_set_current_tabpage(temp_tab)
+    vim.cmd("tabclose")
+    support.eq(vim.api.nvim_tabpage_is_valid(temp_tab), false, "confirm tab closed")
+    support.eq(vim.api.nvim_get_current_tabpage(), orig_tab, "returned to original tab")
+    support.eq(h_close.is_alive(), false, "confirm dead after tab close")
+    settle(20)
+    local cb_ok, cb_err = pcall(function()
+      complete_preview(held_call)
+    end)
+    support.eq(cb_ok, true, "callback after close does not error: " .. tostring(cb_err))
+    settle(30)
+    support.eq(#fd_close.requests, 0, "callback after tab close never dispatched")
+    support.eq(#fd_close.requests, 0, "closed-tab confirm has zero delivery")
+
+    -- Scenario D: forced send failure retains text/target/origin cursor and locks duplicate confirm.
+    vim.cmd("enew!")
+    local origin_buf = vim.api.nvim_get_current_buf()
+    vim.api.nvim_buf_set_lines(origin_buf, 0, -1, false, { "origin one", "origin two" })
+    vim.api.nvim_win_set_cursor(0, { 2, 3 })
+    local origin_win = vim.api.nvim_get_current_win()
+    local ft_fail = make_fake_target({ t1, t2 })
+    local fd_fail = make_fake_dispatch()
+    local h_fail, _, _, ev_fail = open_remote({
+      text = "final draft text",
+      target = t1,
+      dispatch = fd_fail,
+      target_mod = ft_fail,
+    })
+    focus(h_fail)
+    support.wait(function() return #ft_fail.preview_calls >= 1 end, 1000)
+    complete_preview(ft_fail.preview_calls[1])
+    settle(30)
+    keys("<CR>")
+    support.wait(function() return #fd_fail.requests == 1 end, 1000)
+    support.eq(h_fail.get_state(), "sending", "state sending after Enter")
+    support.eq(vim.api.nvim_get_option_value("modifiable", { buf = h_fail.bufnr }), false,
+      "buffer frozen while sending")
+    support.truthy(h_fail.get_border_text().top:find("发送中", 1, true), "border shows sending")
+    -- Duplicate Enter during sending is suppressed.
+    keys("<CR>")
+    settle(30)
+    support.eq(#fd_fail.requests, 1, "duplicate Enter during sending suppressed")
+    -- Tab during sending cannot retarget.
+    keys("<Tab>")
+    settle(30)
+    support.eq(h_fail.get_target().surface_id, t1.surface_id, "Tab disabled during sending")
+    -- Fail explicitly.
+    fd_fail.respond(1, {
+      ok = false,
+      status = "failed",
+      definite = true,
+      code = "rejected",
+      message = "目标拒绝写入",
+    })
+    support.wait(function() return h_fail.get_state() == "failed" end, 1000)
+    support.truthy(h_fail.is_alive(), "popup stays open after failure")
+    support.eq(h_fail.get_buf_text(), "final draft text", "failure retains final text")
+    support.eq(h_fail.get_target().surface_id, t1.surface_id, "failure retains target")
+    support.eq(vim.api.nvim_get_option_value("modifiable", { buf = h_fail.bufnr }), true,
+      "failure unlocks buffer")
+    support.truthy(h_fail.get_border_text().top:find("失败", 1, true), "border shows failed state")
+    support.eq(vim.api.nvim_buf_get_lines(origin_buf, 0, -1, false)[1], "origin one",
+      "failure leaves origin buffer unchanged")
+    support.eq(vim.api.nvim_win_get_cursor(origin_win)[1], 2, "failure leaves origin cursor line unchanged")
+    support.eq(vim.api.nvim_win_get_cursor(origin_win)[2], 3, "failure leaves origin cursor column unchanged")
+    local saw_fail_notify = false
+    for _, m in ipairs(notify_messages) do
+      if m.msg:find("发送失败", 1, true) then saw_fail_notify = true end
+    end
+    support.truthy(saw_fail_notify, "failure notification shown")
+    -- Definite rejection allows corrected retry.
+    keys("<CR>")
+    support.wait(function() return #fd_fail.requests == 2 end, 1000)
+    fd_fail.respond(2, { ok = true, status = "submitted" })
+    support.wait(function() return h_fail.get_state() == "submitted" end, 1000)
+    support.wait(function() return not h_fail.is_alive() end, 1000)
+    support.eq(#ev_fail.results, 2, "both result callbacks delivered")
+
+    -- Scenario E: remote Ctrl-S in insert mode fills only, success flashes again.
+    local ft_fill = make_fake_target({ t1, t2 })
+    local fd_fill = make_fake_dispatch()
+    local h_fill, _, _, ev_fill = open_remote({
+      text = "多行\n文本\\n",
+      target = t1,
+      dispatch = fd_fill,
+      target_mod = ft_fill,
+    })
+    focus(h_fill)
+    support.wait(function() return #ft_fill.preview_calls >= 1 end, 1000)
+    complete_preview(ft_fill.preview_calls[1])
+    settle(30)
+    local previews_before_success = #ft_fill.preview_calls
+    keys("i<C-s>")
+    support.wait(function() return #fd_fill.requests == 1 end, 1000)
+    support.eq(fd_fill.requests[1].opts.action, "fill", "Ctrl-S in insert mode requests fill")
+    support.eq(fd_fill.requests[1].opts.text, "多行\n文本\\n", "Ctrl-S text exact")
+    fd_fill.respond(1, { ok = true, status = "filled" })
+    support.wait(function() return h_fill.get_state() == "filled" end, 1000)
+    support.wait(function() return not h_fill.is_alive() end, 1000)
+    support.wait(function() return #ft_fill.preview_calls > previews_before_success end, 1000)
+    support.eq(ev_fill.results[1].action, "fill", "on_result fill action")
+    support.eq(ev_fill.results[1].result.status, "filled", "filled result status")
+
+    -- Scenario F: hidden target and flash failure explicitly warned with border markers.
+    local ft_hidden = make_fake_target({ t1, t2 })
+    ft_hidden.preview_override = function(target)
+      return {
+        status = "hidden",
+        visible = false,
+        flashed = false,
+        reason = "workspace_hidden",
+        label = target.label,
+        target = target,
+      }
+    end
+    local h_hidden = open_remote({ text = "hidden", target = t1, target_mod = ft_hidden })
+    support.wait(function() return h_hidden.get_border_text().top:find("隐藏", 1, true) ~= nil end, 1000)
+    support.truthy(h_hidden.get_border_text().top:find("工作区未选中", 1, true), "hidden reason in border")
+    close_if_alive(h_hidden)
+    local ft_flashfail = make_fake_target({ t1, t2 })
+    ft_flashfail.preview_override = function(target)
+      return {
+        status = "ok",
+        visible = true,
+        flashed = false,
+        flash_failed = true,
+        flash_error = "flash_failed",
+        label = target.label,
+        target = target,
+      }
+    end
+    local h_flashfail = open_remote({ text = "flashfail", target = t1, target_mod = ft_flashfail })
+    support.wait(function() return h_flashfail.get_border_text().top:find("闪烁失败", 1, true) ~= nil end, 1000)
+    close_if_alive(h_flashfail)
+    local saw_hidden_warn, saw_flash_warn = false, false
+    for _, m in ipairs(notify_messages) do
+      if m.msg:find("目标不可见", 1, true) then saw_hidden_warn = true end
+      if m.msg:find("目标闪烁失败", 1, true) then saw_flash_warn = true end
+    end
+    support.truthy(saw_hidden_warn, "hidden target warning explicit")
+    support.truthy(saw_flash_warn, "flash failure warning explicit")
+
+    -- Scenario G: local mode keeps original Enter / Ctrl-S / insert Enter / q behavior.
+    local accepts, cancels = {}, 0
+    local lh = require("s2t.ui.nui.confirm").open({
+      title=" Local ",
+      text="local text",
+      enter=true,
+      on_accept=function(text) table.insert(accepts, text) end,
+      on_cancel=function() cancels = cancels + 1 end,
+    })
+    focus(lh)
+    keys("<CR>")
+    support.wait(function() return #accepts == 1 end, 1000)
+    support.eq(accepts[1], "local text", "local Enter accepts text")
+    support.eq(cancels, 0, "local Enter no cancel")
+    lh = require("s2t.ui.nui.confirm").open({
+      title=" Local ", text="local ctrl-s", enter=true,
+      on_accept=function(text) table.insert(accepts, text) end,
+      on_cancel=function() cancels = cancels + 1 end,
+    })
+    focus(lh)
+    keys("<C-s>")
+    support.wait(function() return #accepts == 2 end, 1000)
+    support.eq(accepts[2], "local ctrl-s", "local normal Ctrl-S accepts text")
+    lh = require("s2t.ui.nui.confirm").open({
+      title=" Local ", text="local insert ctrl-s", enter=true,
+      on_accept=function(text) table.insert(accepts, text) end,
+      on_cancel=function() cancels = cancels + 1 end,
+    })
+    focus(lh)
+    keys("i<C-s>")
+    support.wait(function() return #accepts == 3 end, 1000)
+    support.eq(accepts[3], "local insert ctrl-s", "local insert Ctrl-S accepts text")
+    lh = require("s2t.ui.nui.confirm").open({
+      title=" Local ", text="X", enter=true,
+      on_accept=function(text) table.insert(accepts, text) end,
+      on_cancel=function() cancels = cancels + 1 end,
+    })
+    focus(lh)
+    keys("iA<CR>B<Esc>")
+    settle(30)
+    support.eq(#accepts, 3, "local insert Enter does not accept")
+    local local_buf_text = table.concat(vim.api.nvim_buf_get_lines(lh.bufnr, 0, -1, false), "\n")
+    support.eq(local_buf_text, "A\nBX", "local insert Enter preserves newline")
+    keys("q")
+    support.wait(function() return cancels == 1 end, 1000)
+    support.eq(#accepts, 3, "local q cancels without accept")
+
+    -- Scenario A (AE1): transcribe in tab A, switch away during pending, return and
+    -- temporarily switch target, polish, and submit only the polished final text.
+    local target_mod = require("s2t.core.target")
+    target_mod.reset()
+    support.configure({
+      output = { cmux = { enabled = true, cli = vim.fn.fnamemodify("tests/fixtures/cmux.lua", ":p"),
+        dispatch_timeout_ms = 2000 } },
+      audio = { save_audio_files = true },
+    })
+
+    local cand_claude = make_candidate("abab1111-0000-4000-8000-000000000021", "Claude Code", "claude")
+    local cand_codex = make_candidate("cdcd2222-0000-4000-8000-000000000022", "Codex", "codex")
+    cand_claude.version = nil
+    cand_codex.version = nil
+    cand_claude.workspace_id = "11111111-aaaa-4aaa-8aaa-000000000000"
+    cand_codex.workspace_id = "11111111-aaaa-4aaa-8aaa-000000000000"
+
+    -- Replace the cmux process with the offline executable fixture CLI and
+    -- discovery with fixed sessions; the real target module and confirm UI run.
+    local fixture_topology = {
+      caller = { surface_id = "aaaa0001-0000-4000-8000-000000000000",
+        workspace_id = "11111111-aaaa-4aaa-8aaa-000000000000" },
+      active = { surface_id = "aaaa0001-0000-4000-8000-000000000000",
+        workspace_id = "11111111-aaaa-4aaa-8aaa-000000000000" },
+      windows = {
+        {
+          id = "10000000-0000-4000-8000-000000000001",
+          index = 0, visible = true, active = true,
+          selected_workspace_id = "11111111-aaaa-4aaa-8aaa-000000000000",
+          workspaces = {
+            {
+              id = "11111111-aaaa-4aaa-8aaa-000000000000",
+              title = "S2T Test", index = 0, selected = true, active = true,
+              panes = {
+                {
+                  id = "20000000-0000-4000-8000-000000000001", index = 0, focused = true,
+                  surfaces = {
+                    { id = cand_claude.surface_id, type = "terminal", title = "Claude Code",
+                      selected_in_pane = true, selected = true, index = 0 },
+                    { id = cand_codex.surface_id, type = "terminal", title = "Codex",
+                      selected_in_pane = true, selected = true, index = 1 },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    }
+    vim.env.S2T_CMUX_FIXTURE_TOPOLOGY = vim.json.encode(fixture_topology)
+    vim.env.S2T_CMUX_FIXTURE_FLASH_FAIL = nil
+    vim.env.S2T_CMUX_FIXTURE_LOG = support.root .. "/scenario-a-cmux.log"
+    vim.fn.delete(vim.env.S2T_CMUX_FIXTURE_LOG)
+
+    local claude_adapter = require("s2t.output.claude")
+    local codex_adapter = require("s2t.output.codex")
+    local orig_claude_discover = claude_adapter.discover_sessions
+    local orig_codex_discover = codex_adapter.discover_sessions
+    claude_adapter.discover_sessions = function()
+      return { ok = true, sessions = {
+        { agent = "claude", surface_id = cand_claude.surface_id, session_id = "sess-abab1111",
+          status = "idle", name = "one" },
+      } }
+    end
+    codex_adapter.discover_sessions = function()
+      return { ok = true, sessions = {
+        { agent = "codex", surface_id = cand_codex.surface_id, session_id = "pid:22",
+          status = "unknown" },
+      } }
+    end
+
+    local fd_a = make_fake_dispatch()
+    package.loaded["s2t.output.dispatch"] = fd_a
+
+    local confirm_mod = require("s2t.ui.nui.confirm")
+    local orig_confirm_open = confirm_mod.open
+    local opened_confirms = {}
+    confirm_mod.open = function(opts)
+      local h = orig_confirm_open(opts)
+      table.insert(opened_confirms, { handle = h, opts = opts })
+      return h
+    end
+    local compare_mod = require("s2t.ui.nui.compare")
+    local orig_compare_open = compare_mod.open
+    local opened_compares = {}
+    compare_mod.open = function(opts)
+      local h = orig_compare_open(opts)
+      table.insert(opened_compares, { handle = h, opts = opts })
+      return h
+    end
+
+    local provider_mod = require("s2t.ai.provider")
+    local saved_provider = {
+      select_provider_interactive = provider_mod.select_provider_interactive,
+      get_default_provider = provider_mod.get_default_provider,
+      set_default_provider = provider_mod.set_default_provider,
+      process_text = provider_mod.process_text,
+    }
+    local last_polish_opts, last_polish_text = nil, nil
+    provider_mod.select_provider_interactive = function() return "deepseek" end
+    provider_mod.get_default_provider = function() return "deepseek" end
+    provider_mod.set_default_provider = function() end
+    provider_mod.process_text = function(text, _, opts)
+      last_polish_text = text
+      last_polish_opts = opts
+      return { cancel = function() end }
+    end
+
+    local doubao_mod = require("s2t.ai.doubao")
+    local saved_doubao_transcribe = doubao_mod.transcribe_wav
+    local last_doubao_opts = nil
+    doubao_mod.transcribe_wav = function(_, opts)
+      last_doubao_opts = opts
+      return { cancel = function() end }
+    end
+
+    local orch = require("s2t.core.orchestrator")
+    require("s2t.init").setup_autocmds()
+
+    local tabA = vim.api.nvim_get_current_tabpage()
+    vim.cmd("tabnew")
+    local tabB = vim.api.nvim_get_current_tabpage()
+    vim.api.nvim_set_current_tabpage(tabA)
+    vim.cmd("enew!")
+    local origin_bufA = vim.api.nvim_get_current_buf()
+    vim.api.nvim_buf_set_lines(origin_bufA, 0, -1, false, { "origin A line" })
+    vim.api.nvim_win_set_cursor(0, { 1, 0 })
+
+    local bind_default = assert(target_mod.bind(tabA, cand_claude))
+    assert(target_mod.bind(tabB, cand_codex))
+    local default_version = bind_default.version
+    local default_surface = bind_default.surface_id
+
+    local wav_path = support.root .. "/scenario-a.wav"
+    support.write_file(wav_path, "RIFF-fake-audio")
+    orch.transcribe_wav(wav_path)
+    support.wait(function() return last_doubao_opts ~= nil end, 1000)
+    -- Switch away while transcription is still running.
+    vim.api.nvim_set_current_tabpage(tabB)
+    settle(20)
+    -- Transcription finishes on tab B: result must become pending for tab A.
+    last_doubao_opts.on_final("后端接口返回文本", { duration = 1.5 })
+    settle(30)
+    support.eq(#opened_confirms, 0, "result pending while on other tab")
+    support.eq(#fd_a.requests, 0, "no delivery while pending")
+    -- Return to tab A: TabEnter shows the pending confirm with the snapshotted target.
+    vim.api.nvim_set_current_tabpage(tabA)
+    support.wait(function() return #opened_confirms == 1 end, 1500)
+    local first_confirm = opened_confirms[1]
+    support.eq(first_confirm.handle.get_state(), "pending", "pending confirm state")
+    support.eq(first_confirm.opts.remote.target.surface_id, default_surface, "pending confirm uses binding target")
+    focus(first_confirm.handle)
+    support.wait(function()
+      local info = first_confirm.handle.get_target_info()
+      return info ~= nil and info.flashed == true
+    end, 2500)
+    support.truthy(first_confirm.handle.get_border_text().top:find(cand_claude.short_id, 1, true),
+      "border shows default Claude target")
+    -- Temporary Tab selection changes this request only.
+    keys("<Tab>")
+    support.wait(function() return first_confirm.handle.get_target().surface_id == cand_codex.surface_id end, 1000)
+    support.truthy(first_confirm.handle.get_border_text().top:find(cand_codex.short_id, 1, true),
+      "border shows temporarily selected Codex")
+    support.eq(target_mod.get(tabA).surface_id, default_surface, "temporary Tab did not change default binding")
+    support.eq(target_mod.get(tabA).version, default_version, "default binding version unchanged")
+    -- Polish from the confirm window; result returns to the unified confirm entry.
+    keys("p")
+    support.wait(function() return last_polish_opts ~= nil end, 2000)
+    support.eq(last_polish_text, "后端接口返回文本", "polish received current confirm text")
+    support.eq(#fd_a.requests, 0, "polish stage did not dispatch")
+    last_polish_opts.on_success({
+      original_text = last_polish_text,
+      output_text = "润色后的最终文本",
+      model = "fake",
+      usage = {},
+    })
+    support.wait(function() return #opened_compares == 1 end, 2000)
+    support.truthy(opened_compares[1].opts.target_label:find(cand_codex.short_id, 1, true),
+      "compare border retains Codex target")
+    support.eq(opened_compares[1].opts.status_label, "待确认", "compare border shows pending status")
+    focus(opened_compares[1].handle)
+    settle(30)
+    keys("<CR>")
+    support.wait(function() return #opened_confirms == 2 end, 2000)
+    local second_confirm = opened_confirms[2]
+    support.eq(second_confirm.handle.get_state(), "pending", "polished confirm pending")
+    support.eq(second_confirm.handle.get_target().surface_id, cand_codex.surface_id,
+      "polished confirm retains temporary Codex target")
+    support.eq(second_confirm.handle.get_buf_text(), "润色后的最终文本", "polished text shown")
+    support.eq(#fd_a.requests, 0, "polish result did not auto-dispatch")
+    focus(second_confirm.handle)
+    settle(40)
+    keys("<CR>")
+    support.wait(function() return #fd_a.requests == 1 end, 1000)
+    support.eq(fd_a.requests[1].opts.target.surface_id, cand_codex.surface_id,
+      "final submit targets selected Codex")
+    support.eq(fd_a.requests[1].opts.action, "submit", "final action submit")
+    support.eq(fd_a.requests[1].opts.text, "润色后的最终文本", "only polished final text submitted")
+    support.eq(fd_a.requests[1].opts.tabpage, tabA, "request owned by original tabpage")
+    fd_a.respond(1, { ok = true, status = "submitted" })
+    support.wait(function() return second_confirm.handle.get_state() == "submitted" end, 1000)
+    support.wait(function() return not second_confirm.handle.is_alive() end, 1000)
+    support.eq(target_mod.get(tabA).surface_id, default_surface, "default binding stays Claude after submit")
+    support.eq(target_mod.get(tabA).version, default_version, "default binding version stays unchanged")
+    support.eq(vim.api.nvim_buf_get_lines(origin_bufA, 0, -1, false)[1], "origin A line",
+      "remote submit leaves origin buffer unchanged")
+    local auth_id = first_confirm.opts.remote.target.auth_id
+    support.truthy(auth_id ~= nil, "snapshot carried auth id")
+    support.eq(target_mod.is_authorized(tabA, auth_id), false, "successful submit releases remote auth")
+
+    -- Cleanup scenario A state and restore patched modules.
+    claude_adapter.discover_sessions = orig_claude_discover
+    codex_adapter.discover_sessions = orig_codex_discover
+    confirm_mod.open = orig_confirm_open
+    compare_mod.open = orig_compare_open
+    provider_mod.select_provider_interactive = saved_provider.select_provider_interactive
+    provider_mod.get_default_provider = saved_provider.get_default_provider
+    provider_mod.set_default_provider = saved_provider.set_default_provider
+    provider_mod.process_text = saved_provider.process_text
+    doubao_mod.transcribe_wav = saved_doubao_transcribe
+    package.loaded["s2t.output.dispatch"] = real_dispatch
+    target_mod.reset()
+    if vim.api.nvim_tabpage_is_valid(tabB) then
+      pcall(vim.api.nvim_set_current_tabpage, tabB)
+      pcall(vim.cmd, "tabclose")
+    end
+    if vim.api.nvim_tabpage_is_valid(tabA) then
+      pcall(vim.api.nvim_set_current_tabpage, tabA)
+    end
+  end, debug.traceback)
+  restore_notify()
+  if not ok then
+    error(err)
+  end
+end
+
+main()
+print("PASS confirm integration suite")

@@ -16,13 +16,29 @@ function M.open(opts)
   local width = math.min(140, math.floor(vim.o.columns * 0.92))
   local height = math.min(38, math.floor(vim.o.lines * 0.85))
 
+  local result_border_text = {
+    top = opts.result_title or " Result ",
+    top_align = "center",
+  }
+  if opts.target_label or opts.status_label then
+    local parts = {}
+    if opts.status_label and opts.status_label ~= "" then
+      table.insert(parts, opts.status_label)
+    end
+    if opts.target_label and opts.target_label ~= "" then
+      table.insert(parts, opts.target_label)
+    end
+    result_border_text.bottom = " " .. table.concat(parts, " | ") .. " "
+    result_border_text.bottom_align = "center"
+  end
+
   local original_popup = Popup({
     border = { style = "rounded", text = { top = opts.original_title or " Original ", top_align = "center" } },
     win_options = { winblend = 5, wrap = true, linebreak = true, breakindent = true },
   })
 
   local result_popup = Popup({
-    border = { style = "rounded", text = { top = opts.result_title or " Result ", top_align = "center" } },
+    border = { style = "rounded", text = result_border_text },
     enter = opts.enter == true,  -- 正确处理 false 和 nil 的情况
     focusable = true,
     win_options = { winblend = 5, wrap = true, linebreak = true, breakindent = true },

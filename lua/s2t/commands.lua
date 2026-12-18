@@ -26,9 +26,36 @@ function M.register()
     require("s2t.ui.fzf").show_history()
   end, { desc = "S2T: show transcription history" })
 
-  vim.api.nvim_create_user_command("S2TPolish", function()
-    require("s2t.core.orchestrator").polish_interactive()
-  end, { desc = "S2T: polish/transform text via DeepSeek" })
+  vim.api.nvim_create_user_command("S2TPolish", function(opts)
+    local explicit_range = nil
+    if opts and opts.range == 2 and opts.line1 and opts.line2 then
+      local bufnr = vim.api.nvim_get_current_buf()
+      local vm = vim.fn.visualmode()
+      local lt, gt = vim.fn.getpos("'<"), vim.fn.getpos("'>")
+      local line2_text = vim.api.nvim_buf_get_lines(bufnr, opts.line2 - 1, opts.line2, false)[1] or ""
+      if vm == "V" or lt[2] == 0 or gt[2] == 0 then
+        explicit_range = {
+          bufnr = bufnr,
+          start_row = opts.line1 - 1,
+          start_col = 0,
+          end_row = opts.line2 - 1,
+          end_col = #line2_text,
+        }
+      else
+        local end_row = math.max(0, (gt[2] or opts.line2) - 1)
+        local end_line = vim.api.nvim_buf_get_lines(bufnr, end_row, end_row + 1, false)[1] or ""
+        local end_col = math.min(tonumber(gt[3]) or #end_line, #end_line)
+        explicit_range = {
+          bufnr = bufnr,
+          start_row = math.max(0, (lt[2] or opts.line1) - 1),
+          start_col = math.max(0, (lt[3] or 1) - 1),
+          end_row = end_row,
+          end_col = end_col,
+        }
+      end
+    end
+    require("s2t.core.orchestrator").polish_interactive(explicit_range)
+  end, { range = true, desc = "S2T: polish/transform text via DeepSeek" })
 
   vim.api.nvim_create_user_command("S2TLogs", function()
     require("s2t.ui.fzf").view_logs()
@@ -37,6 +64,18 @@ function M.register()
   vim.api.nvim_create_user_command("S2TConfig", function()
     require("s2t.ui.config").open()
   end, { desc = "S2T: configure credentials and settings" })
+
+  vim.api.nvim_create_user_command("S2TTarget", function()
+    require("s2t.ui.fzf.targets").show()
+  end, { desc = "S2T: bind a Claude Code/Codex cmux target for this tab" })
+
+  vim.api.nvim_create_user_command("S2TTargetInfo", function()
+    require("s2t.ui.fzf.targets").info()
+  end, { desc = "S2T: show cmux target binding for this tab" })
+
+  vim.api.nvim_create_user_command("S2TTargetClear", function()
+    require("s2t.ui.fzf.targets").clear()
+  end, { desc = "S2T: clear cmux target binding for this tab" })
 
   vim.api.nvim_create_user_command("S2TDebugOn", function()
     log.enable_debug()
