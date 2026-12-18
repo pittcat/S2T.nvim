@@ -1,0 +1,7 @@
+definition names matching composer/draft: []
+property names matching composer/draft: ['AppMetadata.showInComposerWhenUnlinked', 'PluginInterface.composerIcon', 'PluginInterface.composerIconUrl']
+ThreadStartParams properties: approvalPolicy, approvalsReviewer, baseInstructions, config, cwd, developerInstructions, ephemeral, model, modelProvider, personality, sandbox, serviceName, serviceTier, sessionStartSource, threadSource
+TurnStartParams properties: approvalPolicy, approvalsReviewer, clientUserMessageId, cwd, disabledPluginIds, effort, input, model, outputSchema, parentTurnId, personality, rootTurnId, sandboxPolicy, serviceTier, serviceTierForTurn, summary, threadId, toolOutput, turnTrigger
+QueuedSubmission properties: clientUserMessageId, id, input, responsesapiClientMetadata
+Observed CLI `codex queue --help`: Queue a message for an existing session; options --thread, --message, --resume, --remote.
+Observed live behavior: queued item consumed and new TUI turn started while composer draft DRAFT-保留不发送 was still present; no fill-only/composer guard API.

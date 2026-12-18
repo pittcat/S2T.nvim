@@ -1,0 +1,31 @@
+{
+ "ok": true,
+ "pid": 3176,
+ "port": 55579,
+ "sessions": [
+  {
+   "pid": 6132,
+   "session_id": "b88f0f11-8131-4a58-9d71-cb0ad69dfe7e",
+   "surface_id": "5551133E-2D34-468F-933C-2F98BC70106D",
+   "workspace_id": "F30CC9EE-0FEE-4F26-8ED7-179051939142",
+   "name": "S2T-TARGET-20261217-011917",
+   "live": true,
+   "last_poll_age_ms": 8,
+   "pending_request_id": null,
+   "pending_action": null,
+   "pending_delivered": false
+  },
+  {
+   "pid": 6101,
+   "session_id": "e71577b1-944e-4d67-af02-33d989d22d4e",
+   "surface_id": "4EF11A1D-2C47-41EA-A540-F2E5876A1DD6",
+   "workspace_id": "F30CC9EE-0FEE-4F26-8ED7-179051939142",
+   "name": "S2T-TARGET-20261217-011917",
+   "live": true,
+   "last_poll_age_ms": 59,
+   "pending_request_id": null,
+   "pending_action": null,
+   "pending_delivered": false
+  }
+ ]
+}

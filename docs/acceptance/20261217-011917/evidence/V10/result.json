@@ -1,0 +1,93 @@
+{
+ "run": "20261217-011917",
+ "scenario": "V10 local paste/copy/cancel/selection polish after target cleared",
+ "started": "2026-12-17T02:25:31+0800",
+ "targets_baseline": {
+  "A": {
+   "user": 5,
+   "assistant": 5
+  },
+  "B": {
+   "user": 5,
+   "assistant": 5
+  },
+  "V9": {
+   "user": 1,
+   "assistant": 1
+  },
+  "codex": {
+   "files": 1,
+   "user_items": 0
+  }
+ },
+ "binding_after_clear": [],
+ "buffer_initial": [
+  "BASE-LINE"
+ ],
+ "cancel_confirm": {
+  "conf_alive": true,
+  "matches": true,
+  "winid": 1353,
+  "count": 1,
+  "text": "呃，那个，请只回复本会话的测试代号，后接数字4739，不调用工具。",
+  "remote": false
+ },
+ "copied_register": "呃，那个，请只回复本会话的测试代号，后接数字4739，不调用工具。",
+ "copy_ok": true,
+ "cancel_confirm_after": {
+  "conf_alive": false,
+  "matches": true,
+  "winid": 1353,
+  "count": 1,
+  "text": "呃，那个，请只回复本会话的测试代号，后接数字4739，不调用工具。",
+  "remote": false
+ },
+ "cancel_buffer_unchanged": true,
+ "paste1_confirm": {
+  "matches": true,
+  "winid": 1359,
+  "count": 2,
+  "conf_alive": true,
+  "text": "呃，那个，请只回复本会话的测试代号，后接数字4739，不调用工具。",
+  "remote": false
+ },
+ "after_paste1": [
+  "BASE-LIN呃，那个，请只回复本会话的测试代号，后接数字4739，不调用工具。E"
+ ],
+ "paste1_ok": true,
+ "paste2_confirm": {
+  "matches": true,
+  "winid": 1364,
+  "count": 3,
+  "conf_alive": true,
+  "text": "呃，那个，请只回复本会话的测试代号，后接数字4739，不调用工具。",
+  "remote": false
+ },
+ "after_paste2": [
+  "BASE-LIN呃，那个，请只回复本会话的测试代号，后接数字4739，不调用工具。E呃，那个，请只回复本会话的测试代号，后接数字4739，不调用工具。"
+ ],
+ "paste2_ok": true,
+ "visual_mode_after_V": "sent",
+ "compare": {
+  "original": "呃那个，请只回复本会话的测试代号，后接数字4739，不调用工具。",
+  "winid": 1371,
+  "n": 1,
+  "alive": true,
+  "result": "请只回复本会话的测试代号，后接数字4739，不调用工具。"
+ },
+ "buffer_after_polish": [
+  "UNCHANGED-FIRST-LINE",
+  "请只回复本会话的测试代号，后接数字4739，不调用工具。"
+ ],
+ "polish_applied": true,
+ "dispatch_log": [],
+ "no_remote_dispatch": true,
+ "targets_unchanged": true,
+ "target_diffs": {
+  "A": true,
+  "B": true,
+  "V9": true,
+  "codex": true
+ },
+ "finished": "2026-12-17T02:25:47+0800"
+}

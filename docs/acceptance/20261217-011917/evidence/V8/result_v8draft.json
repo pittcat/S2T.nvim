@@ -1,0 +1,229 @@
+{
+ "run": "20261217-011917",
+ "scenario": "V8 existing draft rejection for both actions",
+ "started": "2026-12-17T02:07:54+0800",
+ "baseline": {
+  "user": 5,
+  "assistant": 5
+ },
+ "confirm_before": {
+  "info": {
+   "status": "ok",
+   "target": {
+    "surface_id": "5551133E-2D34-468F-933C-2F98BC70106D",
+    "label": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua · ✳ S2T-TARGET-20261217-011917 · 5551133e",
+    "visible": true,
+    "workspace_id": "F30CC9EE-0FEE-4F26-8ED7-179051939142",
+    "workspace_title": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua",
+    "surface_title": "✳ S2T-TARGET-20261217-011917",
+    "short_id": "5551133e",
+    "window_id": "06F1230E-C9F7-45FE-BC84-ACB3587C84B4",
+    "available": true,
+    "pane_index": 2,
+    "surface_index": 2,
+    "index_in_pane": 0,
+    "order": [
+     0,
+     1,
+     2,
+     2
+    ],
+    "active": false,
+    "display": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua · ✳ S2T-TARGET-20261217-011917 · 5551133e",
+    "selected_in_pane": true,
+    "workspace_index": 1,
+    "window_index": 0,
+    "here": false,
+    "surface_type": "terminal",
+    "pane_id": "1170A714-23D3-4B45-BB3F-2F01815970D0",
+    "focused": false,
+    "selected": true
+   },
+   "label": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua · ✳ S2T-TARGET-20261217-011917 · 5551133e",
+   "visible": true,
+   "flashed": true
+  },
+  "winid": 1214,
+  "alive": true,
+  "target": {
+   "version": 22,
+   "surface_id": "5551133E-2D34-468F-933C-2F98BC70106D",
+   "label": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua · ✳ S2T-TARGET-20261217-011917 · 5551133e",
+   "auth_id": "48aa0488-4d69-4403-b2cf-1b8779138394",
+   "session_id": "b88f0f11-8131-4a58-9d71-cb0ad69dfe7e",
+   "workspace_id": "F30CC9EE-0FEE-4F26-8ED7-179051939142",
+   "agent": "claude",
+   "workspace_title": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua",
+   "surface_title": "✳ S2T-TARGET-20261217-011917",
+   "short_id": "5551133e",
+   "window_id": "06F1230E-C9F7-45FE-BC84-ACB3587C84B4",
+   "pane_id": "1170A714-23D3-4B45-BB3F-2F01815970D0",
+   "bound_at": 1797444475
+  },
+  "border": {
+   "bottom": " Enter 提交 | C-s 填入 | Tab 切换目标 | f 重闪 | y 复制 | p 润色 | q 取消 ",
+   "top": " 待确认 | nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua · ✳ S2T-TARGET-20261217-011917 · 5551133e [可见] "
+  },
+  "state": "pending",
+  "count": 1,
+  "text": "已有草稿时不应覆盖\n第二行与提交都不应改变草稿"
+ },
+ "after_ctrl_s": {
+  "info": {
+   "status": "ok",
+   "target": {
+    "surface_id": "5551133E-2D34-468F-933C-2F98BC70106D",
+    "label": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua · ✳ S2T-TARGET-20261217-011917 · 5551133e",
+    "visible": true,
+    "workspace_id": "F30CC9EE-0FEE-4F26-8ED7-179051939142",
+    "workspace_title": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua",
+    "surface_title": "✳ S2T-TARGET-20261217-011917",
+    "short_id": "5551133e",
+    "window_id": "06F1230E-C9F7-45FE-BC84-ACB3587C84B4",
+    "available": true,
+    "pane_index": 2,
+    "surface_index": 2,
+    "index_in_pane": 0,
+    "order": [
+     0,
+     1,
+     2,
+     2
+    ],
+    "active": false,
+    "display": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua · ✳ S2T-TARGET-20261217-011917 · 5551133e",
+    "selected_in_pane": true,
+    "workspace_index": 1,
+    "window_index": 0,
+    "here": false,
+    "surface_type": "terminal",
+    "pane_id": "1170A714-23D3-4B45-BB3F-2F01815970D0",
+    "focused": false,
+    "selected": true
+   },
+   "label": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua · ✳ S2T-TARGET-20261217-011917 · 5551133e",
+   "visible": true,
+   "flashed": true
+  },
+  "winid": 1214,
+  "alive": true,
+  "failure": "目标输入框已有草稿，已拒绝覆盖",
+  "target": {
+   "version": 22,
+   "surface_id": "5551133E-2D34-468F-933C-2F98BC70106D",
+   "label": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua · ✳ S2T-TARGET-20261217-011917 · 5551133e",
+   "auth_id": "48aa0488-4d69-4403-b2cf-1b8779138394",
+   "session_id": "b88f0f11-8131-4a58-9d71-cb0ad69dfe7e",
+   "workspace_id": "F30CC9EE-0FEE-4F26-8ED7-179051939142",
+   "agent": "claude",
+   "workspace_title": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua",
+   "surface_title": "✳ S2T-TARGET-20261217-011917",
+   "short_id": "5551133e",
+   "window_id": "06F1230E-C9F7-45FE-BC84-ACB3587C84B4",
+   "pane_id": "1170A714-23D3-4B45-BB3F-2F01815970D0",
+   "bound_at": 1797444475
+  },
+  "border": {
+   "bottom": " 失败：目标输入框已有草稿，已拒绝覆盖 | 保留正文与目标，可复制、重选或修正后重试 ",
+   "top": " 失败 | nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua · ✳ S2T-TARGET-20261217-011917 · 5551133e [可见] "
+  },
+  "state": "failed",
+  "count": 1,
+  "text": "已有草稿时不应覆盖\n第二行与提交都不应改变草稿"
+ },
+ "after_enter": {
+  "info": {
+   "status": "ok",
+   "target": {
+    "surface_id": "5551133E-2D34-468F-933C-2F98BC70106D",
+    "label": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua · ✳ S2T-TARGET-20261217-011917 · 5551133e",
+    "visible": true,
+    "workspace_id": "F30CC9EE-0FEE-4F26-8ED7-179051939142",
+    "workspace_title": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua",
+    "surface_title": "✳ S2T-TARGET-20261217-011917",
+    "short_id": "5551133e",
+    "window_id": "06F1230E-C9F7-45FE-BC84-ACB3587C84B4",
+    "available": true,
+    "pane_index": 2,
+    "surface_index": 2,
+    "index_in_pane": 0,
+    "order": [
+     0,
+     1,
+     2,
+     2
+    ],
+    "active": false,
+    "display": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua · ✳ S2T-TARGET-20261217-011917 · 5551133e",
+    "selected_in_pane": true,
+    "workspace_index": 1,
+    "window_index": 0,
+    "here": false,
+    "surface_type": "terminal",
+    "pane_id": "1170A714-23D3-4B45-BB3F-2F01815970D0",
+    "focused": false,
+    "selected": true
+   },
+   "label": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua · ✳ S2T-TARGET-20261217-011917 · 5551133e",
+   "visible": true,
+   "flashed": true
+  },
+  "winid": 1214,
+  "alive": true,
+  "failure": "目标输入框已有草稿，已拒绝覆盖",
+  "target": {
+   "version": 22,
+   "surface_id": "5551133E-2D34-468F-933C-2F98BC70106D",
+   "label": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua · ✳ S2T-TARGET-20261217-011917 · 5551133e",
+   "auth_id": "48aa0488-4d69-4403-b2cf-1b8779138394",
+   "session_id": "b88f0f11-8131-4a58-9d71-cb0ad69dfe7e",
+   "workspace_id": "F30CC9EE-0FEE-4F26-8ED7-179051939142",
+   "agent": "claude",
+   "workspace_title": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua",
+   "surface_title": "✳ S2T-TARGET-20261217-011917",
+   "short_id": "5551133e",
+   "window_id": "06F1230E-C9F7-45FE-BC84-ACB3587C84B4",
+   "pane_id": "1170A714-23D3-4B45-BB3F-2F01815970D0",
+   "bound_at": 1797444475
+  },
+  "border": {
+   "bottom": " 失败：目标输入框已有草稿，已拒绝覆盖 | 保留正文与目标，可复制、重选或修正后重试 ",
+   "top": " 失败 | nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua · ✳ S2T-TARGET-20261217-011917 · 5551133e [可见] "
+  },
+  "state": "failed",
+  "count": 1,
+  "text": "已有草稿时不应覆盖\n第二行与提交都不应改变草稿"
+ },
+ "dispatch_log": [
+  {
+   "ok": false,
+   "code": "draft_present",
+   "definite": true,
+   "elapsed_ms": 152,
+   "status": "failed",
+   "action": "fill"
+  },
+  {
+   "ok": false,
+   "code": "draft_present",
+   "definite": true,
+   "elapsed_ms": 140,
+   "status": "failed",
+   "action": "submit"
+  }
+ ],
+ "screen_unchanged": true,
+ "text_retained": true,
+ "transcript_unchanged": true,
+ "codes": [
+  "draft_present",
+  "draft_present"
+ ],
+ "actions": [
+  "fill",
+  "submit"
+ ],
+ "rejected_both": true,
+ "passed": true,
+ "finished": "2026-12-17T02:08:03+0800"
+}

@@ -1,0 +1,39 @@
+
+ ▐▛███▛█   Claude Code v2.1.348
+▝▜██████▀  deepseek-v4.1-flash[1m] with medium effort · API Usage Billing
+ ▝▝   ▝▝   ~/Dev/lua/S2T.nvim
+
+
+∷ Held peer message — from an unidentified session [verified pid 25562]; preview: «S2T-U1 协议测试：请只回复 OK 
+  两个字母，不要调用任何工具。» — not delivered to Claude (1 held). The sender did not attest its permission mode and this session
+  bypasses prompts. Review it below, or set "crossSessionInbound" to "accept".
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────── S2T-U1-CLAUDE-20261216-225749 ─
+❯ Try "refactor defaults.lua"
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Model: deepseek-v4.1-flash[1m] | Ctx: 0 | ⎇ main | (+1159,-144)
+  ⏵⏵ bypass permissions on (shift+tab to cycle)

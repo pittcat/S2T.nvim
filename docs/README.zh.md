@@ -26,3 +26,11 @@
 - `../doc/s2t.txt`（英文标签帮助）
 - `help.md`（英文帮助说明）
 - `help.zh.md`（中文帮助说明）
+
+## cmux 集成与验证
+
+- `cmux-compatibility.md` — U1 真机能力结论、Claude 会话内接收端与 Codex 缺口
+- `acceptance/20261217-011917/report.md` — 最新验收报告（Claude 真机 V1–V10 已验证；Codex 阻塞）
+- `acceptance/20261216-225749/report.md` — 首轮 U1/UI/离线验收报告
+- `../tests/e2e/voice.md` — 真实语音验收协议
+- `../tests/e2e/report-template.md` — 验收记录模板

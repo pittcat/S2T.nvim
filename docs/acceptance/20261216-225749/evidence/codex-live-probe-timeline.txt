@@ -1,0 +1,10 @@
+Synthetic isolated CODEX_HOME test timeline (thread 01a27f65-893a-7e83-9221-cd99f526a9c2)
+Observed Codex CLI 0.177.4; queued message 01a27f69-552b-7090-a9b2-2be2b3f8e7e5
+Observed TUI composer draft kept in input box: DRAFT-保留不发送
+2026-12-16T15:08:40.548Z user: S2T-U1-CODEX-PROBE-20261216-225749：请只回复 OK 两个字母，不要调用任何工具。
+2026-12-16T15:08:43.726Z assistant: OK
+2026-12-16T15:12:19.430Z user: S2T-U1-CODEX-DRAFT-PROBE：请只回复 OK，不要调用工具。
+2026-12-16T15:12:21.341Z assistant: OK
+2026-12-16T15:12:53.413Z user: DRAFT-保留不发送
+2026-12-16T15:12:56.344Z assistant: 已保留，不发送。
+Note: queued probe user message and OK reply completed before the draft was submitted later; violates R6 draft guard.

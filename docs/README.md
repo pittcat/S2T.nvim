@@ -26,3 +26,11 @@ This project maintains separate Chinese and English documentation sets.
 - `../doc/s2t.txt` (English help tags)
 - `help.md` (English help guide)
 - `help.zh.md` (中文帮助说明)
+
+## cmux Integration & Verification
+
+- `cmux-compatibility.md` — U1 live capability results, Claude in-session receiver, Codex gaps
+- `acceptance/20261217-011917/report.md` — latest run report (Claude V1–V10 live verified; Codex blocked)
+- `acceptance/20261216-225749/report.md` — earlier U1/UI/offline run report
+- `../tests/e2e/voice.md` — live voice acceptance protocol
+- `../tests/e2e/report-template.md` — per-run acceptance record template

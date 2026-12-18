@@ -1,0 +1,9 @@
+Last login: Thu Dec 17 01:56:26 on ttys108
+You have mail.
+cd /Users/pittcat/Dev && claude --session-id 96abb477-f296-4f63-8af7-28aeeda940b8 --name S2T-V7-20261217-011917 --plugin-dir /tmp/s2t-live-20261217-011917/nvimdata/claude-receiver-plugin
+
+~/Dev ⌚ 1:56:43
+$ cd /Users/pittcat/Dev && claude --session-id 96abb477-f296-4f63-8af7-28aeeda940b8 --name S2T-V7-20261217-011917 --plugin-dir /tmp/s2t-live-20261217-011917/nvimdata/claude-receiver-plugin
+
+~/Dev ⌚ 1:56:51
+$

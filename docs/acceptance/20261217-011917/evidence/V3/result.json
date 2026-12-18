@@ -1,0 +1,211 @@
+{
+ "run": "20261217-011917",
+ "scenario": "V3 hidden target + simulated flash failure",
+ "started": "2026-12-17T01:43:55+0800",
+ "hidden_session": {
+  "pid": 58610,
+  "session_id": "b9fef182-1b21-48dd-ab2c-137f1c097d35",
+  "surface_id": "62AE7F22-4B0B-45D5-B028-C669AFD275F8",
+  "workspace_id": "AEF41562-D50C-47FE-8FBF-04D6C498275B",
+  "name": "S2T-HIDDEN-20261217-011917",
+  "live": true,
+  "last_poll_age_ms": 50,
+  "pending_request_id": null,
+  "pending_action": null,
+  "pending_delivered": false
+ },
+ "baseline": {
+  "e71577b1-944e-4d67-af02-33d989d22d4e": {
+   "user": 2,
+   "assistant": 2
+  },
+  "b88f0f11-8131-4a58-9d71-cb0ad69dfe7e": {
+   "user": 2,
+   "assistant": 2
+  },
+  "b9fef182-1b21-48dd-ab2c-137f1c097d35": {
+   "user": 0,
+   "assistant": 0
+  },
+  "codex": {
+   "files": 1,
+   "user_items": 0
+  }
+ },
+ "hidden_confirm": {
+  "winid": 1025,
+  "alive": true,
+  "text": "请只回复本绘画的测试代号，后接数字5286，不调用工具。",
+  "target": {
+   "version": 4,
+   "surface_id": "62AE7F22-4B0B-45D5-B028-C669AFD275F8",
+   "label": "✳ S2T-HIDDEN-20261217-011917 · ✳ S2T-HIDDEN-20261217-011917 · 62ae7f22",
+   "auth_id": "f2883aaf-1dba-404f-90f1-07e061093648",
+   "session_id": "b9fef182-1b21-48dd-ab2c-137f1c097d35",
+   "workspace_id": "AEF41562-D50C-47FE-8FBF-04D6C498275B",
+   "agent": "claude",
+   "workspace_title": "✳ S2T-HIDDEN-20261217-011917",
+   "surface_title": "✳ S2T-HIDDEN-20261217-011917",
+   "short_id": "62ae7f22",
+   "window_id": "06F1230E-C9F7-45FE-BC84-ACB3587C84B4",
+   "pane_id": "7363B3CD-35FE-48AF-B375-0E75D3587698",
+   "bound_at": 1797443039
+  },
+  "border": {
+   "bottom": " Enter 提交 | C-s 填入 | Tab 切换目标 | f 重闪 | y 复制 | p 润色 | q 取消 ",
+   "top": " 待确认 | ✳ S2T-HIDDEN-20261217-011917 · ✳ S2T-HIDDEN-20261217-011917 · 62ae7f22 [隐藏：工作区未选中] "
+  },
+  "state": "pending",
+  "count": 1,
+  "info": {
+   "reason": "workspace_hidden",
+   "status": "hidden",
+   "target": {
+    "surface_id": "62AE7F22-4B0B-45D5-B028-C669AFD275F8",
+    "label": "✳ S2T-HIDDEN-20261217-011917 · ✳ S2T-HIDDEN-20261217-011917 · 62ae7f22",
+    "visible": false,
+    "workspace_id": "AEF41562-D50C-47FE-8FBF-04D6C498275B",
+    "visible_reason": "workspace_hidden",
+    "workspace_title": "✳ S2T-HIDDEN-20261217-011917",
+    "focused": true,
+    "short_id": "62ae7f22",
+    "window_id": "06F1230E-C9F7-45FE-BC84-ACB3587C84B4",
+    "available": false,
+    "selected_in_pane": true,
+    "hidden_reason": "workspace_hidden",
+    "index_in_pane": 0,
+    "order": [
+     0,
+     1,
+     0,
+     0
+    ],
+    "active": false,
+    "display": "✳ S2T-HIDDEN-20261217-011917 · ✳ S2T-HIDDEN-20261217-011917 · 62ae7f22 [工作区未选中]",
+    "surface_index": 0,
+    "pane_index": 0,
+    "workspace_index": 1,
+    "window_index": 0,
+    "here": false,
+    "surface_type": "terminal",
+    "pane_id": "7363B3CD-35FE-48AF-B375-0E75D3587698",
+    "surface_title": "✳ S2T-HIDDEN-20261217-011917",
+    "selected": true
+   },
+   "label": "✳ S2T-HIDDEN-20261217-011917 · ✳ S2T-HIDDEN-20261217-011917 · 62ae7f22",
+   "visible": false,
+   "flashed": false
+  }
+ },
+ "hidden_preview_log": [
+  {
+   "at": 182614309748708,
+   "status": "hidden",
+   "surface_id": "62AE7F22-4B0B-45D5-B028-C669AFD275F8",
+   "label": "✳ S2T-HIDDEN-20261217-011917 · ✳ S2T-HIDDEN-20261217-011917 · 62ae7f22",
+   "visible": false,
+   "flashed": false
+  }
+ ],
+ "selected_workspace_after_hidden": "* workspace:91  nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua  [selected]",
+ "after_hidden_cancel": {
+  "count": 1,
+  "alive": false
+ },
+ "hidden_zero_delivery": true,
+ "flashfail_confirm": {
+  "winid": 1031,
+  "info": {
+   "reason": "flash_failed",
+   "status": "ok",
+   "target": {
+    "surface_id": "4EF11A1D-2C47-41EA-A540-F2E5876A1DD6",
+    "label": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua · ✳ S2T-TARGET-20261217-011917 · 4ef11a1d",
+    "visible": true,
+    "workspace_id": "F30CC9EE-0FEE-4F26-8ED7-179051939142",
+    "workspace_title": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua",
+    "surface_title": "✳ S2T-TARGET-20261217-011917",
+    "short_id": "4ef11a1d",
+    "window_id": "06F1230E-C9F7-45FE-BC84-ACB3587C84B4",
+    "available": true,
+    "pane_index": 1,
+    "surface_index": 1,
+    "index_in_pane": 0,
+    "order": [
+     0,
+     0,
+     1,
+     1
+    ],
+    "active": false,
+    "display": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua · ✳ S2T-TARGET-20261217-011917 · 4ef11a1d",
+    "selected_in_pane": true,
+    "workspace_index": 0,
+    "window_index": 0,
+    "here": false,
+    "surface_type": "terminal",
+    "pane_id": "8D95398E-F808-4C90-ABBE-5045ADDE82F5",
+    "focused": false,
+    "selected": true
+   },
+   "flash_failed": true,
+   "flash_error": "flash_failed",
+   "label": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua · ✳ S2T-TARGET-20261217-011917 · 4ef11a1d",
+   "visible": true,
+   "flashed": false
+  },
+  "text": "请只回复本会话的测试代号，后接数字5286，不调用工具。",
+  "target": {
+   "version": 5,
+   "surface_id": "4EF11A1D-2C47-41EA-A540-F2E5876A1DD6",
+   "label": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua · ✳ S2T-TARGET-20261217-011917 · 4ef11a1d",
+   "auth_id": "5d93aaea-6644-46e3-924e-0ebc6693f8bf",
+   "session_id": "e71577b1-944e-4d67-af02-33d989d22d4e",
+   "workspace_id": "F30CC9EE-0FEE-4F26-8ED7-179051939142",
+   "agent": "claude",
+   "workspace_title": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua",
+   "surface_title": "✳ S2T-TARGET-20261217-011917",
+   "short_id": "4ef11a1d",
+   "window_id": "06F1230E-C9F7-45FE-BC84-ACB3587C84B4",
+   "pane_id": "8D95398E-F808-4C90-ABBE-5045ADDE82F5",
+   "bound_at": 1797443046
+  },
+  "border": {
+   "bottom": " Enter 提交 | C-s 填入 | Tab 切换目标 | f 重闪 | y 复制 | p 润色 | q 取消 ",
+   "top": " 待确认 | nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua · ✳ S2T-TARGET-20261217-011917 · 4ef11a1d [闪烁失败：flash_failed] "
+  },
+  "state": "pending",
+  "count": 1,
+  "alive": true
+ },
+ "flashfail_preview_log": [
+  {
+   "at": 182622101019208,
+   "status": "ok",
+   "surface_id": "4EF11A1D-2C47-41EA-A540-F2E5876A1DD6",
+   "label": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua · ✳ S2T-TARGET-20261217-011917 · 4ef11a1d",
+   "visible": true,
+   "flashed": false
+  }
+ ],
+ "after_counts": {
+  "e71577b1-944e-4d67-af02-33d989d22d4e": {
+   "user": 2,
+   "assistant": 2
+  },
+  "b88f0f11-8131-4a58-9d71-cb0ad69dfe7e": {
+   "user": 2,
+   "assistant": 2
+  },
+  "b9fef182-1b21-48dd-ab2c-137f1c097d35": {
+   "user": 0,
+   "assistant": 0
+  },
+  "codex": {
+   "files": 1,
+   "user_items": 0
+  }
+ },
+ "zero_delivery": true,
+ "finished": "2026-12-17T01:44:13+0800"
+}

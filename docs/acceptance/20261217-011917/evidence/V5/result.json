@@ -1,0 +1,304 @@
+{
+ "run": "20261217-011917",
+ "scenario": "V5 live Ctrl-S fill multiline/Chinese/code/backslash/long text + AE3 draft guard",
+ "corpus_len": 806,
+ "corpus_lines": 10,
+ "started": "2026-12-17T01:52:03+0800",
+ "baseline": {
+  "B": {
+   "user": 5,
+   "assistant": 5
+  },
+  "A": {
+   "user": 4,
+   "assistant": 4
+  },
+  "codex": {
+   "files": 1,
+   "user_items": 0
+  }
+ },
+ "confirm_before_fill": {
+  "info": {
+   "status": "ok",
+   "target": {
+    "surface_id": "5551133E-2D34-468F-933C-2F98BC70106D",
+    "label": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua · ✳ S2T-TARGET-20261217-011917 · 5551133e",
+    "visible": true,
+    "workspace_id": "F30CC9EE-0FEE-4F26-8ED7-179051939142",
+    "workspace_title": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua",
+    "surface_title": "✳ S2T-TARGET-20261217-011917",
+    "short_id": "5551133e",
+    "window_id": "06F1230E-C9F7-45FE-BC84-ACB3587C84B4",
+    "available": true,
+    "pane_index": 2,
+    "surface_index": 2,
+    "index_in_pane": 0,
+    "order": [
+     0,
+     0,
+     2,
+     2
+    ],
+    "active": false,
+    "display": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua · ✳ S2T-TARGET-20261217-011917 · 5551133e",
+    "selected_in_pane": true,
+    "workspace_index": 0,
+    "window_index": 0,
+    "here": false,
+    "surface_type": "terminal",
+    "pane_id": "1170A714-23D3-4B45-BB3F-2F01815970D0",
+    "focused": false,
+    "selected": true
+   },
+   "label": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua · ✳ S2T-TARGET-20261217-011917 · 5551133e",
+   "visible": true,
+   "flashed": true
+  },
+  "winid": 1137,
+  "bufnr": 139,
+  "count": 1,
+  "target": {
+   "version": 14,
+   "surface_id": "5551133E-2D34-468F-933C-2F98BC70106D",
+   "label": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua · ✳ S2T-TARGET-20261217-011917 · 5551133e",
+   "auth_id": "b8b2aa30-644f-464f-8aa3-2f3c07f97212",
+   "session_id": "b88f0f11-8131-4a58-9d71-cb0ad69dfe7e",
+   "workspace_id": "F30CC9EE-0FEE-4F26-8ED7-179051939142",
+   "agent": "claude",
+   "workspace_title": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua",
+   "surface_title": "✳ S2T-TARGET-20261217-011917",
+   "short_id": "5551133e",
+   "window_id": "06F1230E-C9F7-45FE-BC84-ACB3587C84B4",
+   "pane_id": "1170A714-23D3-4B45-BB3F-2F01815970D0",
+   "bound_at": 1797443347
+  },
+  "border": {
+   "bottom": " Enter 提交 | C-s 填入 | Tab 切换目标 | f 重闪 | y 复制 | p 润色 | q 取消 ",
+   "top": " 待确认 | nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua · ✳ S2T-TARGET-20261217-011917 · 5551133e [可见] "
+  },
+  "state": "pending",
+  "text": "语音填入逐字校验：\n第一行中文保留，第二行包含空行。\n\n第四行在空行之后：\n```lua\nlocal path = \"C:\\\\temp\\\\file\"\nprint(\"literal \\\\n stays backslash-n\")\n```\n长文开始：测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格 1234567890；\n长文结束：请只回复本会话的测试代号，后接数字 4739，不调用工具。",
+  "alive": true
+ },
+ "fill_state": {
+  "count": 1,
+  "alive": false
+ },
+ "fill_state_after": {
+  "count": 1,
+  "alive": false
+ },
+ "target_screen_after_fill": "⏺ 白鹿-844739\n\n✻ Churned for 3s · done 1:47\n\n› Prompt from the s2t-claude-receiver plugin\n❯ 请只回复本会话的测试代号，后接数字4739，不调用工具。                                                                                   \n\n  Thought for 3s \n\n⏺ 白鹿-844739\n\n✻ Cooked for 4s · done 1:48\n\n› Prompt from the s2t-claude-receiver plugin\n❯ 请只回复本会话的测试代号，后接数字4739，不调用工具。                                                                                   \n\n⏺ 白鹿-844739\n\n✻ Baked for 2s · done 1:49\n\n─── ↑ 4 more ─────────────────────────────────────────────────────────────────────────────────────────────── S2T-TARGET-20261217-011917 ─\n  ```lua\n  local path = \"C:\\\\temp\\\\file\"\n  print(\"literal \\\\n stays backslash-n\")\n  ```\n  长文开始：测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格\n  1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格\n  1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格\n  1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格\n  1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格\n  1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格\n  1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格\n  1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格\n  1234567890；\n  长文结束：请只回复本会话的测试代号，后接数字 4739，不调用工具。\n─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n  Model: deepseek-v4.1-flash[1m] | Ctx: 18.7k | ⎇ no git | (no git)\n  ⏵⏵ bypass permissions on (shift+tab to cycle)",
+ "turns_delta_after_fill": {
+  "B_user": 0,
+  "B_assistant": 0,
+  "A_changed": false,
+  "codex_changed": false
+ },
+ "zero_turn_delta": true,
+ "second_confirm_before_reject": {
+  "info": {
+   "status": "ok",
+   "target": {
+    "surface_id": "5551133E-2D34-468F-933C-2F98BC70106D",
+    "label": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua · ✳ S2T-TARGET-20261217-011917 · 5551133e",
+    "visible": true,
+    "workspace_id": "F30CC9EE-0FEE-4F26-8ED7-179051939142",
+    "workspace_title": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua",
+    "surface_title": "✳ S2T-TARGET-20261217-011917",
+    "short_id": "5551133e",
+    "window_id": "06F1230E-C9F7-45FE-BC84-ACB3587C84B4",
+    "available": true,
+    "pane_index": 2,
+    "surface_index": 2,
+    "index_in_pane": 0,
+    "order": [
+     0,
+     0,
+     2,
+     2
+    ],
+    "active": false,
+    "display": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua · ✳ S2T-TARGET-20261217-011917 · 5551133e",
+    "selected_in_pane": true,
+    "workspace_index": 0,
+    "window_index": 0,
+    "here": false,
+    "surface_type": "terminal",
+    "pane_id": "1170A714-23D3-4B45-BB3F-2F01815970D0",
+    "focused": false,
+    "selected": true
+   },
+   "label": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua · ✳ S2T-TARGET-20261217-011917 · 5551133e",
+   "visible": true,
+   "flashed": true
+  },
+  "winid": 1142,
+  "bufnr": 144,
+  "count": 2,
+  "target": {
+   "version": 14,
+   "surface_id": "5551133E-2D34-468F-933C-2F98BC70106D",
+   "label": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua · ✳ S2T-TARGET-20261217-011917 · 5551133e",
+   "auth_id": "9553aa01-0c0b-420d-a4ad-a701bfbe3d3b",
+   "session_id": "b88f0f11-8131-4a58-9d71-cb0ad69dfe7e",
+   "workspace_id": "F30CC9EE-0FEE-4F26-8ED7-179051939142",
+   "agent": "claude",
+   "workspace_title": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua",
+   "surface_title": "✳ S2T-TARGET-20261217-011917",
+   "short_id": "5551133e",
+   "window_id": "06F1230E-C9F7-45FE-BC84-ACB3587C84B4",
+   "pane_id": "1170A714-23D3-4B45-BB3F-2F01815970D0",
+   "bound_at": 1797443347
+  },
+  "border": {
+   "bottom": " Enter 提交 | C-s 填入 | Tab 切换目标 | f 重闪 | y 复制 | p 润色 | q 取消 ",
+   "top": " 待确认 | nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua · ✳ S2T-TARGET-20261217-011917 · 5551133e [可见] "
+  },
+  "state": "pending",
+  "text": "不应覆盖已有草稿\n第二行",
+  "alive": true
+ },
+ "reject_state": {
+  "info": {
+   "status": "ok",
+   "target": {
+    "surface_id": "5551133E-2D34-468F-933C-2F98BC70106D",
+    "label": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua · ✳ S2T-TARGET-20261217-011917 · 5551133e",
+    "visible": true,
+    "workspace_id": "F30CC9EE-0FEE-4F26-8ED7-179051939142",
+    "workspace_title": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua",
+    "surface_title": "✳ S2T-TARGET-20261217-011917",
+    "short_id": "5551133e",
+    "window_id": "06F1230E-C9F7-45FE-BC84-ACB3587C84B4",
+    "available": true,
+    "pane_index": 2,
+    "surface_index": 2,
+    "index_in_pane": 0,
+    "order": [
+     0,
+     0,
+     2,
+     2
+    ],
+    "active": false,
+    "display": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua · ✳ S2T-TARGET-20261217-011917 · 5551133e",
+    "selected_in_pane": true,
+    "workspace_index": 0,
+    "window_index": 0,
+    "here": false,
+    "surface_type": "terminal",
+    "pane_id": "1170A714-23D3-4B45-BB3F-2F01815970D0",
+    "focused": false,
+    "selected": true
+   },
+   "label": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua · ✳ S2T-TARGET-20261217-011917 · 5551133e",
+   "visible": true,
+   "flashed": true
+  },
+  "failure": "目标输入框已有草稿，已拒绝覆盖",
+  "winid": 1142,
+  "bufnr": 144,
+  "count": 2,
+  "target": {
+   "version": 14,
+   "surface_id": "5551133E-2D34-468F-933C-2F98BC70106D",
+   "label": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua · ✳ S2T-TARGET-20261217-011917 · 5551133e",
+   "auth_id": "9553aa01-0c0b-420d-a4ad-a701bfbe3d3b",
+   "session_id": "b88f0f11-8131-4a58-9d71-cb0ad69dfe7e",
+   "workspace_id": "F30CC9EE-0FEE-4F26-8ED7-179051939142",
+   "agent": "claude",
+   "workspace_title": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua",
+   "surface_title": "✳ S2T-TARGET-20261217-011917",
+   "short_id": "5551133e",
+   "window_id": "06F1230E-C9F7-45FE-BC84-ACB3587C84B4",
+   "pane_id": "1170A714-23D3-4B45-BB3F-2F01815970D0",
+   "bound_at": 1797443347
+  },
+  "border": {
+   "bottom": " 失败：目标输入框已有草稿，已拒绝覆盖 | 保留正文与目标，可复制、重选或修正后重试 ",
+   "top": " 失败 | nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua · ✳ S2T-TARGET-20261217-011917 · 5551133e [可见] "
+  },
+  "state": "failed",
+  "text": "不应覆盖已有草稿\n第二行",
+  "alive": true
+ },
+ "second_confirm_after_reject": {
+  "info": {
+   "status": "ok",
+   "target": {
+    "surface_id": "5551133E-2D34-468F-933C-2F98BC70106D",
+    "label": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua · ✳ S2T-TARGET-20261217-011917 · 5551133e",
+    "visible": true,
+    "workspace_id": "F30CC9EE-0FEE-4F26-8ED7-179051939142",
+    "workspace_title": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua",
+    "surface_title": "✳ S2T-TARGET-20261217-011917",
+    "short_id": "5551133e",
+    "window_id": "06F1230E-C9F7-45FE-BC84-ACB3587C84B4",
+    "available": true,
+    "pane_index": 2,
+    "surface_index": 2,
+    "index_in_pane": 0,
+    "order": [
+     0,
+     0,
+     2,
+     2
+    ],
+    "active": false,
+    "display": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua · ✳ S2T-TARGET-20261217-011917 · 5551133e",
+    "selected_in_pane": true,
+    "workspace_index": 0,
+    "window_index": 0,
+    "here": false,
+    "surface_type": "terminal",
+    "pane_id": "1170A714-23D3-4B45-BB3F-2F01815970D0",
+    "focused": false,
+    "selected": true
+   },
+   "label": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua · ✳ S2T-TARGET-20261217-011917 · 5551133e",
+   "visible": true,
+   "flashed": true
+  },
+  "failure": "目标输入框已有草稿，已拒绝覆盖",
+  "winid": 1142,
+  "bufnr": 144,
+  "count": 2,
+  "target": {
+   "version": 14,
+   "surface_id": "5551133E-2D34-468F-933C-2F98BC70106D",
+   "label": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua · ✳ S2T-TARGET-20261217-011917 · 5551133e",
+   "auth_id": "9553aa01-0c0b-420d-a4ad-a701bfbe3d3b",
+   "session_id": "b88f0f11-8131-4a58-9d71-cb0ad69dfe7e",
+   "workspace_id": "F30CC9EE-0FEE-4F26-8ED7-179051939142",
+   "agent": "claude",
+   "workspace_title": "nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua",
+   "surface_title": "✳ S2T-TARGET-20261217-011917",
+   "short_id": "5551133e",
+   "window_id": "06F1230E-C9F7-45FE-BC84-ACB3587C84B4",
+   "pane_id": "1170A714-23D3-4B45-BB3F-2F01815970D0",
+   "bound_at": 1797443347
+  },
+  "border": {
+   "bottom": " 失败：目标输入框已有草稿，已拒绝覆盖 | 保留正文与目标，可复制、重选或修正后重试 ",
+   "top": " 失败 | nvim --listen /tmp/s2t-live-20261217-011917/nvim.sock -u /tmp/s2t-live-20261217-011917/nvim-init.lua · ✳ S2T-TARGET-20261217-011917 · 5551133e [可见] "
+  },
+  "state": "failed",
+  "text": "不应覆盖已有草稿\n第二行",
+  "alive": true
+ },
+ "target_screen_after_reject": "⏺ 白鹿-844739\n\n✻ Churned for 3s · done 1:47\n\n› Prompt from the s2t-claude-receiver plugin\n❯ 请只回复本会话的测试代号，后接数字4739，不调用工具。                                                                                   \n\n  Thought for 3s \n\n⏺ 白鹿-844739\n\n✻ Cooked for 4s · done 1:48\n\n› Prompt from the s2t-claude-receiver plugin\n❯ 请只回复本会话的测试代号，后接数字4739，不调用工具。                                                                                   \n\n⏺ 白鹿-844739\n\n✻ Baked for 2s · done 1:49\n\n─── ↑ 4 more ─────────────────────────────────────────────────────────────────────────────────────────────── S2T-TARGET-20261217-011917 ─\n  ```lua\n  local path = \"C:\\\\temp\\\\file\"\n  print(\"literal \\\\n stays backslash-n\")\n  ```\n  长文开始：测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格\n  1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格\n  1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格\n  1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格\n  1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格\n  1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格\n  1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格\n  1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格 1234567890；测试中文长段落，保持原样与空格\n  1234567890；\n  长文结束：请只回复本会话的测试代号，后接数字 4739，不调用工具。\n─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n  Model: deepseek-v4.1-flash[1m] | Ctx: 18.7k | ⎇ no git | (no git)\n  ⏵⏵ bypass permissions on (shift+tab to cycle)",
+ "reject_text_retained": true,
+ "reject_code_visible": true,
+ "reject_reason": "目标输入框已有草稿，已拒绝覆盖",
+ "draft_preserved_screen": true,
+ "turns_delta_after_reject": {
+  "B_user": 0,
+  "B_assistant": 0
+ },
+ "zero_turn_delta_after_reject": true,
+ "finished": "2026-12-17T01:52:22+0800",
+ "draft_screen_identical_after_reject": true,
+ "screen_note": "cmux read-screen visible viewport; full draft top is scrolled above viewport but bottom block matches and pre/post reject screens are byte-identical"
+}

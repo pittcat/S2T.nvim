@@ -1,0 +1,20 @@
+1
+FAIL /tmp/s2t-failtest.GSo0QK/fail.lua
+/tmp/s2t-failtest.GSo0QK/fail.lua:1: intentional failure probe
+stack traceback:
+	[C]: in function 'assert'
+	/tmp/s2t-failtest.GSo0QK/fail.lua:1: in main chunk
+	[C]: in function 'dofile'
+	/tmp/s2t-failtest.GSo0QK/run_fail_probe.lua:15: in function </tmp/s2t-failtest.GSo0QK/run_fail_probe.lua:14>
+	[C]: in function 'xpcall'
+	/tmp/s2t-failtest.GSo0QK/run_fail_probe.lua:14: in main chunk
+PASS simulated fill + 6 state changes
+PASS simulated submit + 6 state changes
+SKIP cmux (set S2T_CMUX_PROBE=1 for read-only checks)
+PASS target unit suite
+PASS dispatch unit suite
+PASS receiver integration suite
+PASS confirm integration suite
+SKIP live cmux (set S2T_CMUX_LIVE=1 inside a dedicated cmux workspace)
+PASS e2e cmux offline suite
+S2T pastedS2T pastedCopied to clipboardCanceledS2T pasted

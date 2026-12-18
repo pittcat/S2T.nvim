@@ -39,6 +39,20 @@ COMMANDS                                                     *s2t-commands*
                                                         *:S2TConfig*
 :S2TConfig            Open credentials.json for editing.
 
+                                                        *:S2TTarget*
+:S2TTarget            Bind a Claude Code/Codex cmux target for the current tabpage.
+                      Requires output.cmux.enabled = true. Shows workspace,
+                      terminal name and short id; hidden targets are marked.
+                      Each tabpage has an independent binding.
+
+                                                        *:S2TTargetInfo*
+:S2TTargetInfo        Refresh and show the current tabpage target, visibility and
+                      hidden/invalid reason. Never changes focus or workspace.
+
+                                                        *:S2TTargetClear*
+:S2TTargetClear       Clear the current tabpage cmux target binding and revoke
+                      unsubmitted remote authorization for that tabpage.
+
                                                         *:S2TDebugOn*
 :S2TDebugOn           Enable debug logging (creates /tmp/speech-to-text-debug.flag).
 
@@ -66,6 +80,24 @@ Polish/rewrite result confirmation:
   q                 Cancel
 
 Tip: In insert mode, <Esc> exits to normal mode (use q to cancel).
+
+cmux-target confirmation (only when output.cmux.enabled and a target is bound;
+local mode above is unchanged). Target and state are shown in the popup border,
+never in the text body:
+  <Tab>             Normal mode: temporarily cycle this request's target
+                    (does not change the tabpage default binding)
+  f                 Re-flash the selected target (no delivery)
+  <Enter>           Normal mode: submit final text once
+  <C-s>             Normal or insert mode: fill only (no submit)
+  <Enter> (insert)  Insert a newline
+  y                 Copy final text to clipboard
+  p                 Polish with DeepSeek; result returns to this confirm entry
+  q / <Esc>         Cancel without delivery
+  Insert mode and multiline text, Chinese, Markdown and literal backslashes are
+  preserved. Hidden targets or flash failures show an explicit reason. While
+  sending, duplicate confirmation and retargeting are blocked; explicit failure
+  keeps text/target and unlocks; unknown results forbid automatic retry and can
+  be re-confirmed only after verifying the receiver and editing the text.
 
 ==============================================================================
 HEALTH                                                          *s2t-health*
@@ -96,6 +128,40 @@ Environment variables:
   S2T_DEEPSEEK_API_KEY
   S2T_DEEPSEEK_BASE_URL
   S2T_DEEPSEEK_MODEL
+
+cmux target integration (default off):
+  require("s2t").setup({
+    output = {
+      cmux = {
+        enabled = false,          -- when false no cmux CLI calls are made
+        cli = "cmux",
+        dispatch_timeout_ms = 5000,
+        -- Optional Claude receiver overrides (default state file:
+        -- stdpath("data")/s2t/claude-receiver.json):
+        -- claude_receiver = { state_file = "...", url = "http://127.0.0.1:39271",
+        --                      token = "...", timeout_ms = 4400 },
+      },
+    },
+  })
+
+  - Commands :S2TTarget, :S2TTargetInfo, :S2TTargetClear.
+  - Per-tabpage bindings store workspace/surface UUID, session identity and
+    display labels; closing a tabpage clears its binding and pending auth.
+  - Only structured `tree` reads and `trigger-flash` are issued; focus/workspace
+    selection commands are never used.
+  - Version limits: verified on cmux 0.62.2, Claude Code 2.1.348 and Codex CLI
+    0.177.4. Claude Code is supported via an official in-session plugin using
+    function hooks plus a local loopback receiver hub:
+      python3 lua/s2t/output/claude_receiver_hub.py setup
+      python3 lua/s2t/output/claude_receiver_hub.py serve \
+        --state-file "$HOME/.local/share/nvim/s2t/claude-receiver.json"
+      claude --plugin-dir "$HOME/.local/share/nvim/s2t/claude-receiver-plugin"
+    The receiver binds PID/sessionId/CMUX_SURFACE_ID, rejects busy/approval and
+    non-empty drafts, verifies fill-only equality, returns matched receipts and
+    marks lost receipts unknown without retry. Codex CLI 0.177.4 remains
+    blocked (no in-session composer draft/fill/submit API; see
+    docs/cmux-compatibility.md); the Codex adapter is disabled.
+  - Offline tests: nvim --headless -u tests/minimal_init.lua -l tests/run.lua
 
 Notification configuration (Lua only):
   require("s2t").setup({

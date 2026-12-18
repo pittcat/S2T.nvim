@@ -50,6 +50,58 @@ Neovim 内一键录音（SoX）→ 豆包 ASR 转写（Python bridge）→（可
 - `:S2TDebugOn` / `:S2TDebugOff`：调试日志开关（标志文件：`/tmp/speech-to-text-debug.flag`）
 - `:S2TTraceOn` / `:S2TTraceOff`：追踪日志开关（标志文件：`/tmp/speech-to-text-trace.flag`）
 
+## cmux targets (disabled by default)
+
+`output.cmux.enabled` defaults to `false`. When disabled or when the current tabpage has no binding, S2T.nvim never invokes the cmux CLI, and local paste, copy, cancel, polish, and all original keymaps remain unchanged.
+
+```lua
+require("s2t").setup({
+  output = {
+    cmux = {
+      enabled = false,          -- enable target selection/preview inside cmux
+      cli = "cmux",
+      dispatch_timeout_ms = 5000,
+      -- Optional Claude receiver overrides (defaults to stdpath("data")/s2t/claude-receiver.json):
+      -- claude_receiver = { state_file = "...", url = "http://127.0.0.1:39271", token = "...", timeout_ms = 4400 },
+    },
+  },
+})
+```
+
+Commands available when enabled:
+
+- `:S2TTarget`: choose and bind a Claude Code / Codex terminal target for the current tabpage (shows workspace, terminal name, and an 8-character short id; hidden targets are marked with a reason; bindings are per tabpage and cleaned up when a tab closes)
+- `:S2TTargetInfo`: refresh and show the current tabpage target, visibility, and hidden/invalid reason
+- `:S2TTargetClear`: clear the current tabpage binding and revoke unsubmitted remote authorization for that page
+
+A bound confirmation popup shows target and state in the popup border (never in the text body):
+
+- Normal mode `Enter`: submit the final text once; `Ctrl-S` (normal or insert mode): fill only; insert-mode `Enter` keeps newlines
+- Normal mode `Tab`: temporarily switch this request's target without changing the tab's default binding; `f`: re-flash; `y`: copy; `p`: polish; `q` / `Esc`: cancel
+- Hidden targets and flash failures are reported explicitly; the plugin never changes cmux focus/workspace, and never falls back to another session or the originating buffer
+- While sending, duplicate confirmation and target changes are blocked; explicit failure unlocks and keeps text and target; unknown results ask you to verify the receiver first, forbid automatic retry, and allow re-confirmation after editing
+- History replay (`Ctrl-r`) and standalone selection/history polish stay local
+
+**Version limits and receiver status**: topology, target selection, visible flashing, and focus preservation are verified on cmux 0.62.2, Claude Code 2.1.348, and Codex CLI 0.177.4.
+
+- **Claude Code 2.1.348** is supported through the official in-session plugin function hooks plus a local loopback receiver hub. Render the plugin and start the hub on loopback (`0600` state file at `stdpath("data")/s2t/claude-receiver.json`), then launch the target session inside cmux with `--plugin-dir`:
+
+  ```sh
+  python3 lua/s2t/output/claude_receiver_hub.py setup
+  python3 lua/s2t/output/claude_receiver_hub.py serve \
+    --state-file "$HOME/.local/share/nvim/s2t/claude-receiver.json"
+  claude --plugin-dir "$HOME/.local/share/nvim/s2t/claude-receiver-plugin"
+  ```
+
+  The receiver binds the live Claude PID/session registry entry and `CMUX_SURFACE_ID`, rejects busy turns/approval dialogs and non-empty drafts, verifies fill-only byte equality, returns matched receipts, rejects exited/replaced sessions, and marks lost receipts as unknown without automatic retry. Submitted prompts keep user role with plugin origin (`asUser: true`). Tokens and prompt text are not written to logs or process arguments.
+- **Codex CLI 0.177.4 remains blocked**: no in-session composer read/fill/submit API was found; `codex queue` starts a new turn even while a draft is present and has no fill-only or matched action receipt. The Codex adapter stays explicitly disabled.
+
+See `docs/cmux-compatibility.md` and the latest report `docs/acceptance/20261217-011917/report.md` (Claude live V1–V10 verified; Codex V1–V10 blocked). The offline suite never touches real cmux or cloud services:
+
+```sh
+nvim --headless -u tests/minimal_init.lua -l tests/run.lua
+```
+
 ## 环境变量（可选）
 
 - `S2T_DOUBAO_API_KEY`（新版 REST API）

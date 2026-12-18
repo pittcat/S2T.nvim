@@ -1,0 +1,2 @@
+{"pid": 18255, "sessionId": "a8565de7-7d2d-4d2f-b247-c485194c9a89", "name": "S2T-U1-CLAUDE-20261216-225749", "status": "idle", "kind": "interactive", "version": "2.1.348", "peerProtocol": 1, "peerFeatures": ["notify_idle", "reply_across_default_dirs", "artifact_yield"]}
+transcript_user_entries=0 (held peer message was not delivered to Claude)

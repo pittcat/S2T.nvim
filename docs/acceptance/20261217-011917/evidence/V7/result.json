@@ -1,0 +1,333 @@
+{
+ "run": "20261217-011917",
+ "scenario": "V7 preview then close target / exit to shell / relaunch same-name new session in place",
+ "started": "2026-12-17T01:56:25+0800",
+ "baseline": {
+  "A": {
+   "user": 5,
+   "assistant": 5
+  },
+  "B": {
+   "user": 5,
+   "assistant": 5
+  },
+  "codex": {
+   "files": 1,
+   "user_items": 0
+  }
+ },
+ "close_case_confirm_before": {
+  "info": {
+   "status": "ok",
+   "target": {
+    "surface_id": "07EFD17F-1732-4058-BDC7-E1EF806A6046",
+    "label": "✳ S2T-V7-20261217-011917 · ✳ S2T-V7-20261217-011917 · 07efd17f",
+    "visible": true,
+    "workspace_id": "0F7E6E78-1009-4BF1-85C4-AB461E99EDEB",
+    "workspace_title": "✳ S2T-V7-20261217-011917",
+    "surface_title": "✳ S2T-V7-20261217-011917",
+    "short_id": "07efd17f",
+    "window_id": "06F1230E-C9F7-45FE-BC84-ACB3587C84B4",
+    "available": true,
+    "pane_index": 0,
+    "surface_index": 0,
+    "index_in_pane": 0,
+    "order": [
+     0,
+     1,
+     0,
+     0
+    ],
+    "active": true,
+    "display": "✳ S2T-V7-20261217-011917 · ✳ S2T-V7-20261217-011917 · 07efd17f",
+    "selected_in_pane": true,
+    "workspace_index": 1,
+    "window_index": 0,
+    "here": false,
+    "surface_type": "terminal",
+    "pane_id": "C98DFE32-9F9D-4436-9C18-D6C0F856BEA1",
+    "focused": true,
+    "selected": true
+   },
+   "label": "✳ S2T-V7-20261217-011917 · ✳ S2T-V7-20261217-011917 · 07efd17f",
+   "visible": true,
+   "flashed": true
+  },
+  "winid": 1169,
+  "count": 1,
+  "target": {
+   "version": 17,
+   "surface_id": "07EFD17F-1732-4058-BDC7-E1EF806A6046",
+   "label": "✳ S2T-V7-20261217-011917 · ✳ S2T-V7-20261217-011917 · 07efd17f",
+   "auth_id": "1acae146-71eb-4255-8f63-5218ab0d3953",
+   "session_id": "2e44b15c-93d4-4955-b76b-50729c4f530a",
+   "workspace_id": "0F7E6E78-1009-4BF1-85C4-AB461E99EDEB",
+   "agent": "claude",
+   "workspace_title": "✳ S2T-V7-20261217-011917",
+   "surface_title": "✳ S2T-V7-20261217-011917",
+   "short_id": "07efd17f",
+   "window_id": "06F1230E-C9F7-45FE-BC84-ACB3587C84B4",
+   "pane_id": "C98DFE32-9F9D-4436-9C18-D6C0F856BEA1",
+   "bound_at": 1797443790
+  },
+  "border": {
+   "bottom": " Enter 提交 | C-s 填入 | Tab 切换目标 | f 重闪 | y 复制 | p 润色 | q 取消 ",
+   "top": " 待确认 | ✳ S2T-V7-20261217-011917 · ✳ S2T-V7-20261217-011917 · 07efd17f [可见] "
+  },
+  "state": "pending",
+  "text": "呃，那个，请只回复本会话的测试代号，后接数字4739，不调用工具。",
+  "alive": true
+ },
+ "close_case_preview_log": [
+  {
+   "at": 183365931867750,
+   "status": "ok",
+   "surface_id": "07EFD17F-1732-4058-BDC7-E1EF806A6046",
+   "label": "✳ S2T-V7-20261217-011917 · ✳ S2T-V7-20261217-011917 · 07efd17f",
+   "visible": true,
+   "flashed": true
+  }
+ ],
+ "close_case_after_enter": {
+  "info": {
+   "status": "ok",
+   "target": {
+    "surface_id": "07EFD17F-1732-4058-BDC7-E1EF806A6046",
+    "label": "✳ S2T-V7-20261217-011917 · ✳ S2T-V7-20261217-011917 · 07efd17f",
+    "visible": true,
+    "workspace_id": "0F7E6E78-1009-4BF1-85C4-AB461E99EDEB",
+    "workspace_title": "✳ S2T-V7-20261217-011917",
+    "surface_title": "✳ S2T-V7-20261217-011917",
+    "short_id": "07efd17f",
+    "window_id": "06F1230E-C9F7-45FE-BC84-ACB3587C84B4",
+    "available": true,
+    "pane_index": 0,
+    "surface_index": 0,
+    "index_in_pane": 0,
+    "order": [
+     0,
+     1,
+     0,
+     0
+    ],
+    "active": true,
+    "display": "✳ S2T-V7-20261217-011917 · ✳ S2T-V7-20261217-011917 · 07efd17f",
+    "selected_in_pane": true,
+    "workspace_index": 1,
+    "window_index": 0,
+    "here": false,
+    "surface_type": "terminal",
+    "pane_id": "C98DFE32-9F9D-4436-9C18-D6C0F856BEA1",
+    "focused": true,
+    "selected": true
+   },
+   "label": "✳ S2T-V7-20261217-011917 · ✳ S2T-V7-20261217-011917 · 07efd17f",
+   "visible": true,
+   "flashed": true
+  },
+  "failure": "目标会话不可用或身份不匹配，已停止写入",
+  "winid": 1169,
+  "count": 1,
+  "target": {
+   "version": 17,
+   "surface_id": "07EFD17F-1732-4058-BDC7-E1EF806A6046",
+   "label": "✳ S2T-V7-20261217-011917 · ✳ S2T-V7-20261217-011917 · 07efd17f",
+   "auth_id": "1acae146-71eb-4255-8f63-5218ab0d3953",
+   "session_id": "2e44b15c-93d4-4955-b76b-50729c4f530a",
+   "workspace_id": "0F7E6E78-1009-4BF1-85C4-AB461E99EDEB",
+   "agent": "claude",
+   "workspace_title": "✳ S2T-V7-20261217-011917",
+   "surface_title": "✳ S2T-V7-20261217-011917",
+   "short_id": "07efd17f",
+   "window_id": "06F1230E-C9F7-45FE-BC84-ACB3587C84B4",
+   "pane_id": "C98DFE32-9F9D-4436-9C18-D6C0F856BEA1",
+   "bound_at": 1797443790
+  },
+  "border": {
+   "bottom": " 失败：目标会话不可用或身份不匹配，已停止写入 | 保留正文与目标，可复制、重选或修正后重试 ",
+   "top": " 失败 | ✳ S2T-V7-20261217-011917 · ✳ S2T-V7-20261217-011917 · 07efd17f [可见] "
+  },
+  "state": "failed",
+  "text": "呃，那个，请只回复本会话的测试代号，后接数字4739，不调用工具。",
+  "alive": true
+ },
+ "close_case_clipboard_text": "呃，那个，请只回复本会话的测试代号，后接数字4739，不调用工具。",
+ "close_case_copy_ok": true,
+ "close_case_text_retained": true,
+ "exit_case_confirm_before": {
+  "info": {
+   "status": "ok",
+   "target": {
+    "surface_id": "FD6C5616-D67B-4DE8-826D-BF295F18CA04",
+    "label": "✳ S2T-V7-20261217-011917 · ✳ S2T-V7-20261217-011917 · fd6c5616",
+    "visible": true,
+    "workspace_id": "72755CAA-E5EA-46A7-9928-5D23C0FE87E2",
+    "workspace_title": "✳ S2T-V7-20261217-011917",
+    "surface_title": "✳ S2T-V7-20261217-011917",
+    "short_id": "fd6c5616",
+    "window_id": "06F1230E-C9F7-45FE-BC84-ACB3587C84B4",
+    "available": true,
+    "pane_index": 0,
+    "surface_index": 0,
+    "index_in_pane": 0,
+    "order": [
+     0,
+     1,
+     0,
+     0
+    ],
+    "active": true,
+    "display": "✳ S2T-V7-20261217-011917 · ✳ S2T-V7-20261217-011917 · fd6c5616",
+    "selected_in_pane": true,
+    "workspace_index": 1,
+    "window_index": 0,
+    "here": false,
+    "surface_type": "terminal",
+    "pane_id": "05ECA92A-05F5-43C1-871F-2F0CE9C4B36D",
+    "focused": true,
+    "selected": true
+   },
+   "label": "✳ S2T-V7-20261217-011917 · ✳ S2T-V7-20261217-011917 · fd6c5616",
+   "visible": true,
+   "flashed": true
+  },
+  "winid": 1176,
+  "count": 1,
+  "target": {
+   "version": 18,
+   "surface_id": "FD6C5616-D67B-4DE8-826D-BF295F18CA04",
+   "label": "✳ S2T-V7-20261217-011917 · ✳ S2T-V7-20261217-011917 · fd6c5616",
+   "auth_id": "7fe32ab5-ce4c-4e1c-836d-94443110c99d",
+   "session_id": "96abb477-f296-4f63-8af7-28aeeda940b8",
+   "workspace_id": "72755CAA-E5EA-46A7-9928-5D23C0FE87E2",
+   "agent": "claude",
+   "workspace_title": "✳ S2T-V7-20261217-011917",
+   "surface_title": "✳ S2T-V7-20261217-011917",
+   "short_id": "fd6c5616",
+   "window_id": "06F1230E-C9F7-45FE-BC84-ACB3587C84B4",
+   "pane_id": "05ECA92A-05F5-43C1-871F-2F0CE9C4B36D",
+   "bound_at": 1797443805
+  },
+  "border": {
+   "bottom": " Enter 提交 | C-s 填入 | Tab 切换目标 | f 重闪 | y 复制 | p 润色 | q 取消 ",
+   "top": " 待确认 | ✳ S2T-V7-20261217-011917 · ✳ S2T-V7-20261217-011917 · fd6c5616 [可见] "
+  },
+  "state": "pending",
+  "text": "呃，那个，请只回复本会话的测试代号，后接数字4739，不调用工具。",
+  "alive": true
+ },
+ "exit_case_preview_log": [
+  {
+   "at": 183380888766083,
+   "status": "ok",
+   "surface_id": "FD6C5616-D67B-4DE8-826D-BF295F18CA04",
+   "label": "✳ S2T-V7-20261217-011917 · ✳ S2T-V7-20261217-011917 · fd6c5616",
+   "visible": true,
+   "flashed": true
+  }
+ ],
+ "shell_screen_after_exit": "Last login: Thu Dec 17 01:56:26 on ttys108\nYou have mail.\ncd /Users/pittcat/Dev && claude --session-id 96abb477-f296-4f63-8af7-28aeeda940b8 --name S2T-V7-20261217-011917 --plugin-dir /tmp/s2t-live-20261217-011917/nvimdata/claude-receiver-plugin\n\n~/Dev ⌚ 1:56:43\n$ cd /Users/pittcat/Dev && claude --session-id 96abb477-f296-4f63-8af7-28aeeda940b8 --name S2T-V7-20261217-011917 --plugin-dir /tmp/s2t-live-20261217-011917/nvimdata/claude-receiver-plugin\n\n~/Dev ⌚ 1:56:51\n$",
+ "relaunch_sid": "e0419375-7626-4055-b2f7-de626a45c4e1",
+ "relaunch_session": {
+  "pid": 32286,
+  "session_id": "e0419375-7626-4055-b2f7-de626a45c4e1",
+  "surface_id": "FD6C5616-D67B-4DE8-826D-BF295F18CA04",
+  "workspace_id": "72755CAA-E5EA-46A7-9928-5D23C0FE87E2",
+  "name": "S2T-V7-20261217-011917",
+  "live": true,
+  "last_poll_age_ms": 67,
+  "pending_request_id": null,
+  "pending_action": null,
+  "pending_delivered": false
+ },
+ "relaunch_case_after_enter": {
+  "info": {
+   "status": "ok",
+   "target": {
+    "surface_id": "FD6C5616-D67B-4DE8-826D-BF295F18CA04",
+    "label": "✳ S2T-V7-20261217-011917 · ✳ S2T-V7-20261217-011917 · fd6c5616",
+    "visible": true,
+    "workspace_id": "72755CAA-E5EA-46A7-9928-5D23C0FE87E2",
+    "workspace_title": "✳ S2T-V7-20261217-011917",
+    "surface_title": "✳ S2T-V7-20261217-011917",
+    "short_id": "fd6c5616",
+    "window_id": "06F1230E-C9F7-45FE-BC84-ACB3587C84B4",
+    "available": true,
+    "pane_index": 0,
+    "surface_index": 0,
+    "index_in_pane": 0,
+    "order": [
+     0,
+     1,
+     0,
+     0
+    ],
+    "active": true,
+    "display": "✳ S2T-V7-20261217-011917 · ✳ S2T-V7-20261217-011917 · fd6c5616",
+    "selected_in_pane": true,
+    "workspace_index": 1,
+    "window_index": 0,
+    "here": false,
+    "surface_type": "terminal",
+    "pane_id": "05ECA92A-05F5-43C1-871F-2F0CE9C4B36D",
+    "focused": true,
+    "selected": true
+   },
+   "label": "✳ S2T-V7-20261217-011917 · ✳ S2T-V7-20261217-011917 · fd6c5616",
+   "visible": true,
+   "flashed": true
+  },
+  "failure": "目标会话不可用或身份不匹配，已停止写入",
+  "winid": 1176,
+  "count": 1,
+  "target": {
+   "version": 18,
+   "surface_id": "FD6C5616-D67B-4DE8-826D-BF295F18CA04",
+   "label": "✳ S2T-V7-20261217-011917 · ✳ S2T-V7-20261217-011917 · fd6c5616",
+   "auth_id": "7fe32ab5-ce4c-4e1c-836d-94443110c99d",
+   "session_id": "96abb477-f296-4f63-8af7-28aeeda940b8",
+   "workspace_id": "72755CAA-E5EA-46A7-9928-5D23C0FE87E2",
+   "agent": "claude",
+   "workspace_title": "✳ S2T-V7-20261217-011917",
+   "surface_title": "✳ S2T-V7-20261217-011917",
+   "short_id": "fd6c5616",
+   "window_id": "06F1230E-C9F7-45FE-BC84-ACB3587C84B4",
+   "pane_id": "05ECA92A-05F5-43C1-871F-2F0CE9C4B36D",
+   "bound_at": 1797443805
+  },
+  "border": {
+   "bottom": " 失败：目标会话不可用或身份不匹配，已停止写入 | 保留正文与目标，可复制、重选或修正后重试 ",
+   "top": " 失败 | ✳ S2T-V7-20261217-011917 · ✳ S2T-V7-20261217-011917 · fd6c5616 [可见] "
+  },
+  "state": "failed",
+  "text": "呃，那个，请只回复本会话的测试代号，后接数字4739，不调用工具。",
+  "alive": true
+ },
+ "relaunch_counts": {
+  "user": 0,
+  "assistant": 0
+ },
+ "relaunch_user_texts": [],
+ "relaunch_target_screen": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── S2T-V7-20261217-011917 ─\n❯ Try \"how does <filepath> work?\"\n───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n  Model: deepseek-v4.1-flash[1m] | Ctx: 0 | ⎇ no git | (no git)\n  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents",
+ "relaunch_target_has_no_old_text": true,
+ "relaunch_input_empty_visible": true,
+ "counts_after": {
+  "A": {
+   "user": 5,
+   "assistant": 5
+  },
+  "B": {
+   "user": 5,
+   "assistant": 5
+  },
+  "codex": {
+   "files": 1,
+   "user_items": 0
+  }
+ },
+ "others_unchanged": true,
+ "close_case_failed_ok": true,
+ "relaunch_case_failed_ok": true,
+ "relaunch_zero_delivery": true,
+ "finished": "2026-12-17T01:57:03+0800"
+}

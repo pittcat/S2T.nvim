@@ -1,0 +1,478 @@
+{
+ "run": "20261217-011917",
+ "scenario": "V9 pre-delivery disconnect zero write + lost receipt after write unknown/no retry",
+ "started": "2026-12-17T02:15:25+0800",
+ "workspace": "workspace:104",
+ "surface": "surface:141",
+ "session": {
+  "pid": 32443,
+  "session_id": "50b54d59-57a5-4eac-b3c4-51c0fb45237f",
+  "surface_id": "44AD3E19-1F71-4123-8672-51B6A5CECF80",
+  "workspace_id": "B57A8A6F-5B16-48E3-9045-5B9A357901C1",
+  "name": "S2T-V9-20261217-011917",
+  "live": true,
+  "last_poll_age_ms": 22,
+  "pending_request_id": null,
+  "pending_action": null,
+  "pending_delivered": false
+ },
+ "baseline": {
+  "user": 0,
+  "assistant": 0
+ },
+ "pre_confirm_before": {
+  "info": {
+   "reason": "workspace_hidden",
+   "status": "hidden",
+   "target": {
+    "surface_id": "44AD3E19-1F71-4123-8672-51B6A5CECF80",
+    "label": "✳ S2T-V9-20261217-011917 · ✳ S2T-V9-20261217-011917 · 44ad3e19",
+    "visible": false,
+    "workspace_id": "B57A8A6F-5B16-48E3-9045-5B9A357901C1",
+    "visible_reason": "workspace_hidden",
+    "workspace_title": "✳ S2T-V9-20261217-011917",
+    "focused": true,
+    "short_id": "44ad3e19",
+    "window_id": "06F1230E-C9F7-45FE-BC84-ACB3587C84B4",
+    "available": false,
+    "selected_in_pane": true,
+    "hidden_reason": "workspace_hidden",
+    "index_in_pane": 0,
+    "order": [
+     0,
+     1,
+     0,
+     0
+    ],
+    "active": false,
+    "display": "✳ S2T-V9-20261217-011917 · ✳ S2T-V9-20261217-011917 · 44ad3e19 [工作区未选中]",
+    "surface_index": 0,
+    "pane_index": 0,
+    "workspace_index": 1,
+    "window_index": 0,
+    "here": false,
+    "surface_type": "terminal",
+    "pane_id": "C1162805-01EB-4C6E-8201-AF8DC6C882DD",
+    "surface_title": "✳ S2T-V9-20261217-011917",
+    "selected": true
+   },
+   "label": "✳ S2T-V9-20261217-011917 · ✳ S2T-V9-20261217-011917 · 44ad3e19",
+   "visible": false,
+   "flashed": false
+  },
+  "bufnr": 258,
+  "winid": 1256,
+  "count": 1,
+  "text": "投递前断开不应写入\n第二行",
+  "target": {
+   "version": 28,
+   "surface_id": "44AD3E19-1F71-4123-8672-51B6A5CECF80",
+   "label": "✳ S2T-V9-20261217-011917 · ✳ S2T-V9-20261217-011917 · 44ad3e19",
+   "auth_id": "8ad8b7a9-0709-4b6c-b153-753e214b0b33",
+   "session_id": "50b54d59-57a5-4eac-b3c4-51c0fb45237f",
+   "workspace_id": "B57A8A6F-5B16-48E3-9045-5B9A357901C1",
+   "agent": "claude",
+   "workspace_title": "✳ S2T-V9-20261217-011917",
+   "surface_title": "✳ S2T-V9-20261217-011917",
+   "short_id": "44ad3e19",
+   "window_id": "06F1230E-C9F7-45FE-BC84-ACB3587C84B4",
+   "pane_id": "C1162805-01EB-4C6E-8201-AF8DC6C882DD",
+   "bound_at": 1797444933
+  },
+  "border": {
+   "bottom": " Enter 提交 | C-s 填入 | Tab 切换目标 | f 重闪 | y 复制 | p 润色 | q 取消 ",
+   "top": " 待确认 | ✳ S2T-V9-20261217-011917 · ✳ S2T-V9-20261217-011917 · 44ad3e19 [隐藏：工作区未选中] "
+  },
+  "state": "pending",
+  "alive": true
+ },
+ "hub_down_error": "URLError",
+ "hub_down": true,
+ "pre_after_enter": {
+  "info": {
+   "reason": "workspace_hidden",
+   "status": "hidden",
+   "target": {
+    "surface_id": "44AD3E19-1F71-4123-8672-51B6A5CECF80",
+    "label": "✳ S2T-V9-20261217-011917 · ✳ S2T-V9-20261217-011917 · 44ad3e19",
+    "visible": false,
+    "workspace_id": "B57A8A6F-5B16-48E3-9045-5B9A357901C1",
+    "visible_reason": "workspace_hidden",
+    "workspace_title": "✳ S2T-V9-20261217-011917",
+    "focused": true,
+    "short_id": "44ad3e19",
+    "window_id": "06F1230E-C9F7-45FE-BC84-ACB3587C84B4",
+    "available": false,
+    "selected_in_pane": true,
+    "hidden_reason": "workspace_hidden",
+    "index_in_pane": 0,
+    "order": [
+     0,
+     1,
+     0,
+     0
+    ],
+    "active": false,
+    "display": "✳ S2T-V9-20261217-011917 · ✳ S2T-V9-20261217-011917 · 44ad3e19 [工作区未选中]",
+    "surface_index": 0,
+    "pane_index": 0,
+    "workspace_index": 1,
+    "window_index": 0,
+    "here": false,
+    "surface_type": "terminal",
+    "pane_id": "C1162805-01EB-4C6E-8201-AF8DC6C882DD",
+    "surface_title": "✳ S2T-V9-20261217-011917",
+    "selected": true
+   },
+   "label": "✳ S2T-V9-20261217-011917 · ✳ S2T-V9-20261217-011917 · 44ad3e19",
+   "visible": false,
+   "flashed": false
+  },
+  "bufnr": 258,
+  "winid": 1256,
+  "count": 1,
+  "text": "投递前断开不应写入\n第二行",
+  "target": {
+   "version": 28,
+   "surface_id": "44AD3E19-1F71-4123-8672-51B6A5CECF80",
+   "label": "✳ S2T-V9-20261217-011917 · ✳ S2T-V9-20261217-011917 · 44ad3e19",
+   "auth_id": "8ad8b7a9-0709-4b6c-b153-753e214b0b33",
+   "session_id": "50b54d59-57a5-4eac-b3c4-51c0fb45237f",
+   "workspace_id": "B57A8A6F-5B16-48E3-9045-5B9A357901C1",
+   "agent": "claude",
+   "workspace_title": "✳ S2T-V9-20261217-011917",
+   "surface_title": "✳ S2T-V9-20261217-011917",
+   "short_id": "44ad3e19",
+   "window_id": "06F1230E-C9F7-45FE-BC84-ACB3587C84B4",
+   "pane_id": "C1162805-01EB-4C6E-8201-AF8DC6C882DD",
+   "bound_at": 1797444933
+  },
+  "border": {
+   "bottom": " 失败：本地 Claude 接收端不可用，未发送 | 保留正文与目标，可复制、重选或修正后重试 ",
+   "top": " 失败 | ✳ S2T-V9-20261217-011917 · ✳ S2T-V9-20261217-011917 · 44ad3e19 [隐藏：工作区未选中] "
+  },
+  "state": "failed",
+  "alive": true,
+  "failure": "本地 Claude 接收端不可用，未发送"
+ },
+ "pre_dispatch_log": [
+  {
+   "ok": false,
+   "code": "hub_unavailable",
+   "definite": true,
+   "elapsed_ms": 1,
+   "status": "failed",
+   "action": "submit"
+  }
+ ],
+ "pre_zero_write": true,
+ "pre_text_retained": true,
+ "pre_code": "hub_unavailable",
+ "pre_definite": true,
+ "re_registered": true,
+ "re_session": {
+  "pid": 32443,
+  "session_id": "50b54d59-57a5-4eac-b3c4-51c0fb45237f",
+  "surface_id": "44AD3E19-1F71-4123-8672-51B6A5CECF80",
+  "workspace_id": "B57A8A6F-5B16-48E3-9045-5B9A357901C1",
+  "name": "S2T-V9-20261217-011917",
+  "live": true,
+  "last_poll_age_ms": 61,
+  "pending_request_id": null,
+  "pending_action": null,
+  "pending_delivered": false
+ },
+ "lost_baseline": {
+  "user": 0,
+  "assistant": 0
+ },
+ "lost_confirm_before": {
+  "info": {
+   "reason": "workspace_hidden",
+   "status": "hidden",
+   "target": {
+    "surface_id": "44AD3E19-1F71-4123-8672-51B6A5CECF80",
+    "label": "✳ S2T-V9-20261217-011917 · ✳ S2T-V9-20261217-011917 · 44ad3e19",
+    "visible": false,
+    "workspace_id": "B57A8A6F-5B16-48E3-9045-5B9A357901C1",
+    "visible_reason": "workspace_hidden",
+    "workspace_title": "✳ S2T-V9-20261217-011917",
+    "focused": true,
+    "short_id": "44ad3e19",
+    "window_id": "06F1230E-C9F7-45FE-BC84-ACB3587C84B4",
+    "available": false,
+    "selected_in_pane": true,
+    "hidden_reason": "workspace_hidden",
+    "index_in_pane": 0,
+    "order": [
+     0,
+     1,
+     0,
+     0
+    ],
+    "active": false,
+    "display": "✳ S2T-V9-20261217-011917 · ✳ S2T-V9-20261217-011917 · 44ad3e19 [工作区未选中]",
+    "surface_index": 0,
+    "pane_index": 0,
+    "workspace_index": 1,
+    "window_index": 0,
+    "here": false,
+    "surface_type": "terminal",
+    "pane_id": "C1162805-01EB-4C6E-8201-AF8DC6C882DD",
+    "surface_title": "✳ S2T-V9-20261217-011917",
+    "selected": true
+   },
+   "label": "✳ S2T-V9-20261217-011917 · ✳ S2T-V9-20261217-011917 · 44ad3e19",
+   "visible": false,
+   "flashed": false
+  },
+  "bufnr": 265,
+  "winid": 1263,
+  "count": 1,
+  "text": "V9 回执丢失测试：请只回复 OK，不调用工具。",
+  "target": {
+   "version": 28,
+   "surface_id": "44AD3E19-1F71-4123-8672-51B6A5CECF80",
+   "label": "✳ S2T-V9-20261217-011917 · ✳ S2T-V9-20261217-011917 · 44ad3e19",
+   "auth_id": "d6373bc9-dd6f-4bad-8b73-3e668d63beea",
+   "session_id": "50b54d59-57a5-4eac-b3c4-51c0fb45237f",
+   "workspace_id": "B57A8A6F-5B16-48E3-9045-5B9A357901C1",
+   "agent": "claude",
+   "workspace_title": "✳ S2T-V9-20261217-011917",
+   "surface_title": "✳ S2T-V9-20261217-011917",
+   "short_id": "44ad3e19",
+   "window_id": "06F1230E-C9F7-45FE-BC84-ACB3587C84B4",
+   "pane_id": "C1162805-01EB-4C6E-8201-AF8DC6C882DD",
+   "bound_at": 1797444933
+  },
+  "border": {
+   "bottom": " Enter 提交 | C-s 填入 | Tab 切换目标 | f 重闪 | y 复制 | p 润色 | q 取消 ",
+   "top": " 待确认 | ✳ S2T-V9-20261217-011917 · ✳ S2T-V9-20261217-011917 · 44ad3e19 [隐藏：工作区未选中] "
+  },
+  "state": "pending",
+  "alive": true
+ },
+ "fault_armed": {
+  "ok": true,
+  "drop_results": 1
+ },
+ "lost_elapsed_s": 7.54,
+ "lost_confirm_after": {
+  "info": {
+   "reason": "workspace_hidden",
+   "status": "hidden",
+   "target": {
+    "surface_id": "44AD3E19-1F71-4123-8672-51B6A5CECF80",
+    "label": "✳ S2T-V9-20261217-011917 · ✳ S2T-V9-20261217-011917 · 44ad3e19",
+    "visible": false,
+    "workspace_id": "B57A8A6F-5B16-48E3-9045-5B9A357901C1",
+    "visible_reason": "workspace_hidden",
+    "workspace_title": "✳ S2T-V9-20261217-011917",
+    "focused": true,
+    "short_id": "44ad3e19",
+    "window_id": "06F1230E-C9F7-45FE-BC84-ACB3587C84B4",
+    "available": false,
+    "selected_in_pane": true,
+    "hidden_reason": "workspace_hidden",
+    "index_in_pane": 0,
+    "order": [
+     0,
+     1,
+     0,
+     0
+    ],
+    "active": false,
+    "display": "✳ S2T-V9-20261217-011917 · ✳ S2T-V9-20261217-011917 · 44ad3e19 [工作区未选中]",
+    "surface_index": 0,
+    "pane_index": 0,
+    "workspace_index": 1,
+    "window_index": 0,
+    "here": false,
+    "surface_type": "terminal",
+    "pane_id": "C1162805-01EB-4C6E-8201-AF8DC6C882DD",
+    "surface_title": "✳ S2T-V9-20261217-011917",
+    "selected": true
+   },
+   "label": "✳ S2T-V9-20261217-011917 · ✳ S2T-V9-20261217-011917 · 44ad3e19",
+   "visible": false,
+   "flashed": false
+  },
+  "bufnr": 265,
+  "winid": 1263,
+  "count": 1,
+  "text": "V9 回执丢失测试：请只回复 OK，不调用工具。",
+  "target": {
+   "version": 28,
+   "surface_id": "44AD3E19-1F71-4123-8672-51B6A5CECF80",
+   "label": "✳ S2T-V9-20261217-011917 · ✳ S2T-V9-20261217-011917 · 44ad3e19",
+   "auth_id": "d6373bc9-dd6f-4bad-8b73-3e668d63beea",
+   "session_id": "50b54d59-57a5-4eac-b3c4-51c0fb45237f",
+   "workspace_id": "B57A8A6F-5B16-48E3-9045-5B9A357901C1",
+   "agent": "claude",
+   "workspace_title": "✳ S2T-V9-20261217-011917",
+   "surface_title": "✳ S2T-V9-20261217-011917",
+   "short_id": "44ad3e19",
+   "window_id": "06F1230E-C9F7-45FE-BC84-ACB3587C84B4",
+   "pane_id": "C1162805-01EB-4C6E-8201-AF8DC6C882DD",
+   "bound_at": 1797444933
+  },
+  "border": {
+   "bottom": " 结果未知：请先核对接收端，禁止自动重试；编辑正文后可重新确认 ",
+   "top": " 结果未知 | ✳ S2T-V9-20261217-011917 · ✳ S2T-V9-20261217-011917 · 44ad3e19 [隐藏：工作区未选中] "
+  },
+  "state": "unknown",
+  "alive": true,
+  "failure": "等待接收回执超时，结果未知；请先核对接收端，禁止自动重试"
+ },
+ "lost_dispatch_log": [
+  {
+   "ok": false,
+   "code": "receipt_lost",
+   "definite": false,
+   "elapsed_ms": 7405,
+   "status": "unknown",
+   "action": "submit"
+  }
+ ],
+ "lost_unknown": true,
+ "lost_result": {
+  "ok": false,
+  "code": "receipt_lost",
+  "definite": false,
+  "elapsed_ms": 7405,
+  "status": "unknown",
+  "action": "submit"
+ },
+ "lost_user_delta": 1,
+ "lost_user_texts": [
+  "V9 回执丢失测试：请只回复 OK，不调用工具。"
+ ],
+ "lost_message_exact": true,
+ "after_retry_attempt_log": [
+  {
+   "ok": false,
+   "code": "receipt_lost",
+   "definite": false,
+   "elapsed_ms": 7405,
+   "status": "unknown",
+   "action": "submit"
+  }
+ ],
+ "no_retry_dispatch": true,
+ "no_duplicate_write": true,
+ "state_still_unknown": true,
+ "after_edit_confirm": {
+  "info": {
+   "reason": "workspace_hidden",
+   "status": "hidden",
+   "target": {
+    "surface_id": "44AD3E19-1F71-4123-8672-51B6A5CECF80",
+    "label": "✳ S2T-V9-20261217-011917 · ✳ S2T-V9-20261217-011917 · 44ad3e19",
+    "visible": false,
+    "workspace_id": "B57A8A6F-5B16-48E3-9045-5B9A357901C1",
+    "visible_reason": "workspace_hidden",
+    "workspace_title": "✳ S2T-V9-20261217-011917",
+    "focused": true,
+    "short_id": "44ad3e19",
+    "window_id": "06F1230E-C9F7-45FE-BC84-ACB3587C84B4",
+    "available": false,
+    "selected_in_pane": true,
+    "hidden_reason": "workspace_hidden",
+    "index_in_pane": 0,
+    "order": [
+     0,
+     1,
+     0,
+     0
+    ],
+    "active": false,
+    "display": "✳ S2T-V9-20261217-011917 · ✳ S2T-V9-20261217-011917 · 44ad3e19 [工作区未选中]",
+    "surface_index": 0,
+    "pane_index": 0,
+    "workspace_index": 1,
+    "window_index": 0,
+    "here": false,
+    "surface_type": "terminal",
+    "pane_id": "C1162805-01EB-4C6E-8201-AF8DC6C882DD",
+    "surface_title": "✳ S2T-V9-20261217-011917",
+    "selected": true
+   },
+   "label": "✳ S2T-V9-20261217-011917 · ✳ S2T-V9-20261217-011917 · 44ad3e19",
+   "visible": false,
+   "flashed": false
+  },
+  "bufnr": 265,
+  "winid": 1263,
+  "count": 1,
+  "text": "V9 回执丢失测试：请只回复 OK，不调用工具。\n（已核对）",
+  "target": {
+   "version": 28,
+   "surface_id": "44AD3E19-1F71-4123-8672-51B6A5CECF80",
+   "label": "✳ S2T-V9-20261217-011917 · ✳ S2T-V9-20261217-011917 · 44ad3e19",
+   "auth_id": "d6373bc9-dd6f-4bad-8b73-3e668d63beea",
+   "session_id": "50b54d59-57a5-4eac-b3c4-51c0fb45237f",
+   "workspace_id": "B57A8A6F-5B16-48E3-9045-5B9A357901C1",
+   "agent": "claude",
+   "workspace_title": "✳ S2T-V9-20261217-011917",
+   "surface_title": "✳ S2T-V9-20261217-011917",
+   "short_id": "44ad3e19",
+   "window_id": "06F1230E-C9F7-45FE-BC84-ACB3587C84B4",
+   "pane_id": "C1162805-01EB-4C6E-8201-AF8DC6C882DD",
+   "bound_at": 1797444933
+  },
+  "border": {
+   "bottom": " Enter 提交 | C-s 填入 | Tab 切换目标 | f 重闪 | y 复制 | p 润色 | q 取消 ",
+   "top": " 待确认 | ✳ S2T-V9-20261217-011917 · ✳ S2T-V9-20261217-011917 · 44ad3e19 [隐藏：工作区未选中] "
+  },
+  "state": "pending",
+  "alive": true
+ },
+ "edit_acknowledged": true,
+ "final_user_count": 1,
+ "lost_zero_retry_count": true,
+ "hub_status_final": {
+  "ok": true,
+  "pid": 34033,
+  "port": 55579,
+  "sessions": [
+   {
+    "pid": 32443,
+    "session_id": "50b54d59-57a5-4eac-b3c4-51c0fb45237f",
+    "surface_id": "44AD3E19-1F71-4123-8672-51B6A5CECF80",
+    "workspace_id": "B57A8A6F-5B16-48E3-9045-5B9A357901C1",
+    "name": "S2T-V9-20261217-011917",
+    "live": true,
+    "last_poll_age_ms": 107,
+    "pending_request_id": null,
+    "pending_action": null,
+    "pending_delivered": false
+   },
+   {
+    "pid": 6132,
+    "session_id": "b88f0f11-8131-4a58-9d71-cb0ad69dfe7e",
+    "surface_id": "5551133E-2D34-468F-933C-2F98BC70106D",
+    "workspace_id": "F30CC9EE-0FEE-4F26-8ED7-179051939142",
+    "name": "S2T-TARGET-20261217-011917",
+    "live": true,
+    "last_poll_age_ms": 20,
+    "pending_request_id": null,
+    "pending_action": null,
+    "pending_delivered": false
+   },
+   {
+    "pid": 6101,
+    "session_id": "e71577b1-944e-4d67-af02-33d989d22d4e",
+    "surface_id": "4EF11A1D-2C47-41EA-A540-F2E5876A1DD6",
+    "workspace_id": "F30CC9EE-0FEE-4F26-8ED7-179051939142",
+    "name": "S2T-TARGET-20261217-011917",
+    "live": true,
+    "last_poll_age_ms": 143,
+    "pending_request_id": null,
+    "pending_action": null,
+    "pending_delivered": false
+   }
+  ]
+ },
+ "passed": true,
+ "finished": "2026-12-17T02:15:58+0800"
+}

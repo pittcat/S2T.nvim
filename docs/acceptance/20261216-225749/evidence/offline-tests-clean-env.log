@@ -1,0 +1,10 @@
+PASS simulated fill + 6 state changes
+PASS simulated submit + 6 state changes
+SKIP cmux (set S2T_CMUX_PROBE=1 for read-only checks)
+PASS target unit suite
+PASS dispatch unit suite
+PASS receiver integration suite
+PASS confirm integration suite
+S2T pastedS2T pastedCopied to clipboardCanceledS2T pastedS2T pasted
+SKIP live cmux (set S2T_CMUX_LIVE=1 inside a dedicated cmux workspace)
+PASS e2e cmux offline suite
