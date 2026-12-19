@@ -123,6 +123,14 @@ Review checklist disposition:
 
 Cleanup performed for this run: local live Claude tmux test server/sessions stopped and temporary WAVs/driver scripts removed; Nuc test tmux session/server stopped, remote Claude `.claude.json` restored from backup, remote test `/tmp` directory/debug log/backup removed, remote installation uninstalled with state/credentials preserved (no remote helper/bin left); only sanitized evidence and docs are added to the repository.
 
+## 6.1 Remediation attempts for blocked items
+
+- **Pi CLI**: temporarily installed `@mariozechner/pi-coding-agent@0.73.1` from npm into an isolated prefix and launched the real Pi TUI in an isolated tmux/config (`PI_CODING_AGENT_DIR`, `--no-session`). The process started but produced no rendered TUI output and did not register with the Go hub; existing `tests/e2e/agent_extensions.py` timed out waiting for Pi registration. Temporary prefix/logs/tmux server were removed; no pass was claimed.
+- **cmux**: CLI binary present (`/usr/local/bin/cmux`), but a read-only `cmux --json --id-format uuids tree` probe from this session returned `Error: Failed to write to socket`, so no isolated cmux workspace/control surfaces could be created for live cmux rounds.
+- **Second SSH host**: `orb` is an OrbStack container reached at `127.0.0.1`; the plan explicitly forbids localhost as a substitute for real cross-host acceptance ("真实跨机用例必须跨主机，localhost 仅作预检"), so only `Nuc` qualifies as a real SSH host. `orb` also lacks claude/omp/pi clients.
+- **Remote default Claude**: Nuc's `~/.local/bin/claude` symlink points to 2.1.347, which showed no function-hook module loading; live SSH rounds used the existing 2.1.353 binary in `~/.local/share/claude/versions/` directly without altering the user symlink.
+- **Human voice**: automation cannot produce human speech; live microphone rounds used an acoustic TTS `hello` cue through built-in speakers captured by the real default microphone (labelled explicitly, not isolated recorder). A human-voice re-run remains a manual step.
+
 ## 7. Reproduction commands
 
 ```sh
