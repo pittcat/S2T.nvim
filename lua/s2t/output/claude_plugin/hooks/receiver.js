@@ -9,6 +9,23 @@ const BOOTSTRAP_TOKEN = '__S2T_BOOTSTRAP_TOKEN__'
 const TEMPLATE_VERSION = '__S2T_TEMPLATE_VERSION__'
 const PROTOCOL_VERSION = '2'
 
+// Report the terminal location over the signed registration channel. For tmux
+// sessions the hub re-verifies the pane TTY, foreground process group and
+// process ancestry itself; these env values are only locators.
+function detectTmuxLocation() {
+  try {
+    const env = (typeof process !== 'undefined' && process && process.env) ? process.env : {}
+    if (!env.TMUX || !env.TMUX_PANE) return null
+    const parts = String(env.TMUX).split(',')
+    const serverPid = parts.length >= 2 ? Number(parts[1]) : 0
+    const paneId = String(env.TMUX_PANE)
+    if (!parts[0] || !(serverPid > 0) || !/^%\d+$/.test(paneId)) return null
+    return { type: 'tmux', pane_id: paneId, socket: parts[0], server_pid: serverPid }
+  } catch (err) {
+    return null
+  }
+}
+
 // ---------- self-contained SHA-256 / HMAC-SHA256 (no Node imports required) ----------
 const SHA256_K = [
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -360,6 +377,8 @@ export const register = on => {
               template_version: TEMPLATE_VERSION,
               capabilities: await probePromptCapability(),
             }
+            const tmuxLocation = detectTmuxLocation()
+            if (tmuxLocation) registerBody.location = tmuxLocation
             const reg = await fetchWithTimeout('/register', registerBody, 'bootstrap', '', BOOTSTRAP_TOKEN, 4000)
             if (reg.status === 403 && reg.data && reg.data.error === 'not_in_cmux') {
               // Non-cmux session: stop registration attempts for this session.

@@ -20,7 +20,7 @@ args = sys.argv[1:]
 if args and args[0] == "version":
     print(json.dumps({
         "ok": True, "backend": "go", "protocol": 2, "version": "2.1.0",
-        "template_version": "0.3.0", "agent_extension_version": "1.1.0",
+        "template_version": "0.4.0", "agent_extension_version": "1.1.0",
     }))
     raise SystemExit(0)
 if not args or args[0] != "setup-agent":

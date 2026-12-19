@@ -4,6 +4,7 @@ local suites = {
   "tests/e2e/session_capabilities.lua",
   "tests/unit/target.lua",
   "tests/unit/dispatch.lua",
+  "tests/unit/tmux.lua",
   "tests/integration/receiver.lua",
   "tests/integration/claude_adapter.lua",
   "tests/integration/receiver_manager.lua",

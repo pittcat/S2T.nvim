@@ -70,6 +70,7 @@ local CAPABILITY_NEXT_STEPS = {
   no_verified_declared_action = "当前客户端未声明可用的 fill/submit 能力，更新客户端或扩展；或仅复制文本",
   no_verified_action = "匹配兼容的接收端扩展/插件，或仅复制文本",
   hub_multi_agent_unsupported = "更新并切换到支持 multi_agent_v1 的 Go Hub，或仅复制文本",
+  hub_tmux_unsupported = "更新 S2T.nvim 的本地 Hub 与接收端插件/扩展以支持 tmux 版本校验，重启客户端会话后重新选择目标；或仅复制文本",
 }
 
 local function capability_next_step(reason, agent)
@@ -663,20 +664,50 @@ local function session_actions(session, inspect_result)
   return { fill = false, submit = false }, session.capability_reason or "no_verified_action"
 end
 
+local function is_tmux_target(target)
+  return type(target) == "table" and type(target.location) == "table"
+    and target.location.type == "tmux"
+end
+
+local function tmux_location_matches(session, target)
+  local sloc = type(session) == "table" and session.location or nil
+  local tloc = target.location
+  if type(sloc) ~= "table" or sloc.type ~= "tmux" then
+    return false
+  end
+  return sloc.pane_id == tloc.pane_id
+    and sloc.socket == tloc.socket
+    and tostring(sloc.server_pid) == tostring(tloc.server_pid)
+    and tostring(sloc.server_start) == tostring(tloc.server_start)
+end
+
 local function find_matching_session(sessions, target)
   local best = nil
   local target_agent = target.agent
+  local tmux = is_tmux_target(target)
   for _, s in ipairs(sessions or {}) do
     if type(s) == "table" then
       local session_match = target.session_id ~= nil and s.session_id == target.session_id
-      local surface_match = s.surface_id == target.surface_id
-      local workspace_match = target.workspace_id == nil
-        or s.workspace_id == nil
-        or s.workspace_id == target.workspace_id
       local agent_match = target_agent == nil or target_agent == ""
         or s.agent == nil or s.agent == ""
         or s.agent == target_agent
-      if session_match and surface_match and workspace_match and agent_match then
+      local location_match, workspace_match
+      if tmux then
+        location_match = tmux_location_matches(s, target)
+        workspace_match = true
+      else
+        local sloc = type(s.location) == "table" and s.location or nil
+        if sloc and sloc.type == "tmux" then
+          location_match = false
+          workspace_match = false
+        else
+          location_match = s.surface_id == target.surface_id
+          workspace_match = target.workspace_id == nil
+            or s.workspace_id == nil
+            or s.workspace_id == target.workspace_id
+        end
+      end
+      if session_match and location_match and workspace_match and agent_match then
         if s.live == true then
           return s, "matched_live"
         end
@@ -691,6 +722,15 @@ local function find_matching_session(sessions, target)
 end
 
 local function classify_target_against_sessions(inspect_result, target)
+  if is_tmux_target(target) and not has_capability(inspect_result, "tmux_v1") then
+    return {
+      status = "capability_blocked",
+      reason = "hub_tmux_unsupported",
+      next_step = capability_next_step("hub_tmux_unsupported", target.agent),
+      actions = { fill = false, submit = false },
+      capability_reason = "hub_tmux_unsupported",
+    }
+  end
   local sessions = inspect_result.sessions or {}
   local match, how = find_matching_session(sessions, target)
   if match and target.generation ~= nil and target.generation ~= ""
@@ -734,16 +774,25 @@ local function classify_target_against_sessions(inspect_result, target)
       next_step = M.next_step("identity_stale"),
     }
   end
-  -- Distinguish a replaced session on the same surface (AE2) from never registered.
+  -- Distinguish a replaced session on the same surface/pane (AE2) from never registered.
   for _, s in ipairs(sessions) do
-    if type(s) == "table" and s.surface_id == target.surface_id
-      and (target.workspace_id == nil or s.workspace_id == nil or s.workspace_id == target.workspace_id)
-      and s.session_id ~= target.session_id then
-      return {
-        status = "identity_stale",
-        reason = "session_replaced",
-        next_step = M.next_step("identity_stale"),
-      }
+    if type(s) == "table" and s.session_id ~= target.session_id then
+      local same_location
+      if is_tmux_target(target) then
+        same_location = tmux_location_matches(s, target)
+      else
+        local sloc = type(s.location) == "table" and s.location or nil
+        same_location = not (sloc and sloc.type == "tmux")
+          and s.surface_id == target.surface_id
+          and (target.workspace_id == nil or s.workspace_id == nil or s.workspace_id == target.workspace_id)
+      end
+      if same_location then
+        return {
+          status = "identity_stale",
+          reason = "session_replaced",
+          next_step = M.next_step("identity_stale"),
+        }
+      end
     end
   end
   if target.session_id == nil or target.session_id == "" then

@@ -188,7 +188,7 @@ def test_install_contract(claude_cli: str) -> None:
         assert r.code == 0, r.stderr + r.stdout
         data = r.parsed["data"]
         install_path = Path(data["install_path"])
-        assert data["scope"] == "user" and data["template_version"] == "0.3.0"
+        assert data["scope"] == "user" and data["template_version"] == "0.4.0"
         state = json.loads(state_file.read_text())
         assert state["protocol"] == 2 and state["instance_id"]
         assert_private_tree(market, "marketplace")

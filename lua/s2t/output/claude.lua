@@ -19,7 +19,37 @@ local ENV_KEYS = {
   CMUX_SURFACE_ID = true,
   CMUX_WORKSPACE_ID = true,
   CMUX_TAB_ID = true,
+  TMUX = true,
+  TMUX_PANE = true,
 }
+
+local function process_tty(pid)
+  if type(pid) ~= "number" or pid <= 0 then
+    return nil
+  end
+  local ok, obj = pcall(vim.system, { "ps", "-o", "tty=", "-p", tostring(pid) }, { text = true, timeout = 1000 })
+  if not ok or not obj then
+    return nil
+  end
+  local wait_ok, res = pcall(obj.wait, obj, 1000)
+  if not wait_ok then
+    res = obj
+  end
+  if not res or res.code ~= 0 then
+    return nil
+  end
+  local value = vim.trim(res.stdout or "")
+  if value == "" or value == "?" or value == "??" or value == "-" then
+    return nil
+  end
+  if value:sub(1, 5) == "/dev/" then
+    return value
+  end
+  if value:sub(1, 4) == "pts/" or value:sub(1, 3) == "tty" then
+    return "/dev/" .. value
+  end
+  return nil
+end
 
 local function ps_env_command(pid)
   if vim.fn.has("mac") == 1 then
@@ -74,6 +104,14 @@ end
 --- session disappears as soon as its process exits.
 ---@param opts table|nil
 ---@return table
+local function in_tmux(env)
+  return env ~= nil and type(env.TMUX) == "string" and env.TMUX ~= ""
+    and type(env.TMUX_PANE) == "string" and env.TMUX_PANE ~= ""
+end
+
+--- Discover live interactive Claude Code sessions mapped to cmux surfaces.
+--- Sessions nested inside tmux prefer the tmux location and are not reported
+--- as cmux surfaces (R3).
 function M.discover_sessions(opts)
   opts = opts or {}
   local dir = sessions_dir(opts)
@@ -88,7 +126,8 @@ function M.discover_sessions(opts)
       local pid = tonumber(data.pid)
       if pid and pid_alive(pid) then
         local env = read_env_tokens(pid)
-        if env and env.CMUX_SURFACE_ID and env.CMUX_SURFACE_ID ~= "" then
+        if env and not in_tmux(env)
+          and env.CMUX_SURFACE_ID and env.CMUX_SURFACE_ID ~= "" then
           table.insert(sessions, {
             agent = M.agent,
             session_id = data.sessionId,
@@ -103,6 +142,46 @@ function M.discover_sessions(opts)
             messaging_socket = data.messagingSocketPath,
             features = data.peerFeatures,
           })
+        end
+      end
+    end
+  end
+  return { ok = true, sessions = sessions }
+end
+
+--- Discover live Claude Code sessions running inside tmux panes. The hub
+--- remains authoritative for delivery; this is for candidate enumeration.
+function M.discover_tmux_sessions(opts)
+  opts = opts or {}
+  if opts.local_sessions then
+    return { ok = true, sessions = vim.deepcopy(opts.local_sessions) }
+  end
+  local dir = sessions_dir(opts)
+  local files = vim.fn.glob(dir .. "/*.json", false, true)
+  local sessions = {}
+  if type(files) ~= "table" then
+    return { ok = true, sessions = sessions }
+  end
+  for _, path in ipairs(files) do
+    local ok, data = pcall(fs.read_json, path)
+    if ok and type(data) == "table" and data.kind == "interactive" then
+      local pid = tonumber(data.pid)
+      if pid and pid_alive(pid) then
+        local env = read_env_tokens(pid)
+        if in_tmux(env) then
+          local tty = process_tty(pid)
+          if tty then
+            table.insert(sessions, {
+              agent = M.agent,
+              session_id = data.sessionId,
+              pid = pid,
+              name = data.name,
+              status = data.status or "unknown",
+              cwd = data.cwd,
+              tty = tty,
+              version = data.version,
+            })
+          end
         end
       end
     end

@@ -844,9 +844,135 @@ local function live_discovery(opts)
   return { ok = any_ok, sessions = sessions }
 end
 
---- List candidate Claude Code / Pi / OMP terminals (plus diagnostic-only Codex rows), including hidden targets
---- marked with a reason; browser surfaces and the caller's own terminal are
---- excluded.
+local function invoke_inspect(opts, cb)
+  if opts.receiver_inspect ~= nil then
+    if type(opts.receiver_inspect) == "function" then
+      opts.receiver_inspect(cb)
+    else
+      vim.schedule(function()
+        cb(opts.receiver_inspect)
+      end)
+    end
+    return
+  end
+  local ok_rm, receiver_manager = pcall(require, "s2t.output.receiver_manager")
+  if ok_rm and receiver_manager and type(receiver_manager.inspect) == "function" then
+    receiver_manager.inspect({
+      timeout_ms = opts.receiver_timeout_ms,
+      status_timeout_ms = opts.receiver_status_timeout_ms,
+    }, cb)
+  else
+    cb({ status = "unconfigured", sessions = {}, reason = "manager_unavailable" })
+  end
+end
+
+--- Merge provider candidate lists: nested receiving sessions appear once and
+--- tmux rows supersede outer cmux rows for the same session identity (even if
+--- the inner row is blocked, so the outer surface cannot be used as fallback).
+local function dedupe_merged_candidates(candidates)
+  local tmux_sessions = {}
+  for _, c in ipairs(candidates) do
+    if c.source ~= "cmux" and type(c.session_id) == "string" and c.session_id ~= "" then
+      tmux_sessions[c.session_id .. "|" .. tostring(c.agent or "")] = true
+    end
+  end
+  local out = {}
+  local seen = {}
+  for _, c in ipairs(candidates) do
+    local drop = false
+    if c.source == "cmux" and type(c.session_id) == "string" and c.session_id ~= "" then
+      if tmux_sessions[c.session_id .. "|" .. tostring(c.agent or "")] then
+        drop = true
+      end
+    end
+    if not drop then
+      local key = table.concat({
+        tostring(c.source or "cmux"), tostring(c.host or ""),
+        tostring(c.surface_id or (c.location and c.location.pane_id) or ""),
+        tostring(c.session_id or ""), tostring(#out),
+      }, "|")
+      local dedupe_key = table.concat({
+        tostring(c.source or "cmux"), tostring(c.host or ""),
+        tostring(c.surface_id or (c.location and c.location.pane_id) or ""),
+        tostring(c.session_id or ""),
+      }, "|")
+      if c.session_id ~= nil and c.session_id ~= "" and seen[dedupe_key] then
+        drop = true
+      elseif c.session_id ~= nil and c.session_id ~= "" then
+        seen[dedupe_key] = true
+      end
+      if not drop then
+        out[#out + 1] = c
+      end
+    end
+  end
+  return out
+end
+
+local function tmux_candidate_batch(opts, inspect, cb)
+  local tmux_mod = tmux_provider()
+  if not tmux_mod or type(tmux_mod.fetch_state) ~= "function"
+    or type(tmux_mod.build_candidates) ~= "function" then
+    cb({ ok = false, error = "provider_unavailable", candidates = {} })
+    return
+  end
+  local function build(state)
+    local local_sessions = opts.local_sessions
+    if local_sessions == nil then
+      local okc, claude = pcall(require, "s2t.output.claude")
+      if okc and type(claude.discover_tmux_sessions) == "function" then
+        local d = claude.discover_tmux_sessions(opts)
+        local_sessions = d and d.sessions or {}
+      else
+        local_sessions = {}
+      end
+    end
+    local cands = tmux_mod.build_candidates(state, {
+      hub_sessions = type(inspect) == "table" and inspect.sessions or {},
+      local_sessions = local_sessions,
+      receiver_inspect = inspect,
+      host_label = opts.host_label,
+    })
+    local settings = nil
+    pcall(function()
+      settings = require("s2t.output.receiver_manager").settings()
+    end)
+    for _, cand in ipairs(cands) do
+      if type(tmux_mod.enrich_candidate) == "function" then
+        tmux_mod.enrich_candidate(cand, inspect or {}, settings)
+      end
+    end
+    cb({
+      ok = true,
+      candidates = cands,
+      state = state,
+      topology = state,
+      discovery_ok = true,
+    })
+  end
+  if opts.tmux_state then
+    vim.schedule(function()
+      build(opts.tmux_state)
+    end)
+    return
+  end
+  tmux_mod.fetch_state(nil, opts, function(res)
+    if not res or not res.ok or not res.state then
+      cb({
+        ok = true,
+        candidates = {},
+        provider_error = res and res.error or "invalid_topology",
+        discovery_ok = false,
+      })
+      return
+    end
+    build(res.state)
+  end)
+end
+
+--- List candidate Claude Code / Pi / OMP terminals across enabled providers
+--- (cmux, local tmux, and remote hosts in later units), including hidden or
+--- detached targets marked with a reason.
 function M.list_candidates(opts, cb)
   if type(opts) == "function" then
     cb = opts
@@ -854,9 +980,36 @@ function M.list_candidates(opts, cb)
   end
   opts = opts or {}
   cb = cb or function() end
-  if not opts.force and not cmux().is_enabled() then
+  local providers = M.providers()
+  if not opts.force and not providers.any then
     vim.schedule(function()
       cb({ ok = false, error = "disabled", candidates = {} })
+    end)
+    return nil
+  end
+  local fixture_cmux = opts.force and (opts.parsed ~= nil or opts.topology_json ~= nil
+    or type(opts.fetch) == "function")
+  if not providers.cmux and not fixture_cmux then
+    if providers.tmux_local then
+      invoke_inspect(opts, function(inspect)
+        tmux_candidate_batch(opts, inspect, function(tres)
+          local base = {
+            ok = true,
+            candidates = tres.candidates or {},
+            parsed = tres.state,
+            targets = tres.state,
+            discovery_ok = tres.discovery_ok ~= false,
+            provider_error = tres.provider_error,
+            receiver_status = inspect and inspect.status or nil,
+            receiver_capabilities = inspect and inspect.capabilities or nil,
+          }
+          cb(base)
+        end)
+      end)
+      return nil
+    end
+    vim.schedule(function()
+      cb({ ok = false, error = "provider_unavailable", candidates = {} })
     end)
     return nil
   end
@@ -930,10 +1083,6 @@ function M.list_candidates(opts, cb)
         end
         local self_surface = opts.self_surface_id or res.parsed.caller_surface_id or vim.env.CMUX_SURFACE_ID
         local exclude = opts.exclude_surface_ids or {}
-        -- Merge targets registered in the shared Hub even when local process
-        -- discovery (Claude/Codex only) has no session for that surface. This
-        -- is how Pi/OMP sessions appear in the selector; old/Claude-only hubs
-        -- simply return Claude sessions and do not add new candidates.
         for _, session in ipairs(inspect_sessions) do
           if type(session) == "table" and type(session.surface_id) == "string" then
             local sid = session.surface_id
@@ -964,6 +1113,7 @@ function M.list_candidates(opts, cb)
           end
         end
         for _, candidate in ipairs(candidates) do
+          candidate.source = candidate.source or "cmux"
           local readiness = receiver_manager.readiness_for_target(inspect or {}, candidate, settings)
           local display = receiver_manager.display_readiness(readiness, {
             visible = candidate.visible,
@@ -1006,7 +1156,22 @@ function M.list_candidates(opts, cb)
         base.receiver_next_step = inspect and inspect.next_step or nil
         base.receiver_capabilities = inspect and inspect.capabilities or nil
       end
-      cb(base)
+      local function finish()
+        base.candidates = dedupe_merged_candidates(base.candidates)
+        cb(base)
+      end
+      if providers.tmux_local then
+        tmux_candidate_batch(opts, inspect, function(tres)
+          if tres and tres.ok and type(tres.candidates) == "table" and #tres.candidates > 0 then
+            for _, cand in ipairs(tres.candidates) do
+              base.candidates[#base.candidates + 1] = cand
+            end
+          end
+          finish()
+        end)
+        return
+      end
+      finish()
     end
     if opts.receiver_inspect ~= nil then
       if type(opts.receiver_inspect) == "function" then

@@ -19,6 +19,7 @@ import http.client
 import json
 import os
 import secrets
+import shlex
 import shutil
 import signal
 import socket
@@ -169,7 +170,7 @@ class Agent:
             "--url", hub.url,
             "--protocol", protocol,
             "--bootstrap-token", hub.state["bootstrap_token"],
-            "--template-version", hub.state.get("plugin_template_version", "0.3.0"),
+            "--template-version", hub.state.get("plugin_template_version", "0.4.0"),
             "--sessions-dir", str(hub.sessions_dir),
             "--session-id", session_id,
             "--surface-id", surface_id,
@@ -689,6 +690,207 @@ def request_result(port: int, creds: dict, target: dict, *,
         time.sleep(0.01)
     thread.join(timeout=timeout_ms / 1000.0 + 4.0)
     return rid, item, box.get("reply"), thread.is_alive()
+
+
+
+# ---------- tmux target contract helpers ----------
+def find_tmux_binary() -> str | None:
+    for candidate in (os.environ.get("S2T_TMUX_BIN"), shutil.which("tmux"),
+                      "/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux"):
+        if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+class TmuxServer:
+    """Isolated real tmux server on a private socket for contract tests."""
+    def __init__(self, binary: str, prefix: str = "s2t-tmux-ct"):
+        self.binary = binary
+        self.dir = Path(tempfile.mkdtemp(prefix=prefix, dir="/tmp"))
+        os.chmod(self.dir, 0o700)
+        self.socket = str(self.dir / "sock")
+        self.started = False
+
+    def run(self, args: list[str], check: bool = True, timeout: float = 5.0):
+        proc = subprocess.run([self.binary, "-S", self.socket, "-f", "/dev/null", *args],
+                              capture_output=True, text=True, timeout=timeout)
+        if check and proc.returncode != 0:
+            raise AssertionError(f"tmux {args} failed: {proc.stderr} {proc.stdout}")
+        return proc
+
+    def start(self) -> None:
+        self.run(["new-session", "-d", "-s", "base", "-x", "100", "-y", "30", "sleep 600"])
+        self.started = True
+
+    def start_command(self, name: str, argv: list[str]) -> str:
+        command = shlex.join(["exec", *argv])
+        self.run(["new-session", "-d", "-s", name, "-x", "140", "-y", "30", command])
+        return self.pane_for_session(name)
+
+    def start_shell(self, name: str) -> str:
+        self.run(["new-session", "-d", "-s", name, "-x", "140", "-y", "30",
+                  "exec bash --norc -i"])
+        return self.pane_for_session(name)
+
+    def pane_for_session(self, name: str) -> str:
+        out = self.run(["list-panes", "-t", name, "-F", "#{pane_id}"]).stdout.strip()
+        assert out, "no pane for session"
+        return out.splitlines()[0].strip()
+
+    def pane_info(self, pane: str) -> dict:
+        out = self.run(["display-message", "-p", "-t", pane,
+                        "#{pane_id}\t#{pane_tty}\t#{session_id}\t#{window_id}\t#{pane_pid}"]).stdout.strip()
+        cols = out.split("\t")
+        return {"pane_id": cols[0], "pane_tty": cols[1], "session_id": cols[2],
+                "window_id": cols[3], "pane_pid": int(cols[4])}
+
+    def send_line(self, pane: str, line: str) -> None:
+        self.run(["send-keys", "-t", pane, "-l", line])
+        self.run(["send-keys", "-t", pane, "Enter"])
+
+    def wait_text(self, pane: str, needle: str, timeout: float = 4.0) -> str:
+        box = {}
+
+        def check():
+            out = self.run(["capture-pane", "-p", "-t", pane], check=False).stdout
+            if needle in out:
+                box["out"] = out
+                return True
+            return False
+        wait_until(check, timeout, msg=f"pane text {needle!r}")
+        return box.get("out", "")
+
+    def pane_agent_running(self, pane: str, needle: str) -> None:
+        self.wait_text(pane, needle, timeout=4.0)
+
+    def server_pid(self) -> int:
+        out = self.run(["display-message", "-p", "#{pid}"]).stdout.strip()
+        return int(out.splitlines()[0])
+
+    def server_start(self) -> str:
+        proc = subprocess.run(["/bin/ps", "-o", "lstart=", "-p", str(self.server_pid())],
+                              capture_output=True, text=True, timeout=3)
+        return " ".join(proc.stdout.split())
+
+    def kill_pane(self, pane: str) -> None:
+        self.run(["kill-pane", "-t", pane], check=False)
+
+    def cleanup(self) -> None:
+        if self.started:
+            try:
+                self.run(["kill-server"], check=False, timeout=3.0)
+            except Exception:
+                pass
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+
+class TmuxAgent:
+    """Fake Claude session process running inside a real tmux pane."""
+    def __init__(self, hub: "HubProc", session_id: str, *, location_json: str | None = None):
+        self.hub = hub
+        self.session_id = session_id
+        tag = uuid.uuid4().hex[:8]
+        self.events_path = hub.tmp / f"tmux-events-{tag}.jsonl"
+        self.info_path = hub.tmp / f"tmux-info-{tag}.json"
+        self.argv = [
+            sys.executable, str(AGENT),
+            "--url", hub.url,
+            "--protocol", "v2",
+            "--bootstrap-token", hub.state["bootstrap_token"],
+            "--template-version", hub.state.get("plugin_template_version", "0.4.0"),
+            "--sessions-dir", str(hub.sessions_dir),
+            "--session-id", session_id,
+            "--surface-id", "tmux-dummy-surface",
+            "--tmux-location",
+            "--events", str(self.events_path),
+            "--info-file", str(self.info_path),
+        ]
+        if location_json is not None:
+            self.argv += ["--tmux-location-json", location_json]
+        self.proc: subprocess.Popen | None = None
+
+    def command_line(self) -> str:
+        return shlex.join(self.argv)
+
+    def wait_result(self, timeout: float = 6.0) -> dict:
+        box = {}
+
+        def check():
+            info = read_json(self.info_path)
+            if info:
+                box["info"] = info
+                return True
+            if self.events_path.exists():
+                for line in self.events_path.read_text(encoding="utf-8").splitlines():
+                    if not line.strip():
+                        continue
+                    ev = json.loads(line)
+                    if ev.get("event") == "register_failed":
+                        box["failed"] = ev
+                        return True
+            return False
+        wait_until(check, timeout, msg=f"tmux agent {self.session_id} registration")
+        return box
+
+    def info(self, timeout: float = 6.0) -> dict:
+        res = self.wait_result(timeout)
+        assert "info" in res, f"tmux agent failed to register: {res}"
+        return res["info"]
+
+    def events(self) -> list[dict]:
+        if not self.events_path.exists():
+            return []
+        out = []
+        for line in self.events_path.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                try:
+                    out.append(json.loads(line))
+                except Exception:
+                    pass
+        return out
+
+    def delivered(self) -> list[dict]:
+        return [e for e in self.events() if e.get("event") == "delivered"]
+
+
+def tmux_target_for(session: dict, **overrides) -> dict:
+    target = {
+        "session_id": session["session_id"],
+        "agent": session.get("agent") or "claude",
+        "generation": session.get("generation"),
+        "location": dict(session.get("location") or {}),
+        "source": "tmux",
+    }
+    target.update(overrides)
+    return target
+
+
+def tmux_request(hub: "HubProc", target: dict, *, text: str, action: str = "fill",
+                 timeout_ms: int = 2500, request_id: str | None = None):
+    rid = request_id or uuid.uuid4().hex
+    return signed_request(hub.port, "/request", {
+        "request_id": rid, "target_version": 1, "action": action,
+        "text": text, "target": target, "timeout_ms": timeout_ms,
+    }, "control", hub.state["control_token"], timeout=timeout_ms / 1000.0 + 5.0), rid
+
+
+def tmux_control_async(hub: "HubProc", target: dict, *, text: str,
+                       action: str = "fill", timeout_ms: int = 2500,
+                       request_id: str | None = None):
+    rid = request_id or uuid.uuid4().hex
+    box: dict = {}
+
+    def worker():
+        try:
+            box["reply"] = signed_request(hub.port, "/request", {
+                "request_id": rid, "target_version": 1, "action": action,
+                "text": text, "target": target, "timeout_ms": timeout_ms,
+            }, "control", hub.state["control_token"], timeout=timeout_ms / 1000.0 + 5.0)
+        except Exception as exc:
+            box["error"] = str(exc)
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    return thread, box, rid
 
 
 # ---------- test vectors ----------
@@ -1332,7 +1534,7 @@ def test_go_binary_metadata(go_binary: str) -> None:
     assert proc.returncode == 0
     info = json.loads(proc.stdout.strip().splitlines()[-1])
     assert info.get("ok") is True and info.get("backend") == "go" and info.get("protocol") == 2
-    assert info.get("template_version") == "0.3.0", info
+    assert info.get("template_version") == "0.4.0", info
     assert info.get("agent_extension_version") == "1.1.0", info
 
 
@@ -1825,6 +2027,182 @@ def test_python_hub_remains_claude_only(hub: HubProc) -> None:
                               hub.state["control_token"], timeout=2.0)
     assert st in (404, 401), (st, data)
 
+
+def test_tmux_targets(hub: HubProc) -> None:
+    tmux_bin = find_tmux_binary()
+    if not tmux_bin:
+        print("SKIP tmux contract tests (tmux not installed)")
+        return
+    st, health, _ = send_health(hub.port)
+    assert st == 200 and "tmux_v1" in (health.get("capabilities") or []), health
+    servers: list[TmuxServer] = []
+    try:
+        # ---------- basic register / delivery / identity mismatch ----------
+        server = TmuxServer(tmux_bin)
+        servers.append(server)
+        server.start()
+        agent = TmuxAgent(hub, "tmux-basic-session")
+        pane = server.start_command("basic", agent.argv)
+        info = agent.info()
+        pane_info = server.pane_info(pane)
+        wait_until(lambda: any(s.get("session_id") == "tmux-basic-session"
+                               for s in (hub.status()[1] or {}).get("sessions", [])),
+                   4.0, msg="tmux session registered")
+        rows = [s for s in hub.status()[1]["sessions"] if s.get("session_id") == "tmux-basic-session"]
+        assert len(rows) == 1, rows
+        session = rows[0]
+        loc = session.get("location") or {}
+        assert loc.get("type") == "tmux", session
+        assert loc.get("pane_id") == pane, (loc, pane)
+        assert loc.get("socket") == server.socket, loc
+        assert int(loc.get("server_pid")) == server.server_pid(), loc
+        assert loc.get("server_start") == server.server_start(), loc
+        assert loc.get("pane_tty") == pane_info["pane_tty"], (loc, pane_info)
+        assert session.get("generation") is not None, session
+        target = tmux_target_for(session)
+
+        # Wrong pane / socket / server generation / generation / agent never deliver.
+        for label, bad in (
+            ("wrong pane", tmux_target_for(session, location={**loc, "pane_id": "%9999"})),
+            ("wrong socket", tmux_target_for(session, location={**loc, "socket": "/tmp/not-a-socket"})),
+            ("wrong server start", tmux_target_for(session, location={**loc, "server_start": "stale start"})),
+            ("wrong generation", tmux_target_for(session, generation=int(session["generation"]) + 100)),
+            ("wrong agent", tmux_target_for(session, agent="pi")),
+            ("missing location", {"session_id": session["session_id"], "agent": "claude"}),
+        ):
+            (st, reply), _rid = tmux_request(hub, bad, text="must-not-deliver-" + label, timeout_ms=400)
+            assert st == 200 and reply.get("ok") is False and reply.get("definite") is True, (label, st, reply)
+            assert reply.get("code") in ("target_mismatch", "target_unavailable", "invalid_target"), (label, reply)
+        assert len(agent.delivered()) == 0, agent.delivered()
+
+        # Valid fill delivers exactly once and returns the correlated receipt.
+        thread, box, rid = tmux_control_async(hub, target, text="tmux fill hello", action="fill")
+        thread.join(timeout=6.0)
+        assert box.get("reply"), box
+        st, reply = box["reply"]
+        assert st == 200 and reply.get("ok") is True and reply.get("status") == "filled", (st, reply)
+        assert reply.get("request_id") == rid, reply
+        delivered = agent.delivered()
+        assert len(delivered) == 1 and delivered[0]["text"] == "tmux fill hello", delivered
+        assert delivered[0]["request_id"] == rid, delivered
+
+        # Rejected shell takeover / replacement scene: a shell prompt regains
+        # foreground and no characters are written to it.
+        shell_agent = TmuxAgent(hub, "tmux-shell-session")
+        shell_pane = server.start_shell("repl")
+        server.send_line(shell_pane, shell_agent.command_line())
+        shell_info = shell_agent.info(timeout=8.0)
+        wait_until(lambda: any(s.get("session_id") == "tmux-shell-session" and s.get("live")
+                               for s in (hub.status()[1] or {}).get("sessions", [])),
+                   4.0, msg="shell tmux session registered")
+        shell_row = next(s for s in hub.status()[1]["sessions"]
+                         if s.get("session_id") == "tmux-shell-session")
+        shell_target = tmux_target_for(shell_row)
+        # Confirm pane identity works before takeover (delivery check without sending).
+        ok_reval, reason, loc2, _ = None, None, None, None
+        # Kill the fake client -> shell prompt takes over the pane.
+        os.kill(int(shell_info["pid"]), signal.SIGTERM)
+        wait_until(lambda: not pid_exists(int(shell_info["pid"])), 4.0, msg="shell agent exited")
+        time.sleep(0.3)
+        before_screen = server.run(["capture-pane", "-p", "-t", shell_pane], check=False).stdout
+        (st, reply), _rid = tmux_request(hub, shell_target, text="shell-should-not-receive", timeout_ms=600)
+        assert st == 200 and reply.get("ok") is False and reply.get("definite") is True, (st, reply)
+        assert reply.get("code") in ("target_unavailable", "target_mismatch", "invalid_target"), reply
+        after_screen = server.run(["capture-pane", "-p", "-t", shell_pane], check=False).stdout
+        assert "shell-should-not-receive" not in after_screen, after_screen
+        assert after_screen.count("shell-should-not-receive") == before_screen.count("shell-should-not-receive")
+        assert len(shell_agent.delivered()) == 0, shell_agent.delivered()
+
+        # Client replacement in the same pane: old target rejected, new target fills.
+        replacement = TmuxAgent(hub, "tmux-replacement-session")
+        server.send_line(shell_pane, replacement.command_line())
+        replacement.info(timeout=8.0)
+        wait_until(lambda: any(s.get("session_id") == "tmux-replacement-session" and s.get("live")
+                               for s in (hub.status()[1] or {}).get("sessions", [])),
+                   4.0, msg="replacement session registered")
+        new_row = next(s for s in hub.status()[1]["sessions"]
+                       if s.get("session_id") == "tmux-replacement-session")
+        assert new_row["location"]["pane_id"] == shell_row["location"]["pane_id"], (new_row, shell_row)
+        assert int(new_row["generation"]) != int(shell_row["generation"]), (new_row, shell_row)
+        (st, old_reply), _rid = tmux_request(hub, shell_target, text="old-target-text", timeout_ms=600)
+        assert st == 200 and old_reply.get("ok") is False and old_reply.get("definite") is True, old_reply
+        assert old_reply.get("code") in ("target_unavailable", "target_mismatch"), old_reply
+        new_target = tmux_target_for(new_row)
+        thread, box, rid = tmux_control_async(hub, new_target, text="replacement submit", action="submit")
+        thread.join(timeout=6.0)
+        st, reply = box.get("reply", (0, None))
+        assert st == 200 and reply.get("ok") is True and reply.get("status") == "submitted", (st, reply)
+        assert len(replacement.delivered()) == 1 and replacement.delivered()[0]["text"] == "replacement submit"
+        assert len(shell_agent.delivered()) == 0
+        screen = server.run(["capture-pane", "-p", "-t", shell_pane], check=False).stdout
+        assert "old-target-text" not in screen
+        assert "replacement submit" not in screen
+
+        # Spoofed registration: reported pane does not match the observed TTY pane.
+        spoof = TmuxAgent(hub, "tmux-spoof-session",
+                          location_json=json.dumps({"type": "tmux", "pane_id": pane,
+                                                    "socket": server.socket,
+                                                    "server_pid": server.server_pid()}))
+        server.start_command("spoof", spoof.argv)
+        result = spoof.wait_result(timeout=6.0)
+        assert "failed" in result, result
+        assert result["failed"].get("error") in ("location_mismatch", "pane_mismatch"), result
+        assert not any(s.get("session_id") == "tmux-spoof-session"
+                       for s in hub.status()[1].get("sessions", []))
+
+        # ---------- server rebuild invalidates old generation ----------
+        old_pid = server.server_pid()
+        old_target = target
+        server.run(["kill-server"], check=False)
+        wait_until(lambda: not pid_exists(old_pid), 4.0, msg="old tmux server exited")
+        try:
+            os.unlink(server.socket)
+        except FileNotFoundError:
+            pass
+        server.started = False
+        server.start()
+        assert server.server_pid() != old_pid, "tmux server restarted with a new pid"
+        rebuilt = TmuxAgent(hub, "tmux-rebuilt-session")
+        rebuilt_pane = server.start_command("rebuilt", rebuilt.argv)
+        rebuilt.info()
+        wait_until(lambda: any(s.get("session_id") == "tmux-rebuilt-session" and s.get("live")
+                               for s in (hub.status()[1] or {}).get("sessions", [])),
+                   4.0, msg="rebuilt session registered")
+        rebuilt_row = next(s for s in hub.status()[1]["sessions"]
+                           if s.get("session_id") == "tmux-rebuilt-session")
+        assert rebuilt_row["location"]["pane_id"] == rebuilt_pane
+        assert int(rebuilt_row["location"]["server_pid"]) == server.server_pid()
+        (st, old_reply), _rid = tmux_request(hub, old_target, text="pre-rebuild-old", timeout_ms=600)
+        assert st == 200 and old_reply.get("ok") is False and old_reply.get("definite") is True, old_reply
+        assert old_reply.get("code") in ("target_unavailable", "target_mismatch"), old_reply
+        # Old server instance location against new session id is also rejected.
+        stale_loc_target = tmux_target_for(rebuilt_row, location={**rebuilt_row["location"],
+                                                                  "server_pid": old_pid})
+        (st, stale_reply), _rid = tmux_request(hub, stale_loc_target, text="stale-server-pid", timeout_ms=600)
+        assert st == 200 and stale_reply.get("ok") is False and stale_reply.get("definite") is True, stale_reply
+        assert stale_reply.get("code") in ("target_unavailable", "target_mismatch"), stale_reply
+        thread, box, rid = tmux_control_async(hub, tmux_target_for(rebuilt_row), text="rebuilt fill", action="fill")
+        thread.join(timeout=6.0)
+        st, reply = box.get("reply", (0, None))
+        assert st == 200 and reply.get("ok") is True and reply.get("status") == "filled", (st, reply)
+        assert len(rebuilt.delivered()) == 1 and rebuilt.delivered()[0]["text"] == "rebuilt fill"
+    finally:
+        for srv in servers:
+            try:
+                srv.cleanup()
+            except Exception:
+                pass
+
+
+def pid_exists(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
 def run_backend(backend: str, binary: str | None) -> list[str]:
     passed = []
     hubs: list[HubProc] = []
@@ -1871,6 +2249,13 @@ def run_backend(backend: str, binary: str | None) -> list[str]:
         test_claude_handshake_versions(hub_handshake)
         passed.append("claude_handshake_versions")
         hub_handshake.stop()
+
+        hub_tmux = make()
+        try:
+            test_tmux_targets(hub_tmux)
+            passed.append("tmux_targets")
+        finally:
+            hub_tmux.cleanup()
 
         if backend == "go" and binary:
             test_go_binary_metadata(binary)

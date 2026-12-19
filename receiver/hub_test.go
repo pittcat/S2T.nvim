@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -1056,7 +1057,7 @@ func TestRegisterAgentRejectsSecretRotatedAfterAuth(t *testing.T) {
 			"session_id": "rotate-race", "instance_id": "rotate-inst",
 			"client_version": "0.73.1", "extension_version": agentExtensionVersion,
 			"protocol_version": agentExtensionProtocolVersion,
-			"capabilities": map[string]any{"fill": true, "submit": true},
+			"capabilities":     map[string]any{"fill": true, "submit": true},
 		}, 8450)
 		done <- result{status: status, reply: reply}
 	}()
@@ -1073,5 +1074,130 @@ func TestRegisterAgentRejectsSecretRotatedAfterAuth(t *testing.T) {
 	defer h.mu.Unlock()
 	if len(h.sessionsByPID) != 0 {
 		t.Fatalf("rotated registration left live sessions: %#v", h.sessionsByPID)
+	}
+}
+
+func TestHubCapabilitiesAdvertiseTmux(t *testing.T) {
+	caps := hubCapabilities()
+	found := false
+	for _, c := range caps {
+		if c == "tmux_v1" {
+			found = true
+		}
+	}
+	if !found || !strings.Contains(strings.Join(caps, ","), "multi_agent_v1") {
+		t.Fatalf("capabilities = %v", caps)
+	}
+}
+
+func TestNormalizePaneTTY(t *testing.T) {
+	cases := map[string]string{
+		"ttys003":     "/dev/ttys003",
+		"pts/4":       "/dev/pts/4",
+		"/dev/pts/9":  "/dev/pts/9",
+		"?":           "",
+		"":            "",
+		"console":     "",
+		"  ttys012  ": "/dev/ttys012",
+	}
+	for raw, want := range cases {
+		if got := normalizePaneTTY(raw); got != want {
+			t.Fatalf("normalizePaneTTY(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}
+
+func TestValidateTmuxSocket(t *testing.T) {
+	dir := t.TempDir()
+	sock := filepath.Join(dir, "sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatalf("listen unix: %v", err)
+	}
+	defer ln.Close()
+	if ok, reason := validateTmuxSocket(sock); !ok {
+		t.Fatalf("valid socket rejected: %s", reason)
+	}
+	regular := filepath.Join(dir, "regular")
+	if err := os.WriteFile(regular, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ok, reason := validateTmuxSocket(regular); ok || reason != "socket_insecure" {
+		t.Fatalf("regular file accepted: %v %s", ok, reason)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(sock, link); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := validateTmuxSocket(link); ok {
+		t.Fatalf("symlink socket accepted")
+	}
+	if ok, reason := validateTmuxSocket("relative/sock"); ok || reason != "invalid_socket" {
+		t.Fatalf("relative socket accepted: %v %s", ok, reason)
+	}
+}
+
+func TestTmuxTargetRoutingIsolatesLocationAndAgents(t *testing.T) {
+	h := newHub(StateConfig{ServerWaitMaxMs: 100, SessionExpiryMs: 10000}, "", false, false, false)
+	h.testLiveHook = func(s *Session) bool { return !s.Closed }
+	tmuxLoc := func(pane string, start string) map[string]any {
+		return map[string]any{
+			"type": "tmux", "pane_id": pane, "tmux_session_id": "$1", "window_id": "@2",
+			"pane_tty": "/dev/pts/3", "socket": "/tmp/tmux-501/default",
+			"server_pid": 4242, "server_start": start,
+		}
+	}
+	tmux := &Session{
+		PID: 9001, Agent: "claude", SessionID: "sess-tmux", Generation: 7,
+		Location: tmuxLoc("%3", "start-a"), LocationKey: locationKey(tmuxLoc("%3", "start-a")),
+		Actions: defaultClaudeActions(), KeyID: "tmux-key",
+	}
+	cmux := &Session{
+		PID: 9002, Agent: "claude", SessionID: "sess-cmux", Generation: 8,
+		SurfaceID: "surf-1", WorkspaceID: "ws-1",
+		Location:    map[string]any{"type": "cmux", "surface_id": "surf-1", "workspace_id": "ws-1"},
+		LocationKey: locationKey(map[string]any{"type": "cmux", "surface_id": "surf-1", "workspace_id": "ws-1"}),
+		Actions:     defaultClaudeActions(), KeyID: "cmux-key",
+	}
+	h.sessionsByKey["tmux-key"] = tmux
+	h.sessionsByKey["cmux-key"] = cmux
+	now := time.Now()
+	base := map[string]any{
+		"session_id": "sess-tmux", "agent": "claude", "generation": float64(7),
+		"location": tmuxLoc("%3", "start-a"), "source": "tmux",
+	}
+	if s, reason := h.findLiveSessionLocked(base, now); s != tmux {
+		t.Fatalf("matching tmux target routed to %v (%s)", s, reason)
+	}
+	for name, mutate := range map[string]func(map[string]any){
+		"pane": func(t map[string]any) { t["location"] = tmuxLoc("%4", "start-a") },
+		"socket": func(t map[string]any) {
+			t["location"] = map[string]any{"type": "tmux", "pane_id": "%3", "socket": "/tmp/other", "server_pid": 4242, "server_start": "start-a"}
+		},
+		"generation":   func(t map[string]any) { t["generation"] = float64(9) },
+		"agent":        func(t map[string]any) { t["agent"] = "pi" },
+		"server_start": func(t map[string]any) { t["location"] = tmuxLoc("%3", "start-b") },
+	} {
+		target := map[string]any{}
+		for k, v := range base {
+			target[k] = v
+		}
+		mutate(target)
+		if s, _ := h.findLiveSessionLocked(target, now); s != nil {
+			t.Fatalf("%s mismatch routed to %v", name, s.SessionID)
+		}
+	}
+	// A cmux target must not match a tmux-registered session with the same id.
+	cmuxTarget := map[string]any{
+		"session_id": "sess-tmux", "surface_id": "surf-1", "workspace_id": "ws-1", "agent": "claude",
+	}
+	if s, _ := h.findLiveSessionLocked(cmuxTarget, now); s != nil {
+		t.Fatalf("cmux target matched tmux session: %v", s.SessionID)
+	}
+	// tmux target with no location is not routed to a cmux session.
+	plain := map[string]any{"session_id": "sess-cmux", "agent": "claude"}
+	if s, _ := h.findLiveSessionLocked(plain, now); s != cmux {
+		// Historical cmux matching still works without explicit location field.
+		t.Fatalf("cmux target without location did not match: %v", s)
 	}
 }

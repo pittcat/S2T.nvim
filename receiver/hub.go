@@ -177,7 +177,10 @@ func psEnvIdentity(pid int) map[string]string {
 	} else {
 		out = psRun(1500*time.Millisecond, "/bin/ps", "eww", "-p", strconv.Itoa(pid))
 	}
-	wanted := map[string]bool{"CMUX_SURFACE_ID": true, "CMUX_WORKSPACE_ID": true, "CMUX_TAB_ID": true}
+	wanted := map[string]bool{
+		"CMUX_SURFACE_ID": true, "CMUX_WORKSPACE_ID": true, "CMUX_TAB_ID": true,
+		"TMUX": true, "TMUX_PANE": true,
+	}
 	found := map[string]string{}
 	for _, tok := range strings.Fields(out) {
 		key, value, ok := strings.Cut(tok, "=")
@@ -198,6 +201,312 @@ func parentPID(pid int) (int, bool) {
 		return 0, false
 	}
 	return n, true
+}
+
+var tmuxPaneIDRe = regexp.MustCompile(`^%\d+$`)
+
+func normalizePaneTTY(raw string) string {
+	value := strings.TrimSpace(raw)
+	if value == "" || value == "?" || value == "??" || value == "-" {
+		return ""
+	}
+	if strings.HasPrefix(value, "/dev/") {
+		return value
+	}
+	if strings.HasPrefix(value, "pts/") || strings.HasPrefix(value, "tty") {
+		return "/dev/" + value
+	}
+	return ""
+}
+
+func processTTY(pid int) string {
+	if pid <= 0 {
+		return ""
+	}
+	out := strings.TrimSpace(psRun(1500*time.Millisecond, "/bin/ps", "-o", "tty=", "-p", strconv.Itoa(pid)))
+	return normalizePaneTTY(out)
+}
+
+func psIntField(pid int, field string) int {
+	if pid <= 0 {
+		return 0
+	}
+	out := strings.TrimSpace(psRun(1500*time.Millisecond, "/bin/ps", "-o", field+"=", "-p", strconv.Itoa(pid)))
+	if out == "" {
+		return 0
+	}
+	n, err := strconv.Atoi(out)
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return n
+}
+
+func processPGID(pid int) int  { return psIntField(pid, "pgid") }
+func processTPGID(pid int) int { return psIntField(pid, "tpgid") }
+
+func tmuxBinary() string {
+	if override := os.Getenv("S2T_TMUX_BIN"); override != "" {
+		if st, err := os.Stat(override); err == nil && !st.IsDir() {
+			return override
+		}
+	}
+	if found, err := exec.LookPath("tmux"); err == nil {
+		return found
+	}
+	for _, candidate := range []string{"/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux"} {
+		if st, err := os.Stat(candidate); err == nil && !st.IsDir() {
+			return candidate
+		}
+	}
+	return ""
+}
+
+func validateTmuxSocket(path string) (bool, string) {
+	if path == "" || len(path) > 256 || !strings.HasPrefix(path, "/") {
+		return false, "invalid_socket"
+	}
+	for _, r := range path {
+		if r < 32 {
+			return false, "invalid_socket"
+		}
+	}
+	st, err := os.Lstat(path)
+	if err != nil {
+		return false, "socket_missing"
+	}
+	if st.Mode()&os.ModeSymlink != 0 || st.Mode()&os.ModeSocket == 0 {
+		return false, "socket_insecure"
+	}
+	if sys, ok := st.Sys().(*syscall.Stat_t); ok && int(sys.Uid) != os.Getuid() {
+		return false, "socket_not_owned"
+	}
+	return true, ""
+}
+
+func runTmux(binary, socketPath string, timeout time.Duration, args ...string) (string, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	full := append([]string{"-S", socketPath}, args...)
+	out, err := exec.CommandContext(ctx, binary, full...).Output()
+	if err != nil {
+		return "", false
+	}
+	return string(out), true
+}
+
+func locationKey(location map[string]any) string {
+	raw, err := json.Marshal(location)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
+func isTmuxLocation(location map[string]any) bool {
+	return location != nil && strVal(location["type"]) == "tmux"
+}
+
+// verifyTmuxLocation verifies a tmux target identity from live OS/tmux
+// observation: server PID/start and socket ownership, pane TTY unique match,
+// process ancestry to the pane shell and foreground process group membership.
+// Environment variables are used only to locate candidates.
+func verifyTmuxLocation(agentPID int, reported map[string]any) (bool, string, map[string]any, map[string]any) {
+	if agentPID <= 0 || !pidAlive(agentPID) {
+		return false, "identity_unavailable", nil, nil
+	}
+	if uid, ok := pidUID(agentPID); !ok || uid != os.Getuid() {
+		return false, "identity_unavailable", nil, nil
+	}
+	if reported == nil || strVal(reported["type"]) != "tmux" {
+		return false, "invalid_location", nil, nil
+	}
+	paneID := strVal(reported["pane_id"])
+	if !tmuxPaneIDRe.MatchString(paneID) {
+		return false, "invalid_location", nil, nil
+	}
+	socketPath := strVal(reported["socket"])
+	if ok, reason := validateTmuxSocket(socketPath); !ok {
+		return false, reason, nil, nil
+	}
+	env := psEnvIdentity(agentPID)
+	envSocket := ""
+	envServerPID := 0
+	parts := strings.Split(env["TMUX"], ",")
+	if len(parts) >= 3 {
+		envSocket = parts[0]
+		if n, err := strconv.Atoi(parts[1]); err == nil {
+			envServerPID = n
+		}
+	}
+	if envSocket != "" && envSocket != socketPath {
+		return false, "location_mismatch", nil, nil
+	}
+	if envPane := env["TMUX_PANE"]; envPane != "" && envPane != paneID {
+		return false, "location_mismatch", nil, nil
+	}
+	serverPID := intVal(reported["server_pid"])
+	if serverPID <= 0 {
+		serverPID = envServerPID
+	}
+	if serverPID <= 0 {
+		return false, "server_unobservable", nil, nil
+	}
+	if envServerPID != 0 && envServerPID != serverPID {
+		return false, "location_mismatch", nil, nil
+	}
+	if !pidAlive(serverPID) {
+		return false, "server_unavailable", nil, nil
+	}
+	if uid, ok := pidUID(serverPID); !ok || uid != os.Getuid() {
+		return false, "server_unavailable", nil, nil
+	}
+	serverStart := processStartID(serverPID)
+	if serverStart == "" {
+		return false, "server_unobservable", nil, nil
+	}
+	if reportedStart := strVal(reported["server_start"]); reportedStart != "" && reportedStart != serverStart {
+		return false, "identity_changed", nil, nil
+	}
+	binary := tmuxBinary()
+	if binary == "" {
+		return false, "tmux_unavailable", nil, nil
+	}
+	out, ok := runTmux(binary, socketPath, 1500*time.Millisecond, "display-message", "-p", "#{pid}")
+	if !ok {
+		return false, "tmux_unavailable", nil, nil
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	observedServer, err := strconv.Atoi(strings.TrimSpace(lines[0]))
+	if err != nil {
+		return false, "tmux_unavailable", nil, nil
+	}
+	if observedServer != serverPID {
+		return false, "server_mismatch", nil, nil
+	}
+	out, ok = runTmux(binary, socketPath, 1500*time.Millisecond,
+		"list-panes", "-a", "-F", "#{pane_id}\t#{pane_tty}\t#{session_id}\t#{window_id}\t#{pane_pid}")
+	if !ok {
+		return false, "tmux_unavailable", nil, nil
+	}
+	type paneRow struct{ id, tty, session, window, pid string }
+	var panes []paneRow
+	for _, line := range strings.Split(out, "\n") {
+		cols := strings.Split(line, "\t")
+		if len(cols) == 5 {
+			panes = append(panes, paneRow{cols[0], cols[1], cols[2], cols[3], cols[4]})
+		}
+	}
+	agentTTY := processTTY(agentPID)
+	if agentTTY == "" {
+		return false, "tty_unobservable", nil, nil
+	}
+	var matches []paneRow
+	for _, row := range panes {
+		if normalizePaneTTY(row.tty) == agentTTY {
+			matches = append(matches, row)
+		}
+	}
+	if len(matches) == 0 {
+		return false, "pane_not_found", nil, nil
+	}
+	if len(matches) > 1 {
+		return false, "ambiguous_pane", nil, nil
+	}
+	pane := matches[0]
+	if pane.id != paneID {
+		return false, "pane_mismatch", nil, nil
+	}
+	if v := strVal(reported["tmux_session_id"]); v != "" && v != pane.session {
+		return false, "location_mismatch", nil, nil
+	}
+	if v := strVal(reported["window_id"]); v != "" && v != pane.window {
+		return false, "location_mismatch", nil, nil
+	}
+	panePID, err := strconv.Atoi(pane.pid)
+	if err != nil || panePID <= 0 {
+		return false, "pane_unobservable", nil, nil
+	}
+	ancestors := []int{}
+	seen := map[int]bool{}
+	probe := agentPID
+	for probe > 1 && !seen[probe] && len(seen) < 10 {
+		seen[probe] = true
+		ancestors = append(ancestors, probe)
+		if probe == panePID {
+			break
+		}
+		next, ok := parentPID(probe)
+		if !ok {
+			break
+		}
+		probe = next
+	}
+	foundPane := false
+	for _, pid := range ancestors {
+		if pid == panePID {
+			foundPane = true
+			break
+		}
+	}
+	if !foundPane {
+		return false, "ancestry_mismatch", nil, nil
+	}
+	tpgid := processTPGID(panePID)
+	agentPGID := processPGID(agentPID)
+	if tpgid <= 0 || agentPGID <= 0 {
+		return false, "foreground_unobservable", nil, nil
+	}
+	foreground := agentPGID == tpgid
+	if !foreground {
+		for _, pid := range ancestors {
+			if pid == tpgid {
+				foreground = true
+				break
+			}
+		}
+	}
+	if !foreground {
+		return false, "not_foreground", nil, nil
+	}
+	agentStart := processStartID(agentPID)
+	if agentStart == "" {
+		return false, "identity_unavailable", nil, nil
+	}
+	location := map[string]any{
+		"type":            "tmux",
+		"pane_id":         pane.id,
+		"tmux_session_id": pane.session,
+		"window_id":       pane.window,
+		"pane_tty":        agentTTY,
+		"socket":          socketPath,
+		"server_pid":      serverPID,
+		"server_start":    serverStart,
+	}
+	check := map[string]any{
+		"agent_pid":   agentPID,
+		"agent_start": agentStart,
+		"pane_pid":    panePID,
+		"agent_pgid":  agentPGID,
+		"tpgid":       tpgid,
+	}
+	return true, "", location, check
+}
+
+func tmuxLocationLive(s *Session) bool {
+	if !isTmuxLocation(s.Location) {
+		return true
+	}
+	if s.PIDStart != "" {
+		if start := processStartID(s.PID); start == "" || start != s.PIDStart {
+			return false
+		}
+	}
+	ok, _, loc, _ := verifyTmuxLocation(s.PID, s.Location)
+	if !ok || loc == nil {
+		return false
+	}
+	return locationKey(loc) == locationKey(s.Location)
 }
 
 const agentExtensionVersion = "1.1.0"
@@ -242,7 +551,7 @@ func claudeRegistrationCapabilities(handshake map[string]any, legacy bool) (map[
 // older Python hubs Claude-only: Lua only merges Hub-registered agent targets when
 // this capability is present.
 func hubCapabilities() []string {
-	return []string{"signed_auth", "long_poll", "drain", "challenge", capMultiAgent}
+	return []string{"signed_auth", "long_poll", "drain", "challenge", capMultiAgent, "tmux_v1"}
 }
 
 func (h *Hub) identifyAgentClient(clientPort int, agent string) (*Identity, string) {
@@ -481,6 +790,9 @@ type Session struct {
 	SessionID           string
 	SurfaceID           string
 	WorkspaceID         string
+	Location            map[string]any
+	LocationKey         string
+	TmuxCheck           map[string]any
 	EnvObserved         bool
 	Name                string
 	Cwd                 string
@@ -607,10 +919,6 @@ func (h *Hub) identifyClientSession(clientPort int) (*Identity, string) {
 			if reg != nil && pidAlive(probe) {
 				if v, ok := pidUID(probe); ok && v == uid {
 					env := psEnvIdentity(probe)
-					surface := env["CMUX_SURFACE_ID"]
-					if surface == "" {
-						return nil, "not_in_cmux"
-					}
 					start := h.startID(probe)
 					if start == "" && h.testIdentityHook == nil {
 						return nil, "identity_unavailable"
@@ -619,7 +927,7 @@ func (h *Hub) identifyClientSession(clientPort int) (*Identity, string) {
 						PID:           probe,
 						PIDStart:      start,
 						SessionID:     reg.SessionID,
-						SurfaceID:     surface,
+						SurfaceID:     env["CMUX_SURFACE_ID"],
 						WorkspaceID:   env["CMUX_WORKSPACE_ID"],
 						Name:          reg.Name,
 						Cwd:           reg.Cwd,
@@ -693,7 +1001,11 @@ func (h *Hub) sessionLiveLocked(s *Session, now time.Time, full bool) bool {
 		if s.PIDStart == "" || h.startID(s.PID) != s.PIDStart {
 			return false
 		}
-		if !h.envMatchesIdentity(s) {
+		if isTmuxLocation(s.Location) {
+			if !tmuxLocationLive(s) {
+				return false
+			}
+		} else if !h.envMatchesIdentity(s) {
 			return false
 		}
 		if agent != "claude" && !processMatchesAgent(s.PID, agent) {
@@ -873,10 +1185,7 @@ func (h *Hub) register(bootstrapToken string, clientPort int, legacy bool, hands
 		}
 		return 401, map[string]any{"ok": false, "error": code}
 	}
-	identity, reason := h.identifyClientSession(clientPort)
-	if reason == "not_in_cmux" {
-		return 403, map[string]any{"ok": false, "error": "not_in_cmux"}
-	}
+	identity, _ := h.identifyClientSession(clientPort)
 	if identity == nil {
 		return 403, map[string]any{"ok": false, "error": "identity_unavailable"}
 	}
@@ -887,6 +1196,35 @@ func (h *Hub) register(bootstrapToken string, clientPort int, legacy bool, hands
 			return 403, map[string]any{"ok": false, "error": "identity_unavailable"}
 		}
 	}
+	reportedLocation := mapVal(handshake["location"])
+	var location map[string]any
+	var tmuxCheck map[string]any
+	if isTmuxLocation(reportedLocation) {
+		okLoc, locReason, verified, check := verifyTmuxLocation(identity.PID, reportedLocation)
+		if !okLoc {
+			return 403, map[string]any{"ok": false, "error": locReason}
+		}
+		location = verified
+		tmuxCheck = check
+		identity.SurfaceID = ""
+		identity.WorkspaceID = ""
+	} else {
+		if identity.SurfaceID == "" {
+			return 403, map[string]any{"ok": false, "error": "not_in_cmux"}
+		}
+		if reportedLocation != nil && strVal(reportedLocation["type"]) == "cmux" {
+			if v := strVal(reportedLocation["surface_id"]); v != "" && v != identity.SurfaceID {
+				return 403, map[string]any{"ok": false, "error": "identity_mismatch"}
+			}
+			if v := strVal(reportedLocation["workspace_id"]); v != "" && v != identity.WorkspaceID {
+				return 403, map[string]any{"ok": false, "error": "identity_mismatch"}
+			}
+		}
+		location = map[string]any{
+			"type": "cmux", "surface_id": identity.SurfaceID, "workspace_id": identity.WorkspaceID,
+		}
+	}
+	locKey := locationKey(location)
 	actions, capReason, clientProtocol, extensionVersion := claudeRegistrationCapabilities(handshake, legacy)
 	now := time.Now()
 	h.mu.Lock()
@@ -895,8 +1233,7 @@ func (h *Hub) register(bootstrapToken string, clientPort int, legacy bool, hands
 	sameIdentity := existing != nil && !existing.Closed &&
 		(existing.Agent == "" || existing.Agent == "claude") &&
 		existing.SessionID == identity.SessionID &&
-		existing.SurfaceID == identity.SurfaceID &&
-		existing.WorkspaceID == identity.WorkspaceID &&
+		existing.LocationKey == locKey &&
 		existing.PIDStart == identity.PIDStart &&
 		h.sessionLiveLocked(existing, now, true)
 	if existing != nil && !sameIdentity {
@@ -927,6 +1264,11 @@ func (h *Hub) register(bootstrapToken string, clientPort int, legacy bool, hands
 		s.ProtocolVersion = clientProtocol
 		s.Actions = actions
 		s.CapabilityReason = capReason
+		s.Location = location
+		s.LocationKey = locKey
+		s.TmuxCheck = tmuxCheck
+		s.SurfaceID = identity.SurfaceID
+		s.WorkspaceID = identity.WorkspaceID
 		h.sessionsByKey[keyID] = s
 		if legacyToken != "" {
 			s.LegacyToken = legacyToken
@@ -945,6 +1287,9 @@ func (h *Hub) register(bootstrapToken string, clientPort int, legacy bool, hands
 			SessionID:           identity.SessionID,
 			SurfaceID:           identity.SurfaceID,
 			WorkspaceID:         identity.WorkspaceID,
+			Location:            location,
+			LocationKey:         locKey,
+			TmuxCheck:           tmuxCheck,
 			Name:                identity.Name,
 			Cwd:                 identity.Cwd,
 			ClaudeVersion:       identity.ClaudeVersion,
@@ -978,6 +1323,7 @@ func (h *Hub) register(bootstrapToken string, clientPort int, legacy bool, hands
 	}
 	reply["agent"] = "claude"
 	reply["generation"] = s.Generation
+	reply["location"] = s.Location
 	reply["actions"] = actionList(s.Actions)
 	reply["capability_reason"] = s.CapabilityReason
 	return 200, reply
@@ -1019,33 +1365,53 @@ func (h *Hub) registerAgent(agent string, agentSecret string, body map[string]an
 		return 403, map[string]any{"ok": false, "error": "identity_unavailable"}
 	}
 	identity.Agent = agent
-	surfaceID := strings.TrimSpace(strVal(body["surface_id"]))
-	workspaceID := strings.TrimSpace(strVal(body["workspace_id"]))
 	observedSurface := identity.SurfaceID
 	observedWorkspace := identity.WorkspaceID
 	envObserved := observedSurface != "" || observedWorkspace != ""
-	if observedSurface != "" || observedWorkspace != "" {
-		if surfaceID != "" && surfaceID != observedSurface {
-			return 403, map[string]any{"ok": false, "error": "identity_mismatch"}
+	surfaceID := ""
+	workspaceID := ""
+	reportedLocation := mapVal(body["location"])
+	var location map[string]any
+	var tmuxCheck map[string]any
+	if isTmuxLocation(reportedLocation) {
+		okLoc, locReason, verified, check := verifyTmuxLocation(identity.PID, reportedLocation)
+		if !okLoc {
+			return 403, map[string]any{"ok": false, "error": locReason}
 		}
-		if workspaceID != "" && workspaceID != observedWorkspace {
-			return 403, map[string]any{"ok": false, "error": "identity_mismatch"}
+		location = verified
+		tmuxCheck = check
+		identity.SurfaceID = ""
+		identity.WorkspaceID = ""
+	} else {
+		surfaceID = strings.TrimSpace(strVal(body["surface_id"]))
+		workspaceID = strings.TrimSpace(strVal(body["workspace_id"]))
+		if observedSurface != "" || observedWorkspace != "" {
+			if surfaceID != "" && surfaceID != observedSurface {
+				return 403, map[string]any{"ok": false, "error": "identity_mismatch"}
+			}
+			if workspaceID != "" && workspaceID != observedWorkspace {
+				return 403, map[string]any{"ok": false, "error": "identity_mismatch"}
+			}
+			if surfaceID == "" {
+				surfaceID = observedSurface
+			}
+			if workspaceID == "" {
+				workspaceID = observedWorkspace
+			}
 		}
-		if surfaceID == "" {
-			surfaceID = observedSurface
+		if !validIdentityValue(surfaceID) || !validIdentityValue(workspaceID) {
+			if surfaceID == "" || workspaceID == "" {
+				return 403, map[string]any{"ok": false, "error": "not_in_cmux"}
+			}
+			return 400, map[string]any{"ok": false, "error": "invalid_request"}
 		}
-		if workspaceID == "" {
-			workspaceID = observedWorkspace
+		identity.SurfaceID = surfaceID
+		identity.WorkspaceID = workspaceID
+		location = map[string]any{
+			"type": "cmux", "surface_id": surfaceID, "workspace_id": workspaceID,
 		}
 	}
-	if !validIdentityValue(surfaceID) || !validIdentityValue(workspaceID) {
-		if surfaceID == "" || workspaceID == "" {
-			return 403, map[string]any{"ok": false, "error": "not_in_cmux"}
-		}
-		return 400, map[string]any{"ok": false, "error": "invalid_request"}
-	}
-	identity.SurfaceID = surfaceID
-	identity.WorkspaceID = workspaceID
+	locKey := locationKey(location)
 	declared := mapVal(body["capabilities"])
 	actions := map[string]bool{}
 	capReason := ""
@@ -1073,8 +1439,7 @@ func (h *Hub) registerAgent(agent string, agentSecret string, body map[string]an
 		existing.Agent == agent &&
 		existing.InstanceID == instanceID &&
 		existing.SessionID == sessionID &&
-		existing.SurfaceID == identity.SurfaceID &&
-		existing.WorkspaceID == identity.WorkspaceID &&
+		existing.LocationKey == locKey &&
 		existing.EnvObserved == envObserved &&
 		existing.PIDStart == identity.PIDStart &&
 		h.sessionLiveLocked(existing, now, true)
@@ -1098,6 +1463,11 @@ func (h *Hub) registerAgent(agent string, agentSecret string, body map[string]an
 		s.Actions = actions
 		s.CapabilityReason = capReason
 		s.EnvObserved = envObserved
+		s.SurfaceID = identity.SurfaceID
+		s.WorkspaceID = identity.WorkspaceID
+		s.Location = location
+		s.LocationKey = locKey
+		s.TmuxCheck = tmuxCheck
 		h.sessionsByKey[keyID] = s
 	} else {
 		s = &Session{
@@ -1114,6 +1484,9 @@ func (h *Hub) registerAgent(agent string, agentSecret string, body map[string]an
 			SessionID:           sessionID,
 			SurfaceID:           identity.SurfaceID,
 			WorkspaceID:         identity.WorkspaceID,
+			Location:            location,
+			LocationKey:         locKey,
+			TmuxCheck:           tmuxCheck,
 			EnvObserved:         envObserved,
 			KeyID:               keyID,
 			KeyAliases:          []string{keyID},
@@ -1133,6 +1506,7 @@ func (h *Hub) registerAgent(agent string, agentSecret string, body map[string]an
 		"agent":                    agent,
 		"generation":               s.Generation,
 		"instance_id":              s.InstanceID,
+		"location":                 s.Location,
 		"actions":                  actionList(s.Actions),
 		"capability_reason":        s.CapabilityReason,
 		"key_id":                   keyID,
@@ -1211,6 +1585,11 @@ func (h *Hub) poll(keyID string, waitMs int, legacy bool, disconnect <-chan stru
 		return 200, nextNilResponse()
 	}
 	if s.Pending != nil && !s.Pending.Delivered {
+		if !h.sessionLiveLocked(s, now, true) {
+			h.removeSessionRecordLocked(s, "identity_invalid")
+			h.mu.Unlock()
+			return 401, map[string]any{"ok": false, "error": "session_closed"}
+		}
 		item := h.deliverPendingLocked(s.Pending)
 		h.mu.Unlock()
 		return 200, map[string]any{"ok": true, "next": item}
@@ -1394,6 +1773,27 @@ func (h *Hub) findLiveSessionLocked(target map[string]any, now time.Time) (*Sess
 	if v, exists := target["generation"]; exists && v != nil {
 		reqGeneration = strVal(v)
 	}
+	reqLocation := mapVal(target["location"])
+	reqIsTmux := isTmuxLocation(reqLocation)
+	if reqIsTmux {
+		if strVal(reqLocation["pane_id"]) == "" || strVal(reqLocation["socket"]) == "" ||
+			intVal(reqLocation["server_pid"]) <= 0 || strVal(reqLocation["server_start"]) == "" {
+			return nil, "invalid_target"
+		}
+	}
+	locationMatches := func(loc map[string]any) bool {
+		for _, key := range []string{"pane_id", "socket", "server_pid", "server_start"} {
+			if strVal(loc[key]) != strVal(reqLocation[key]) {
+				return false
+			}
+		}
+		for _, key := range []string{"tmux_session_id", "window_id"} {
+			if v := strVal(reqLocation[key]); v != "" && v != strVal(loc[key]) {
+				return false
+			}
+		}
+		return true
+	}
 	var matchedBySurface *Session
 	mismatch := false
 	seen := map[*Session]bool{}
@@ -1402,17 +1802,11 @@ func (h *Hub) findLiveSessionLocked(target map[string]any, now time.Time) (*Sess
 			continue
 		}
 		seen[s] = true
-		if s.Closed || !h.sessionLiveLocked(s, now, false) {
+		sessIsTmux := isTmuxLocation(s.Location)
+		if s.Closed || !h.sessionLiveLocked(s, now, sessIsTmux) {
 			continue
 		}
 		if s.SessionID != sessionID {
-			continue
-		}
-		if reqSurface != "" && s.SurfaceID != reqSurface {
-			matchedBySurface = s
-			continue
-		}
-		if reqWorkspace != "" && s.WorkspaceID != "" && s.WorkspaceID != reqWorkspace {
 			continue
 		}
 		agent := s.Agent
@@ -1429,6 +1823,24 @@ func (h *Hub) findLiveSessionLocked(target map[string]any, now time.Time) (*Sess
 		}
 		if reqGeneration != "" && strconv.FormatInt(s.Generation, 10) != reqGeneration {
 			mismatch = true
+			continue
+		}
+		if reqIsTmux {
+			if !sessIsTmux || !locationMatches(s.Location) {
+				mismatch = true
+				continue
+			}
+			return s, ""
+		}
+		if sessIsTmux {
+			mismatch = true
+			continue
+		}
+		if reqSurface != "" && s.SurfaceID != reqSurface {
+			matchedBySurface = s
+			continue
+		}
+		if reqWorkspace != "" && s.WorkspaceID != "" && s.WorkspaceID != reqWorkspace {
 			continue
 		}
 		return s, ""
@@ -1667,6 +2079,7 @@ func (h *Hub) status() map[string]any {
 			"session_id":         s.SessionID,
 			"surface_id":         s.SurfaceID,
 			"workspace_id":       s.WorkspaceID,
+			"location":           s.Location,
 			"name":               s.Name,
 			"agent":              agent,
 			"generation":         s.Generation,

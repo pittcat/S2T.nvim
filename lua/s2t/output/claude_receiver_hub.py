@@ -35,6 +35,7 @@ import select
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -46,7 +47,8 @@ from urllib.parse import parse_qs, urlparse
 SERVICE = "s2t-claude-receiver"
 PROTOCOL_VERSION = 2
 HUB_VERSION = "2.1.0"
-TEMPLATE_VERSION = "0.3.0"
+HUB_CAPABILITIES = ["signed_auth", "long_poll", "drain", "challenge", "tmux_v1"]
+TEMPLATE_VERSION = "0.4.0"
 MAX_BODY_BYTES = 2 * 1024 * 1024
 
 DEFAULT_SERVER_WAIT_MAX_MS = 15000
@@ -297,7 +299,10 @@ def ps_env_identity(pid: int) -> dict:
         out = ps_run(["/bin/ps", "-E", "-ww", "-p", str(pid)], timeout=1.5)
     else:
         out = ps_run(["/bin/ps", "eww", "-p", str(pid)], timeout=1.5)
-    wanted = {"CMUX_SURFACE_ID", "CMUX_WORKSPACE_ID", "CMUX_TAB_ID"}
+    wanted = {
+        "CMUX_SURFACE_ID", "CMUX_WORKSPACE_ID", "CMUX_TAB_ID",
+        "TMUX", "TMUX_PANE",
+    }
     found = {}
     for token in out.split():
         key, sep, value = token.partition("=")
@@ -348,6 +353,230 @@ def lsof_client_pids(client_port: int) -> list[int]:
         r["pid"] for r in records
         if r.get("pid") not in (None, my_pid) and r.get("uid") in (None, uid)
     ]
+
+
+def process_start_id(pid: int) -> str:
+    if not isinstance(pid, int) or pid <= 0:
+        return ""
+    out = ps_run(["/bin/ps", "-o", "lstart=", "-p", str(pid)]).strip()
+    return " ".join(out.split()) if out else ""
+
+
+def normalize_pane_tty(raw: str) -> str:
+    value = (raw or "").strip()
+    if not value or value in ("?", "??", "-"):
+        return ""
+    if value.startswith("/dev/"):
+        return value
+    if value.startswith("pts/"):
+        return "/dev/" + value
+    if value.startswith("tty") or value.startswith("ttys"):
+        return "/dev/" + value
+    return ""
+
+
+def process_tty(pid: int) -> str:
+    if not isinstance(pid, int) or pid <= 0:
+        return ""
+    out = ps_run(["/bin/ps", "-o", "tty=", "-p", str(pid)]).strip()
+    return normalize_pane_tty(out)
+
+
+def _ps_int_field(pid: int, field: str) -> int | None:
+    if not isinstance(pid, int) or pid <= 0:
+        return None
+    out = ps_run(["/bin/ps", "-o", field + "=", "-p", str(pid)]).strip()
+    try:
+        value = int(out) if out else 0
+    except ValueError:
+        return None
+    return value if value > 0 else None
+
+
+def process_pgid(pid: int) -> int | None:
+    return _ps_int_field(pid, "pgid")
+
+
+def process_tpgid(pid: int) -> int | None:
+    return _ps_int_field(pid, "tpgid")
+
+
+def tmux_binary() -> str:
+    override = os.environ.get("S2T_TMUX_BIN")
+    if override and os.path.isfile(override):
+        return override
+    found = shutil.which("tmux")
+    if found:
+        return found
+    for candidate in ("/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux"):
+        if os.path.isfile(candidate):
+            return candidate
+    return ""
+
+
+def validate_tmux_socket(path: str) -> tuple[bool, str | None]:
+    if not isinstance(path, str) or not path or len(path) > 256:
+        return False, "invalid_socket"
+    if any(ord(ch) < 32 for ch in path) or not os.path.isabs(path):
+        return False, "invalid_socket"
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False, "socket_missing"
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISSOCK(st.st_mode):
+        return False, "socket_insecure"
+    if st.st_uid != os.getuid():
+        return False, "socket_not_owned"
+    return True, None
+
+
+def run_tmux(binary: str, socket_path: str, args: list[str], timeout: float = 1.5) -> str | None:
+    try:
+        proc = subprocess.run(
+            [binary, "-S", socket_path, *args],
+            capture_output=True, text=True, timeout=timeout,
+        )
+    except Exception:
+        return None
+    if proc.returncode != 0:
+        return None
+    return proc.stdout
+
+
+def verify_tmux_location(agent_pid: int, reported: dict) -> tuple[bool, str | None, dict | None, dict | None]:
+    """Verify a tmux target identity using live process + tmux observation.
+
+    Environment variables are used only to locate a candidate server; the pane
+    TTY, foreground process group, process ancestry and server generation are
+    all re-checked from the OS and tmux itself. Unobservable, ambiguous or
+    cross-generation identities are rejected.
+    """
+    if not isinstance(agent_pid, int) or not pid_alive(agent_pid) or pid_uid(agent_pid) != os.getuid():
+        return False, "identity_unavailable", None, None
+    if not isinstance(reported, dict) or reported.get("type") != "tmux":
+        return False, "invalid_location", None, None
+    pane_id = str(reported.get("pane_id") or "")
+    if not re.match(r"^%\d+$", pane_id):
+        return False, "invalid_location", None, None
+    socket_path = str(reported.get("socket") or "")
+    ok, reason = validate_tmux_socket(socket_path)
+    if not ok:
+        return False, reason, None, None
+    env = ps_env_identity(agent_pid)
+    env_socket = None
+    env_server_pid = None
+    tmux_env = env.get("TMUX") or ""
+    parts = tmux_env.split(",")
+    if len(parts) >= 3:
+        env_socket = parts[0]
+        try:
+            env_server_pid = int(parts[1])
+        except ValueError:
+            env_server_pid = None
+    if env_socket and env_socket != socket_path:
+        return False, "location_mismatch", None, None
+    if env.get("TMUX_PANE") and env.get("TMUX_PANE") != pane_id:
+        return False, "location_mismatch", None, None
+    server_pid = reported.get("server_pid")
+    if isinstance(server_pid, bool) or not isinstance(server_pid, int) or server_pid <= 0:
+        server_pid = env_server_pid
+    if isinstance(server_pid, bool) or not isinstance(server_pid, int) or server_pid <= 0:
+        return False, "server_unobservable", None, None
+    if env_server_pid and env_server_pid != server_pid:
+        return False, "location_mismatch", None, None
+    if not pid_alive(server_pid) or pid_uid(server_pid) != os.getuid():
+        return False, "server_unavailable", None, None
+    server_start = process_start_id(server_pid)
+    if not server_start:
+        return False, "server_unobservable", None, None
+    reported_start = reported.get("server_start")
+    if reported_start and reported_start != server_start:
+        return False, "identity_changed", None, None
+    binary = tmux_binary()
+    if not binary:
+        return False, "tmux_unavailable", None, None
+    out = run_tmux(binary, socket_path, ["display-message", "-p", "#{pid}"])
+    if out is None:
+        return False, "tmux_unavailable", None, None
+    try:
+        observed_server = int(out.strip().splitlines()[0].strip())
+    except Exception:
+        return False, "tmux_unavailable", None, None
+    if observed_server != server_pid:
+        return False, "server_mismatch", None, None
+    out = run_tmux(binary, socket_path, [
+        "list-panes", "-a", "-F",
+        "#{pane_id}\t#{pane_tty}\t#{session_id}\t#{window_id}\t#{pane_pid}",
+    ])
+    if out is None:
+        return False, "tmux_unavailable", None, None
+    panes = []
+    for line in out.splitlines():
+        cols = line.split("\t")
+        if len(cols) == 5:
+            panes.append(cols)
+    agent_tty = process_tty(agent_pid)
+    if not agent_tty:
+        return False, "tty_unobservable", None, None
+    matches = [pane for pane in panes if normalize_pane_tty(pane[1]) == agent_tty]
+    if not matches:
+        return False, "pane_not_found", None, None
+    if len(matches) > 1:
+        return False, "ambiguous_pane", None, None
+    pane = matches[0]
+    if pane[0] != pane_id:
+        return False, "pane_mismatch", None, None
+    observed_tmux_session = pane[2]
+    observed_window = pane[3]
+    if reported.get("tmux_session_id") and reported.get("tmux_session_id") != observed_tmux_session:
+        return False, "location_mismatch", None, None
+    if reported.get("window_id") and reported.get("window_id") != observed_window:
+        return False, "location_mismatch", None, None
+    try:
+        pane_pid = int(pane[4])
+    except ValueError:
+        return False, "pane_unobservable", None, None
+    ancestors = []
+    probe = agent_pid
+    seen = set()
+    while probe and probe > 1 and probe not in seen and len(seen) < 10:
+        seen.add(probe)
+        ancestors.append(probe)
+        if probe == pane_pid:
+            break
+        probe = parent_pid(probe)
+    if pane_pid not in ancestors:
+        return False, "ancestry_mismatch", None, None
+    tpgid = process_tpgid(pane_pid)
+    agent_pgid = process_pgid(agent_pid)
+    if not tpgid or not agent_pgid:
+        return False, "foreground_unobservable", None, None
+    # The agent must belong to the pane's foreground process group (directly or
+    # as a descendant of the foreground group leader). A shell prompt taking
+    # over the pane changes tpgid and is rejected.
+    if agent_pgid != tpgid and tpgid not in ancestors:
+        return False, "not_foreground", None, None
+    agent_start = process_start_id(agent_pid)
+    if not agent_start:
+        return False, "identity_unavailable", None, None
+    location = {
+        "type": "tmux",
+        "pane_id": pane[0],
+        "tmux_session_id": observed_tmux_session,
+        "window_id": observed_window,
+        "pane_tty": agent_tty,
+        "socket": socket_path,
+        "server_pid": server_pid,
+        "server_start": server_start,
+    }
+    check = {
+        "agent_pid": agent_pid,
+        "agent_start": agent_start,
+        "pane_pid": pane_pid,
+        "agent_pgid": agent_pgid,
+        "tpgid": tpgid,
+    }
+    return True, None, location, check
 
 
 def cleanup_leftover_temp_files(state_path: Path) -> None:
@@ -1048,6 +1277,7 @@ class Hub:
         self.sessions_by_pid: dict[int, dict] = {}
         self.legacy_tokens: dict[str, str] = {}
         self.seen_nonces: dict[str, float] = {}
+        self.next_generation = 0
         self.draining = False
         self.server: ThreadingHTTPServer | None = None
         self._janitor_stop = threading.Event()
@@ -1085,14 +1315,15 @@ class Hub:
                 registry = self.registry_for_pid(probe)
                 if registry is not None and pid_alive(probe) and pid_uid(probe) == uid:
                     env = ps_env_identity(probe)
-                    surface_id = env.get("CMUX_SURFACE_ID")
-                    if not surface_id:
-                        return {"error": "not_in_cmux"}
+                    pid_start = process_start_id(probe)
+                    if not pid_start:
+                        return None
                     return {
                         "pid": probe,
+                        "pid_start": pid_start,
                         "session_id": registry.get("sessionId"),
-                        "surface_id": surface_id,
-                        "workspace_id": env.get("CMUX_WORKSPACE_ID"),
+                        "surface_id": env.get("CMUX_SURFACE_ID") or "",
+                        "workspace_id": env.get("CMUX_WORKSPACE_ID") or "",
                         "name": registry.get("name"),
                         "cwd": registry.get("cwd"),
                         "claude_version": registry.get("version"),
@@ -1120,6 +1351,17 @@ class Hub:
             return False
         if now - float(record.get("last_poll", 0.0)) > self.session_expiry_ms / 1000.0:
             return False
+        pid_start = record.get("pid_start")
+        if pid_start and process_start_id(pid) != pid_start:
+            return False
+        location = record.get("location")
+        if isinstance(location, dict) and location.get("type") == "tmux":
+            if not full:
+                return True
+            ok, _reason, verified, _check = verify_tmux_location(pid, location)
+            if not ok or verified != location:
+                return False
+            return True
         if full:
             if pid_uid(pid) != os.getuid():
                 return False
@@ -1249,23 +1491,44 @@ class Hub:
                 "error": "invalid_bootstrap_token" if legacy else "bootstrap_auth_failed",
             }
         identity = self.identify_client_session(client_port)
-        if identity == {"error": "not_in_cmux"}:
-            return 403, {"ok": False, "error": "not_in_cmux"}
         if not identity:
             return 403, {"ok": False, "error": "identity_unavailable"}
+        handshake_data = handshake if isinstance(handshake, dict) else {}
+        reported_location = handshake_data.get("location")
+        tmux_check = None
+        if isinstance(reported_location, dict) and reported_location.get("type") == "tmux":
+            ok_loc, loc_reason, verified_location, tmux_check = verify_tmux_location(
+                identity["pid"], reported_location
+            )
+            if not ok_loc:
+                return 403, {"ok": False, "error": loc_reason or "location_invalid"}
+            location = verified_location
+            surface_id = ""
+            workspace_id = ""
+        else:
+            surface_id = identity.get("surface_id") or ""
+            workspace_id = identity.get("workspace_id") or ""
+            if not surface_id:
+                return 403, {"ok": False, "error": "not_in_cmux"}
+            location = {"type": "cmux", "surface_id": surface_id, "workspace_id": workspace_id}
+            if isinstance(reported_location, dict) and reported_location.get("type") == "cmux":
+                if reported_location.get("surface_id") and reported_location.get("surface_id") != surface_id:
+                    return 403, {"ok": False, "error": "identity_mismatch"}
+                if reported_location.get("workspace_id") and reported_location.get("workspace_id") != workspace_id:
+                    return 403, {"ok": False, "error": "identity_mismatch"}
         actions, capability_reason, client_protocol, extension_version = self.registration_capabilities(
             handshake, legacy
         )
         now = time.time()
         now_ms = int(now * 1000)
+        location_key = json.dumps(location, sort_keys=True, separators=(",", ":"))
         with self.lock:
             existing = self.sessions_by_pid.get(identity["pid"])
             same_identity = (
                 existing is not None
                 and not existing.get("closed")
                 and existing.get("session_id") == identity.get("session_id")
-                and existing.get("surface_id") == identity.get("surface_id")
-                and existing.get("workspace_id") == identity.get("workspace_id")
+                and existing.get("location_key", "") == location_key
                 and self.session_live(existing, now, full=True)
             )
             if existing is not None and not same_identity:
@@ -1288,6 +1551,9 @@ class Hub:
                 record["capability_reason"] = capability_reason
                 record["protocol_version"] = client_protocol
                 record["extension_version"] = extension_version
+                record["location"] = location
+                record["location_key"] = location_key
+                record["tmux_check"] = tmux_check
                 self.sessions_by_key[key_id] = record
                 legacy_token = None
                 if legacy:
@@ -1301,9 +1567,16 @@ class Hub:
                 key_id = secrets.token_hex(12)
                 secret = secrets.token_hex(24)
                 legacy_token = secrets.token_hex(24) if legacy else None
+                self.next_generation += 1
                 record = {
                     **identity,
                     "agent": "claude",
+                    "surface_id": surface_id,
+                    "workspace_id": workspace_id,
+                    "location": location,
+                    "location_key": location_key,
+                    "tmux_check": tmux_check,
+                    "generation": self.next_generation,
                     "key_id": key_id,
                     "key_aliases": [key_id],
                     "secret": secret,
@@ -1334,6 +1607,8 @@ class Hub:
             "server_wait_max_ms": self.server_wait_max_ms,
             "session_expires_ms": self.session_expiry_ms,
             "agent": "claude",
+            "generation": record.get("generation"),
+            "location": location,
             "actions": actions,
             "capability_reason": capability_reason,
         }
@@ -1403,6 +1678,9 @@ class Hub:
             record["updated_at"] = now
             pending = record.get("pending")
             if pending is not None and not pending.get("delivered"):
+                if not self.session_live(record, now, full=True):
+                    self.remove_session_record(record, reason="identity_invalid")
+                    return 401, {"ok": False, "error": "session_closed"}
                 item = self._deliver_pending_locked(record, pending)
                 return 200, {"ok": True, "next": item}
             if pending is not None and pending.get("delivered"):
@@ -1493,13 +1771,61 @@ class Hub:
             return None, "invalid_target"
         requests_surface = target.get("surface_id")
         requests_workspace = target.get("workspace_id")
+        requests_agent = target.get("agent") or ""
+        requests_generation = target.get("generation")
+        if requests_generation is not None:
+            requests_generation = str(requests_generation)
+        requests_location = target.get("location")
+        tmux_target = isinstance(requests_location, dict) and requests_location.get("type") == "tmux"
+        if tmux_target:
+            if (not requests_location.get("pane_id")
+                    or not isinstance(requests_location.get("socket"), str)
+                    or not isinstance(requests_location.get("server_pid"), int)
+                    or not isinstance(requests_location.get("server_start"), str)):
+                return None, "invalid_target"
         matched_by_surface = None
+        mismatch = False
+        seen = set()
         for record in list(self.sessions_by_key.values()):
-            if record.get("closed"):
+            if record.get("closed") or id(record) in seen:
                 continue
-            if not self.session_live(record, now):
+            seen.add(id(record))
+            loc = record.get("location") or {}
+            loc_is_tmux = isinstance(loc, dict) and loc.get("type") == "tmux"
+            if not self.session_live(record, now, full=loc_is_tmux):
                 continue
             if record.get("session_id") != session_id:
+                continue
+            agent = record.get("agent") or "claude"
+            if requests_agent and requests_agent != agent:
+                mismatch = True
+                continue
+            if agent != "claude" and (requests_generation is None or requests_generation == ""):
+                mismatch = True
+                continue
+            if requests_generation not in (None, "") and str(record.get("generation")) != requests_generation:
+                mismatch = True
+                continue
+            if tmux_target:
+                if not loc_is_tmux:
+                    mismatch = True
+                    continue
+                fields_match = True
+                for key in ("pane_id", "socket", "server_pid", "server_start"):
+                    if requests_location.get(key) != loc.get(key):
+                        fields_match = False
+                        break
+                if fields_match:
+                    for key in ("tmux_session_id", "window_id"):
+                        if requests_location.get(key) and requests_location.get(key) != loc.get(key):
+                            fields_match = False
+                            break
+                if not fields_match:
+                    mismatch = True
+                    continue
+                return record, None
+            if loc_is_tmux:
+                mismatch = True
                 continue
             if requests_surface and record.get("surface_id") != requests_surface:
                 matched_by_surface = record
@@ -1507,7 +1833,7 @@ class Hub:
             if requests_workspace and record.get("workspace_id") and record.get("workspace_id") != requests_workspace:
                 continue
             return record, None
-        if matched_by_surface is not None:
+        if matched_by_surface is not None or mismatch:
             return None, "target_mismatch"
         return None, "target_unavailable"
 
@@ -1634,8 +1960,10 @@ class Hub:
                 sessions.append({
                     "pid": record.get("pid"),
                     "session_id": record.get("session_id"),
-                    "surface_id": record.get("surface_id"),
-                    "workspace_id": record.get("workspace_id"),
+                    "surface_id": record.get("surface_id") or "",
+                    "workspace_id": record.get("workspace_id") or "",
+                    "location": record.get("location"),
+                    "generation": record.get("generation"),
                     "name": record.get("name"),
                     "agent": record.get("agent") or "claude",
                     "actions": list(record.get("actions") or []),
@@ -1660,6 +1988,7 @@ class Hub:
                 "instance_id": self.instance_id,
                 "managed": self.managed,
                 "draining": self.draining,
+                "capabilities": list(HUB_CAPABILITIES),
                 "pid": os.getpid(),
                 "port": self.port,
                 "template_version": TEMPLATE_VERSION,
@@ -1899,7 +2228,7 @@ def make_handler(hub: Hub):
                     "managed": hub.managed,
                     "draining": hub.draining,
                     "template_version": TEMPLATE_VERSION,
-                    "capabilities": ["signed_auth", "long_poll", "drain", "challenge"],
+                    "capabilities": list(HUB_CAPABILITIES),
                 }
                 if challenge is not None:
                     reply["challenge"] = challenge

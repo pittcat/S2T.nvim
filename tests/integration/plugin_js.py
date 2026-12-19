@@ -80,6 +80,10 @@ class Harness:
             "--initial-draft", initial_draft,
         ]
         env = dict(os.environ)
+        # Host tests may run inside tmux; the plugin would otherwise report the
+        # host pane as its location. Explicit tmux plugin tests set these back.
+        env.pop("TMUX", None)
+        env.pop("TMUX_PANE", None)
         if cmux:
             env["CMUX_SURFACE_ID"] = surface
             env["CMUX_WORKSPACE_ID"] = workspace

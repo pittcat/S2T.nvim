@@ -683,7 +683,21 @@ export function createAgentReceiverExtension(config: AgentExtensionConfig) {
       if (!sessionId || sessionId !== boundSessionId) {
         return "stop";
       }
-      const body = {
+      let tmuxLocation: any = null
+      try {
+        const env = typeof process !== "undefined" && process && process.env ? process.env : {};
+        if (env.TMUX && env.TMUX_PANE) {
+          const parts = String(env.TMUX).split(",");
+          const serverPid = parts.length >= 2 ? Number(parts[1]) : 0;
+          const paneId = String(env.TMUX_PANE);
+          if (parts[0] && serverPid > 0 && /^%\d+$/.test(paneId)) {
+            tmuxLocation = { type: "tmux", pane_id: paneId, socket: parts[0], server_pid: serverPid };
+          }
+        }
+      } catch (err) {
+        tmuxLocation = null;
+      }
+      const body: any = {
         session_id: sessionId,
         instance_id: instanceId,
         client_version: config.clientVersion,
@@ -697,6 +711,9 @@ export function createAgentReceiverExtension(config: AgentExtensionConfig) {
         surface_id: (typeof process !== "undefined" && process.env && process.env.CMUX_SURFACE_ID) || "",
         workspace_id: (typeof process !== "undefined" && process.env && process.env.CMUX_WORKSPACE_ID) || "",
       };
+      if (tmuxLocation) {
+        body.location = tmuxLocation;
+      }
       const res = await signedPost("/agents/register", body, "agent",
         config.agentSecret, "", 4000, token);
       if (token !== lifecycle || stopped) {

@@ -205,11 +205,32 @@ class Client:
                 "POST", "/register", {"bootstrap_token": self.args.bootstrap_token}
             )
         else:
-            status, data = self.signed_request("bootstrap", "POST", "/register", {
+            body = {
                 "protocol_version": self.args.protocol_version,
                 "template_version": self.args.template_version,
                 "capabilities": {"fill": True, "submit": True},
-            })
+            }
+            override = getattr(self.args, "tmux_location_json", None)
+            if override:
+                try:
+                    body["location"] = json.loads(override)
+                except Exception:
+                    pass
+            elif getattr(self.args, "tmux_location", False) or os.environ.get("S2T_TEST_TMUX_REPORT") == "1":
+                tmux_env = os.environ.get("TMUX", "")
+                pane = os.environ.get("TMUX_PANE", "")
+                parts = tmux_env.split(",")
+                if len(parts) >= 2 and parts[0] and pane:
+                    try:
+                        body["location"] = {
+                            "type": "tmux",
+                            "pane_id": pane,
+                            "socket": parts[0],
+                            "server_pid": int(parts[1]),
+                        }
+                    except ValueError:
+                        pass
+            status, data = self.signed_request("bootstrap", "POST", "/register", body)
         if status == 200 and data and data.get("ok"):
             if self.args.protocol == "legacy":
                 self.legacy_token = str(data.get("token"))
@@ -281,7 +302,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--protocol", choices=["auto", "legacy", "v2"], default="v2")
     parser.add_argument("--bootstrap-token", default="")
     parser.add_argument("--control-token", default="")
-    parser.add_argument("--template-version", default="0.3.0")
+    parser.add_argument("--template-version", default="0.4.0")
     parser.add_argument("--protocol-version", default="2")
     parser.add_argument("--sessions-dir", required=True)
     parser.add_argument("--session-id", required=True)
@@ -307,6 +328,10 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--info-file", default=None,
                         help="test-only: write key_id/session_secret (0600) after register")
     parser.add_argument("--start-poll-delay-ms", type=int, default=0)
+    parser.add_argument("--tmux-location", action="store_true",
+                        help="report a tmux location derived from TMUX/TMUX_PANE env")
+    parser.add_argument("--tmux-location-json", default=None,
+                        help="override location JSON sent in the registration handshake")
     args = parser.parse_args(argv)
 
     # Ensure the process environment carries the cmux identity the hub reads.
