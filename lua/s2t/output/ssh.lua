@@ -102,6 +102,7 @@ function M.ssh_argv(alias, opts)
   end
   local connect_s = math.max(1, math.floor((opts.connect_timeout_ms or 4000) / 1000))
   local control_path = fs.join(control_dir(), "%r-%C")
+  local remote_command = opts.remote_command or REMOTE_HELPER_COMMAND
   return {
     binary,
     "-T",
@@ -112,7 +113,7 @@ function M.ssh_argv(alias, opts)
     "-o", "ControlPersist=60",
     "-o", "ControlPath=" .. control_path,
     alias,
-    REMOTE_HELPER_COMMAND,
+    remote_command,
   }
 end
 
@@ -1148,6 +1149,454 @@ function M.request(req, cb, control)
       end)
     end)
   end
+end
+
+-- ---------- remote lifecycle (KTD6) ----------
+local BOOTSTRAP_PY = [==[
+import sys,os,json,base64,hashlib,tarfile,tempfile,subprocess,shutil,socket,platform
+from pathlib import Path
+def out(o):
+ sys.stdout.write(json.dumps(o,ensure_ascii=False,separators=(",",":"))+"\n"); sys.stdout.flush()
+first=None;rid=None;op=None
+try:
+ line=sys.stdin.buffer.readline(65538)
+ if not line or len(line)>65537: raise SystemExit(2)
+ first=json.loads(line.decode())
+ if not isinstance(first,dict): raise SystemExit(2)
+ rid=first.get("rid");op=first.get("op")
+ home=Path.home()
+ data=Path(os.environ.get("XDG_DATA_HOME") or home/".local/share/nvim")/"s2t"
+ data.mkdir(parents=True,exist_ok=True);os.chmod(data,0o700)
+ helper=data/"bin"/"s2t-remote.py"
+ def run_installed(args):
+  try:
+   if helper.is_file() and not helper.is_symlink() and (helper.lstat().st_mode & 0o077)==0:
+    return subprocess.run([sys.executable,"-I","-B",str(helper),"lifecycle",*args],capture_output=True,text=True,stdin=subprocess.DEVNULL,timeout=180)
+  except Exception:
+   return None
+  return None
+ if op in ("doctor","uninstall"):
+  p=run_installed(["--op",op,"--rid",rid,"--data-dir",str(data),"--json"])
+  if p is not None:
+   if p.stdout.strip(): sys.stdout.write(p.stdout);sys.stdout.flush()
+   else: out({"ok":False,"rid":rid,"op":op,"code":"lifecycle_failed","error":(p.stderr or "")[-200:]})
+   raise SystemExit(0)
+  if op=="doctor":
+   tb=shutil.which("tmux");tmux=""
+   if tb:
+    try: tmux=subprocess.run([tb,"-V"],capture_output=True,text=True,timeout=1.5).stdout.strip()
+    except Exception: pass
+   m=platform.machine().lower();m={"x86_64":"amd64","aarch64":"arm64"}.get(m,m)
+   out({"ok":True,"rid":rid,"op":"doctor","host":socket.gethostname(),"read_only":True,"system":{"platform":platform.system().lower(),"machine":m,"python":platform.python_version(),"tmux":tmux,"home":str(home)},"installed":{"installed":False,"hub_state_present":(data/"claude-receiver.json").is_file()},"restart_required":False})
+   raise SystemExit(0)
+  out({"ok":True,"rid":rid,"op":"uninstall","uninstalled":False,"reason":"not_installed","state_preserved":(data/"claude-receiver.json").exists(),"credentials_preserved":True});raise SystemExit(0)
+ tdir=Path(tempfile.mkdtemp(prefix="s2t-install-",dir=str(data)));os.chmod(tdir,0o700)
+ tar_path=tdir/"package.tar.gz";h=hashlib.sha256();frame=first
+ with open(tar_path,"wb") as f:
+  while True:
+   if not isinstance(frame,dict): raise SystemExit(2)
+   try: chunk=base64.b64decode(frame.get("data") or "")
+   except Exception: raise SystemExit(2)
+   f.write(chunk);h.update(chunk)
+   if frame.get("last"): break
+   line=sys.stdin.buffer.readline(65538)
+   if not line or len(line)>65537: raise SystemExit(2)
+   frame=json.loads(line.decode())
+ if first.get("sha256") and h.hexdigest()!=first.get("sha256"):
+  out({"ok":False,"rid":rid,"op":op,"code":"checksum_mismatch","error":"package checksum mismatch"});raise SystemExit(0)
+ pkg=tdir/"pkg";pkg.mkdir(mode=0o700)
+ with tarfile.open(tar_path,"r:gz") as tf:
+  for m in tf.getmembers():
+   name=m.name
+   if not name or name.startswith("/") or ".." in Path(name).parts or m.issym() or m.islnk() or not (m.isfile() or m.isdir()): raise SystemExit(3)
+   dst=pkg/name
+   if m.isdir():
+    dst.mkdir(parents=True,exist_ok=True);os.chmod(dst,0o700)
+   else:
+    dst.parent.mkdir(parents=True,exist_ok=True);os.chmod(dst.parent,0o700)
+    src=tf.extractfile(m)
+    with open(dst,"wb") as outf: shutil.copyfileobj(src,outf)
+    os.chmod(dst,0o700 if (name.startswith("bin/") or name=="scripts/s2t-remote.py") else 0o600)
+ p=subprocess.run([sys.executable,"-I","-B",str(pkg/"scripts"/"s2t-remote.py"),"lifecycle","--op",op,"--rid",rid,"--package-dir",str(pkg),"--data-dir",str(data),"--json"],capture_output=True,text=True,stdin=subprocess.DEVNULL,timeout=180)
+ if p.stdout.strip(): sys.stdout.write(p.stdout);sys.stdout.flush()
+ else: out({"ok":False,"rid":rid,"op":op,"code":"installer_failed","error":(p.stderr or "")[-200:]})
+except SystemExit: raise
+except Exception as e:
+ out({"ok":False,"rid":rid,"op":op,"code":"bootstrap_error","error":str(e)[:200]})
+]==]
+
+local function shell_quote(value)
+  return "'" .. tostring(value):gsub("'", "'\\''") .. "'"
+end
+
+local function bootstrap_command()
+  return "python3 -I -B -c " .. shell_quote(BOOTSTRAP_PY)
+end
+
+local function repo_root()
+  local source = debug.getinfo(1, "S").source or ""
+  if source:sub(1, 1) == "@" then
+    source = source:sub(2)
+  end
+  local dir = vim.fn.fnamemodify(source, ":p:h")
+  return vim.fn.fnamemodify(dir, ":h:h:h")
+end
+
+local function run_local(argv, opts, cb)
+  local env = vim.fn.environ()
+  for k, v in pairs(opts.env or {}) do
+    env[k] = v
+  end
+  local ok, proc = pcall(vim.system, argv, {
+    text = true, cwd = opts.cwd, env = env, timeout = opts.timeout_ms or 120000,
+  }, function(obj)
+    vim.schedule(function()
+      cb(obj or { code = -1, stderr = "spawn_error" })
+    end)
+  end)
+  if not ok or not proc then
+    vim.schedule(function()
+      cb({ code = -1, stderr = tostring(proc) })
+    end)
+  end
+end
+
+local function parse_last_json(stdout)
+  local parsed = nil
+  for line in tostring(stdout or ""):gmatch("[^\r\n]+") do
+    local ok, obj = pcall(vim.json.decode, line)
+    if ok and type(obj) == "table" then
+      parsed = obj
+    end
+  end
+  return parsed
+end
+
+local function run_bootstrap(host_cfg, frames, timeout_ms, rid, op, cb)
+  cb = cb or function() end
+  local channel
+  local done = false
+  local timer
+  local function finish(result)
+    if done then
+      return
+    end
+    done = true
+    stop_timer(timer)
+    if channel then
+      channel.finished = true
+      if channel.handle and not channel.handle:is_closing() then
+        pcall(channel.handle.close, channel.handle)
+      end
+      if channel.pid then
+        pcall(uv.kill, channel.pid, "sigterm")
+      end
+      if channel.close then
+        pcall(channel.close)
+      end
+    end
+    vim.schedule(function()
+      cb(result)
+    end)
+  end
+  timer = uv.new_timer()
+  if timer then
+    timer:start(timeout_ms, 0, function()
+      vim.schedule(function()
+        finish({ ok = false, rid = rid, op = op, code = "host_timeout",
+          error = "远端主机操作超时", definite = true })
+      end)
+    end)
+  end
+  channel = start_channel(host_cfg.ssh, {
+    timeout_ms = timeout_ms,
+    remote_command = bootstrap_command(),
+  }, {
+    on_frame = function(resp)
+      if done then
+        return
+      end
+      if type(resp) ~= "table" then
+        finish({ ok = false, rid = rid, op = op, code = "ssh_bad_frame",
+          error = "远端响应无效" })
+        return
+      end
+      if resp.rid ~= nil and resp.rid ~= rid then
+        finish({ ok = false, rid = rid, op = op, code = "rid_mismatch",
+          error = "远端响应关联不匹配" })
+        return
+      end
+      if resp.op ~= nil and resp.op ~= op then
+        finish({ ok = false, rid = rid, op = op, code = "rid_mismatch",
+          error = "远端响应操作不匹配" })
+        return
+      end
+      finish(resp)
+    end,
+    on_exit = function(code, signal, stderr)
+      if done then
+        return
+      end
+      local err_code, message = classify_ssh_exit(code, signal, stderr)
+      finish({ ok = false, rid = rid, op = op, code = err_code, error = message })
+    end,
+    on_protocol_error = function(code)
+      finish({ ok = false, rid = rid, op = op, code = code == "ssh_bad_frame" and "ssh_bad_frame" or code,
+        error = "远端输出无效或帧过长" })
+    end,
+    on_write_error = function()
+      finish({ ok = false, rid = rid, op = op, code = "write_failed", error = "远端通道写入失败" })
+    end,
+  })
+  if not channel then
+    finish({ ok = false, rid = rid, op = op, code = "spawn_failed", error = "无法启动 SSH 通道" })
+    return
+  end
+  for _, frame in ipairs(frames) do
+    if done then
+      return
+    end
+    local sent, err = channel.send(frame)
+    if not sent then
+      finish({ ok = false, rid = rid, op = op, code = err or "send_failed", error = "远端请求帧无法发送" })
+      return
+    end
+  end
+end
+
+local function build_local_package(platform, arch, opts, cb)
+  local root = repo_root()
+  local tmp = vim.fn.tempname()
+  vim.fn.mkdir(tmp, "p", 448)
+  local go_bin = fs.join(tmp, "s2t-receiver-hub")
+  local package_dir = fs.join(tmp, "package")
+  local build_script = fs.join(root, "scripts", "build-receiver-hub.sh")
+  if vim.fn.filereadable(build_script) ~= 1 then
+    cb({ ok = false, code = "build_script_missing", error = "构建脚本缺失" })
+    return
+  end
+  run_local({ build_script }, {
+    cwd = root,
+    env = {
+      S2T_GO_BINARY = go_bin,
+      S2T_GOOS = platform,
+      S2T_GOARCH = arch,
+    },
+    timeout_ms = 120000,
+  }, function(build_res)
+    if not build_res or build_res.code ~= 0 then
+      vim.fn.delete(tmp, "rf")
+      cb({ ok = false, code = "go_build_failed",
+        error = short_text(build_res and build_res.stderr or "go build failed") })
+      return
+    end
+    local pkg_script = fs.join(root, "scripts", "s2t-remote.py")
+    run_local({
+      "python3", pkg_script, "package", "--out", package_dir,
+      "--goos", platform, "--goarch", arch, "--go-binary", go_bin, "--json",
+    }, { cwd = root, timeout_ms = 60000 }, function(pkg_res)
+      if not pkg_res or pkg_res.code ~= 0 then
+        vim.fn.delete(tmp, "rf")
+        cb({ ok = false, code = "package_failed",
+          error = short_text(pkg_res and pkg_res.stderr or "package failed") })
+        return
+      end
+      local parsed = parse_last_json(pkg_res.stdout)
+      if not parsed or parsed.ok ~= true or type(parsed.archive_path) ~= "string" then
+        vim.fn.delete(tmp, "rf")
+        cb({ ok = false, code = "package_failed", error = "package manifest invalid" })
+        return
+      end
+      local data = fs.read_file(parsed.archive_path)
+      if not data then
+        vim.fn.delete(tmp, "rf")
+        cb({ ok = false, code = "package_read_failed", error = "无法读取安装包" })
+        return
+      end
+      cb({
+        ok = true,
+        archive_bytes = data,
+        sha256 = parsed.sha256,
+        package_digest = parsed.package_digest,
+        manifest = parsed.manifest,
+        cleanup = function()
+          vim.fn.delete(tmp, "rf")
+        end,
+      })
+    end)
+  end)
+end
+
+local function build_package_frames(op, rid, pkg)
+  local frames = {}
+  local bytes = pkg.archive_bytes
+  local chunk_size = 32768
+  local offset = 1
+  local first = true
+  while offset <= #bytes do
+    local last_end = math.min(#bytes, offset + chunk_size - 1)
+    local chunk = bytes:sub(offset, last_end)
+    local is_last = last_end >= #bytes
+    local encoded = vim.base64.encode(chunk)
+    if first then
+      frames[#frames + 1] = {
+        op = op, rid = rid, protocol = 1, sha256 = pkg.sha256,
+        data = encoded, last = is_last,
+      }
+      first = false
+    else
+      frames[#frames + 1] = {
+        op = "package_chunk", rid = rid, protocol = 1,
+        data = encoded, last = is_last,
+      }
+    end
+    offset = last_end + 1
+  end
+  if first then
+    frames[#frames + 1] = {
+      op = op, rid = rid, protocol = 1, sha256 = pkg.sha256,
+      data = "", last = true,
+    }
+  end
+  return frames
+end
+
+--- Run a remote lifecycle operation (doctor/install/update/uninstall).
+function M.remote_operation(op, host_alias, opts, cb)
+  if type(opts) == "function" then
+    cb = opts
+    opts = {}
+  end
+  opts = opts or {}
+  cb = cb or function() end
+  local host_cfg = M.host_config(host_alias)
+  if not host_cfg then
+    vim.schedule(function()
+      cb({ ok = false, code = "host_not_configured", error = "SSH 主机未配置或别名无效" })
+    end)
+    return
+  end
+  local rid = uuid.v4()
+  if op == "doctor" then
+    local timeout = opts.timeout_ms or 15000
+    run_bootstrap(host_cfg, { { op = "doctor", rid = rid, protocol = 1 } },
+      timeout, rid, "doctor", function(res)
+        if res.ok == true then
+          res.host_alias = host_cfg.alias
+          res.ssh = host_cfg.ssh
+        end
+        cb(res)
+      end)
+    return
+  end
+  if op == "uninstall" then
+    local timeout = opts.timeout_ms or 90000
+    run_bootstrap(host_cfg, { { op = "uninstall", rid = rid, protocol = 1 } },
+      timeout, rid, "uninstall", function(res)
+        if res.ok == true then
+          res.host_alias = host_cfg.alias
+          res.ssh = host_cfg.ssh
+        end
+        cb(res)
+      end)
+    return
+  end
+  if op ~= "install" and op ~= "update" then
+    vim.schedule(function()
+      cb({ ok = false, code = "unsupported_op", error = "不支持的远端维护操作" })
+    end)
+    return
+  end
+  -- Discover remote platform/arch read-only, then build a matching package.
+  local doc_rid = uuid.v4()
+  run_bootstrap(host_cfg, { { op = "doctor", rid = doc_rid, protocol = 1 } },
+    15000, doc_rid, "doctor", function(doc)
+      if not doc or doc.ok ~= true or type(doc.system) ~= "table" then
+        cb({ ok = false, code = doc and doc.code or "doctor_failed",
+          error = doc and doc.error or "远端诊断失败" })
+        return
+      end
+      if op == "update" and not (doc.installed and doc.installed.installed == true) then
+        cb({ ok = false, code = "not_installed", error = "远端尚未安装；请先运行 S2TRemoteInstall" })
+        return
+      end
+      local platform = doc.system.platform
+      local arch = doc.system.machine
+      build_local_package(platform, arch, opts, function(pkg)
+        if not pkg.ok then
+          cb({ ok = false, code = pkg.code, error = pkg.error })
+          return
+        end
+        local frames = build_package_frames(op, rid, pkg)
+        local timeout = opts.timeout_ms or 180000
+        run_bootstrap(host_cfg, frames, timeout, rid, op, function(res)
+          pkg.cleanup()
+          if res.ok == true then
+            res.host_alias = host_cfg.alias
+            res.ssh = host_cfg.ssh
+          end
+          cb(res)
+        end)
+      end)
+    end)
+  return
+end
+
+function M.remote_install(host_alias, opts, cb)
+  return M.remote_operation("install", host_alias, opts, cb)
+end
+
+function M.remote_update(host_alias, opts, cb)
+  return M.remote_operation("update", host_alias, opts, cb)
+end
+
+function M.remote_doctor(host_alias, opts, cb)
+  return M.remote_operation("doctor", host_alias, opts, cb)
+end
+
+function M.remote_uninstall(host_alias, opts, cb)
+  return M.remote_operation("uninstall", host_alias, opts, cb)
+end
+
+--- Select a configured host (single host directly, otherwise via fzf/ui.select).
+function M.select_host(cb)
+  local ok_t, target_mod = pcall(require, "s2t.core.target")
+  local hosts = ok_t and type(target_mod.tmux_hosts) == "function" and target_mod.tmux_hosts() or {}
+  if #hosts == 0 then
+    vim.schedule(function()
+      cb(nil, "no_remote_hosts")
+    end)
+    return
+  end
+  if #hosts == 1 then
+    vim.schedule(function()
+      cb(hosts[1], nil)
+    end)
+    return
+  end
+  local items = {}
+  local by_label = {}
+  for _, host in ipairs(hosts) do
+    local label = host.alias == host.ssh and host.alias or (host.alias .. " (" .. host.ssh .. ")")
+    items[#items + 1] = label
+    by_label[label] = host
+  end
+  if pcall(require, "fzf-lua") then
+    require("fzf-lua").fzf_exec(items, {
+      prompt = "S2T SSH 主机> ",
+      actions = {
+        ["default"] = function(selected)
+          local host = selected and by_label[selected[1]]
+          cb(host, host and nil or "invalid_host")
+        end,
+      },
+    })
+    return
+  end
+  vim.ui.select(items, { prompt = "S2T SSH 主机" }, function(choice)
+    local host = choice and by_label[choice] or nil
+    cb(host, host and nil or "canceled")
+  end)
 end
 
 function M.reset()

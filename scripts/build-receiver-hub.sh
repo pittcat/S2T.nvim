@@ -15,11 +15,20 @@ if ! command -v go >/dev/null 2>&1; then
 fi
 
 mkdir -p "$(dirname -- "$OUT")"
+GOOS_TARGET="${S2T_GOOS:-}"
+GOARCH_TARGET="${S2T_GOARCH:-}"
 (
   cd "$ROOT/receiver"
-  go build -trimpath -ldflags="-s -w" -o "$OUT" .
+  if [ -n "$GOOS_TARGET" ] || [ -n "$GOARCH_TARGET" ]; then
+    GOOS="${GOOS_TARGET:-$(go env GOOS)}" GOARCH="${GOARCH_TARGET:-$(go env GOARCH)}" \
+      go build -trimpath -ldflags="-s -w" -o "$OUT" .
+  else
+    go build -trimpath -ldflags="-s -w" -o "$OUT" .
+  fi
 )
 # Trusted local binary permissions: owner rwx only; manager rejects group/world writable.
 chmod 0700 "$OUT"
 echo "BUILT $OUT"
-"$OUT" version
+if [ -z "$GOOS_TARGET" ] && [ -z "$GOARCH_TARGET" ]; then
+  "$OUT" version
+fi

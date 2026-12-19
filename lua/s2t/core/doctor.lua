@@ -32,6 +32,21 @@ local function build_lines(settings, inspect, inst_meta)
     settings.tmux_local_enabled and "已启用" or "已禁用",
     host_count,
     type(tmux_cfg.socket) == "string" and tmux_cfg.socket ~= "" and (", socket=" .. tmux_cfg.socket) or ""))
+  do
+    local tmux_hosts = type(tmux_cfg.hosts) == "table" and tmux_cfg.hosts or {}
+    if #tmux_hosts > 0 then
+      local aliases = {}
+      for _, host in ipairs(tmux_hosts) do
+        if type(host) == "table" and (host.alias or host.ssh) then
+          aliases[#aliases + 1] = tostring(host.alias or host.ssh)
+        end
+      end
+      table.insert(lines, "SSH 主机: " .. table.concat(aliases, ",")
+        .. "（维护用 :S2TRemoteDoctor / :S2TRemoteInstall / :S2TRemoteUpdate / :S2TRemoteUninstall）")
+    else
+      table.insert(lines, "SSH 主机: 未配置")
+    end
+  end
   table.insert(lines, "本地接收端: " .. (settings.enabled and "已启用" or "已禁用")
     .. "（" .. ((providers.cmux or providers.tmux_local) and "本机目标需要 Hub" or "仅远端/未启用") .. "）")
   table.insert(lines, "接收端兼容模式: " .. tostring(settings.compatibility or "strict"))

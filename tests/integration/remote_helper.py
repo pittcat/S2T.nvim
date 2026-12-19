@@ -329,7 +329,262 @@ def test_real_helper_flow(tmp: Path) -> None:
         except Exception:
             pass
         time.sleep(0.3)
-        shutil.rmtree(tmp, ignore_errors=True)
+
+
+
+def _fake_go_script(template: str, extension: str, bad_template: str | None = None) -> str:
+    shown_template = bad_template or template
+    return f'''#!/usr/bin/env python3
+import json, os, secrets, sys, tempfile
+args = sys.argv[1:]
+if args and args[0] == "version":
+    print(json.dumps({{"ok": True, "backend": "go", "protocol": 2, "version": "2.1.0",
+                       "template_version": "{shown_template}", "agent_extension_version": "{extension}"}}))
+    raise SystemExit(0)
+if not args or args[0] != "setup-agent":
+    raise SystemExit(2)
+opts = {{}}
+i = 1
+while i < len(args):
+    key = args[i]
+    if key.startswith("--"):
+        name = key[2:]
+        if name in ("ensure", "remove", "json"):
+            opts[name] = True
+            i += 1
+        else:
+            opts[name] = args[i + 1]
+            i += 2
+    else:
+        i += 1
+state_path = opts["state-file"]
+agent = opts["agent"]
+state = json.loads(open(state_path, encoding="utf-8").read())
+secrets_map = state.get("agent_secrets") or {{}}
+if opts.get("remove"):
+    secrets_map.pop(agent, None)
+    secret = ""
+else:
+    if opts.get("ensure") and secrets_map.get(agent):
+        secret = secrets_map[agent]
+    else:
+        secret = "FAKE-" + agent + "-" + secrets.token_hex(8)
+        secrets_map[agent] = secret
+state["agent_secrets"] = secrets_map
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(state_path))
+with os.fdopen(fd, "w", encoding="utf-8") as f:
+    f.write(json.dumps(state, indent=2) + "\\n")
+os.chmod(tmp, 0o600)
+os.replace(tmp, state_path)
+reply = {{"ok": True, "agent": agent, "state_file": state_path,
+         "configured": not opts.get("remove"), "removed": bool(opts.get("remove")),
+         "url": state.get("url")}}
+if secret:
+    reply["secret"] = secret
+print(json.dumps(reply))
+'''
+
+
+def _constants() -> dict:
+    proc = subprocess.run([sys.executable, str(ROOT / "scripts" / "install-receiver-plugins.py"),
+                           "--constants-json"], capture_output=True, text=True, timeout=10)
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+    return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
+def _lifecycle_env(home: Path, fake_claude: Path) -> dict:
+    env = dict(os.environ)
+    env["HOME"] = str(home)
+    for key in ("XDG_DATA_HOME", "S2T_DATA_DIR", "S2T_REMOTE_DATA_DIR", "S2T_REMOTE_STATE_FILE",
+                "S2T_REMOTE_TMUX_SOCKET", "CLAUDE_CONFIG_DIR"):
+        env.pop(key, None)
+    env["S2T_CLAUDE_CLI"] = str(fake_claude)
+    return env
+
+
+def _build_package(tmp: Path, name: str, go_script: Path, goarch: str | None = None) -> tuple[Path, dict]:
+    out = tmp / f"pkg-{name}"
+    cmd = [sys.executable, str(HELPER), "package", "--out", str(out),
+           "--go-binary", str(go_script), "--json"]
+    if goarch:
+        cmd += ["--goarch", goarch]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+    result = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert result.get("ok") is True, result
+    return out / "pkg", result
+
+
+def _run_lifecycle(home: Path, fake_claude: Path, op: str, *, rid: str,
+                   package_dir: Path | None = None, data_override: Path | None = None) -> dict:
+    data = data_override or (home / ".local" / "share" / "nvim" / "s2t")
+    cmd = [sys.executable, str(HELPER), "lifecycle", "--op", op, "--rid", rid,
+           "--data-dir", str(data), "--json"]
+    if package_dir is not None:
+        cmd += ["--package-dir", str(package_dir)]
+    proc = subprocess.run(cmd, env=_lifecycle_env(home, fake_claude),
+                          capture_output=True, text=True, timeout=240)
+    lines = [ln for ln in (proc.stdout or "").splitlines() if ln.strip()]
+    assert lines, f"lifecycle {op} produced no output: rc={proc.returncode} err={proc.stderr}"
+    result = json.loads(lines[-1])
+    assert result.get("rid") == rid, result
+    return result
+
+
+def hashlib_hint(path: Path) -> str:
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        h.update(f.read())
+    return h.hexdigest()
+
+
+def _tree_snapshot(root: Path) -> dict:
+    out = {}
+    if not root.exists():
+        return out
+    for p in sorted(root.rglob("*")):
+        try:
+            st = os.lstat(p)
+        except OSError:
+            continue
+        rel = p.relative_to(root).as_posix()
+        if p.is_file() and not p.is_symlink():
+            out[rel] = (st.st_size, hashlib_hint(p))
+        else:
+            out[rel] = ("dir" if p.is_dir() else "other", st.st_mode & 0o777)
+    return out
+
+
+def test_lifecycle(tmp: Path) -> None:
+    constants = _constants()
+    template = constants["template_version"]
+    extension = constants["extension_version"]
+    fake_claude = tmp / "fake-claude"
+    shutil.copyfile(ROOT / "tests" / "fixtures" / "fake_claude_cli.py", fake_claude)
+    os.chmod(fake_claude, 0o700)
+    good_go = tmp / "fake-go-good"
+    good_go.write_text(_fake_go_script(template, extension), encoding="utf-8")
+    os.chmod(good_go, 0o700)
+    pkg, pkg_info = _build_package(tmp, "good", good_go)
+    manifest = json.loads((pkg / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["template_version"] == template and manifest["extension_version"] == extension
+    assert "scripts/s2t-remote.py" in manifest["files"]
+    assert "lua/s2t/output/claude_plugin/hooks/receiver.js" in manifest["files"]
+    home = tmp / "life-home"
+    home.mkdir(mode=0o700)
+    data = home / ".local" / "share" / "nvim" / "s2t"
+    before = _tree_snapshot(home)
+    doc0 = _run_lifecycle(home, fake_claude, "doctor", rid="doc-0")
+    assert doc0["ok"] is True and doc0["installed"]["installed"] is False, doc0
+    assert doc0["system"]["platform"] and doc0["installed"]["hub_state_present"] is False, doc0
+    assert _tree_snapshot(home) == before, "doctor must not modify remote home"
+    inst = _run_lifecycle(home, fake_claude, "install", rid="install-1", package_dir=pkg)
+    assert inst["ok"] is True and inst["installed"] is True, inst
+    assert inst["package_digest"] == pkg_info["package_digest"], inst
+    for rel, mode in (("bin/s2t-remote.py", 0o700), ("bin/s2t-receiver-hub", 0o700),
+                      ("bin/claude_receiver_hub.py", 0o600)):
+        path = data / rel
+        assert path.is_file(), rel
+        assert os.lstat(path).st_mode & 0o777 == mode, (rel, oct(os.lstat(path).st_mode))
+    assert (data / "bin" / "claude_plugin" / "hooks" / "receiver.js").is_file()
+    state_file = data / "claude-receiver.json"
+    assert state_file.is_file() and os.lstat(state_file).st_mode & 0o777 == 0o600
+    marker = json.loads((data / "remote-install" / ".s2t-install.json").read_text(encoding="utf-8"))
+    assert marker["owned_by"] == "s2t-nvim-remote" and marker["package_digest"] == pkg_info["package_digest"]
+    assert os.lstat(data / "remote-install" / ".s2t-install.json").st_mode & 0o777 == 0o600
+    state1 = json.loads(state_file.read_text(encoding="utf-8"))
+    assert state1.get("control_token") and state1.get("bootstrap_token")
+    claude_plugins = json.loads((home / ".claude" / "plugins" / "fake-claude-state.json").read_text(encoding="utf-8"))
+    assert claude_plugins.get("install_path") and Path(claude_plugins["install_path"]).is_dir()
+    snap_after_install = _tree_snapshot(home)
+    doc1 = _run_lifecycle(home, fake_claude, "doctor", rid="doc-1")
+    assert doc1["ok"] is True and doc1["installed"]["installed"] is True, doc1
+    inst_view = doc1["installed"]
+    assert inst_view["files_private"] is True and inst_view["helper_present"] is True
+    assert inst_view["hub_binary_present"] is True and inst_view["hub_state_present"] is True
+    assert inst_view["claude_plugin"] is True, inst_view
+    assert doc1["restart_required"] is False, doc1
+    assert _tree_snapshot(home) == snap_after_install, "doctor must be read-only after install"
+    state1["agent_secrets"] = {**(state1.get("agent_secrets") or {}), "pi": "PRESERVE-PI-SECRET"}
+    tmp_state = state_file.with_name(state_file.name + ".tmp")
+    tmp_state.write_text(json.dumps(state1, indent=2) + "\n", encoding="utf-8")
+    os.chmod(tmp_state, 0o600)
+    os.replace(tmp_state, state_file)
+    state1 = json.loads(state_file.read_text(encoding="utf-8"))
+    upd = _run_lifecycle(home, fake_claude, "update", rid="update-1", package_dir=pkg)
+    assert upd["ok"] is True and upd["installed"] is True, upd
+    assert upd["secrets_preserved"] is True, upd
+    state2 = json.loads(state_file.read_text(encoding="utf-8"))
+    assert state2["control_token"] == state1["control_token"]
+    assert state2["bootstrap_token"] == state1["bootstrap_token"]
+    assert state2["agent_secrets"]["pi"] == "PRESERVE-PI-SECRET"
+    assert state2["agent_secrets"] == state1["agent_secrets"]
+    marker_digest = json.loads((data / "remote-install" / ".s2t-install.json").read_text(encoding="utf-8"))["package_digest"]
+    hub_hash_before = hashlib_hint(data / "bin" / "s2t-receiver-hub")
+    bad_arch = tmp / "fake-go-badarch"
+    bad_arch.write_text(_fake_go_script(template, extension), encoding="utf-8")
+    os.chmod(bad_arch, 0o700)
+    pkg_badarch, _ = _build_package(tmp, "badarch", bad_arch, goarch="sparc")
+    res_arch = _run_lifecycle(home, fake_claude, "update", rid="update-arch", package_dir=pkg_badarch)
+    assert res_arch["ok"] is False and res_arch["code"] == "incompatible_arch", res_arch
+    assert json.loads((data / "remote-install" / ".s2t-install.json").read_text(encoding="utf-8"))["package_digest"] == marker_digest
+    tampered = tmp / "pkg-tampered"
+    shutil.copytree(pkg, tampered)
+    with open(tampered / "lua" / "s2t" / "output" / "claude_receiver_hub.py", "ab") as f:
+        f.write(b"\n# tampered\n")
+    res_tamper = _run_lifecycle(home, fake_claude, "update", rid="update-tamper", package_dir=tampered)
+    assert res_tamper["ok"] is False and res_tamper["code"] == "package_integrity_failed", res_tamper
+    assert hashlib_hint(data / "bin" / "s2t-receiver-hub") == hub_hash_before
+    bad_go = tmp / "fake-go-badversion"
+    bad_go.write_text(_fake_go_script(template, extension, bad_template="9.9.9"), encoding="utf-8")
+    os.chmod(bad_go, 0o700)
+    pkg_badver, _ = _build_package(tmp, "badversion", bad_go)
+    secrets_before_fail = json.loads(state_file.read_text(encoding="utf-8"))["agent_secrets"]
+    res_rollback = _run_lifecycle(home, fake_claude, "update", rid="update-rollback", package_dir=pkg_badver)
+    assert res_rollback["ok"] is False, res_rollback
+    assert res_rollback["code"] in ("binary_version_incompatible", "installer_failed"), res_rollback
+    assert res_rollback["rolled_back"] is True, res_rollback
+    assert hashlib_hint(data / "bin" / "s2t-receiver-hub") == hub_hash_before, "old binary restored"
+    assert json.loads((data / "remote-install" / ".s2t-install.json").read_text(encoding="utf-8"))["package_digest"] == marker_digest
+    assert json.loads(state_file.read_text(encoding="utf-8"))["agent_secrets"] == secrets_before_fail
+    ver_proc = subprocess.run([str(data / "bin" / "s2t-receiver-hub"), "version"],
+                              capture_output=True, text=True, timeout=5)
+    ver = json.loads(ver_proc.stdout.strip().splitlines()[-1])
+    assert ver["ok"] is True and ver["template_version"] == template, ver
+    home_nonowned = tmp / "life-nonowned"
+    home_nonowned.mkdir(mode=0o700)
+    data_ne = home_nonowned / ".local" / "share" / "nvim" / "s2t"
+    (data_ne / "bin").mkdir(parents=True, mode=0o700)
+    (data_ne / "bin" / "s2t-remote.py").write_text("keep-me\n", encoding="utf-8")
+    res_ne = _run_lifecycle(home_nonowned, fake_claude, "install", rid="install-ne", package_dir=pkg)
+    assert res_ne["ok"] is False and res_ne["code"] == "refusing_to_overwrite_non_owned_directory", res_ne
+    assert (data_ne / "bin" / "s2t-remote.py").read_text(encoding="utf-8") == "keep-me\n"
+    assert not (data_ne / "remote-install" / ".s2t-install.json").exists()
+    other_agent = home / ".omp" / "agent" / "extensions" / "other-tool"
+    other_agent.mkdir(parents=True, exist_ok=True)
+    (other_agent / "keep.txt").write_text("other-client\n", encoding="utf-8")
+    state_before_uninstall = json.loads(state_file.read_text(encoding="utf-8"))
+    un = _run_lifecycle(home, fake_claude, "uninstall", rid="uninstall-1")
+    assert un["ok"] is True and un["uninstalled"] is True, un
+    assert not (data / "bin" / "s2t-remote.py").exists()
+    assert not (data / "bin" / "s2t-receiver-hub").exists()
+    assert not (data / "bin" / "claude_plugin").exists()
+    assert not (data / "remote-install").exists()
+    assert (other_agent / "keep.txt").read_text(encoding="utf-8") == "other-client\n"
+    assert state_file.is_file(), "state file preserved"
+    state_after_uninstall = json.loads(state_file.read_text(encoding="utf-8"))
+    assert state_after_uninstall["control_token"] == state_before_uninstall["control_token"]
+    assert state_after_uninstall["agent_secrets"] == state_before_uninstall["agent_secrets"]
+    fake_state = json.loads((home / ".claude" / "plugins" / "fake-claude-state.json").read_text(encoding="utf-8"))
+    assert not fake_state.get("install_path"), "Claude plugin reference removed"
+    doc_after = _run_lifecycle(home, fake_claude, "doctor", rid="doc-after")
+    assert doc_after["ok"] is True and doc_after["installed"]["installed"] is False, doc_after
+    assert doc_after["installed"]["hub_state_present"] is True
+    home_fresh = tmp / "life-fresh"
+    home_fresh.mkdir(mode=0o700)
+    un2 = _run_lifecycle(home_fresh, fake_claude, "uninstall", rid="uninstall-fresh")
+    assert un2["ok"] is True and un2["uninstalled"] is False, un2
 
 
 def main() -> int:
@@ -339,6 +594,10 @@ def main() -> int:
         print("PASS remote helper: protocol_edges")
         test_real_helper_flow(tmp)
         print("PASS remote helper: real_helper_flow")
+        life_tmp = tmp / "lifecycle"
+        life_tmp.mkdir(mode=0o700)
+        test_lifecycle(life_tmp)
+        print("PASS remote helper: lifecycle")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return 0

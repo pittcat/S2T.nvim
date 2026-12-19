@@ -755,11 +755,22 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--pi-dir", default=None, help="Pi extensions base directory")
     parser.add_argument("--omp-cli", default=None, help="OMP CLI path")
     parser.add_argument("--omp-dir", default=None, help="OMP extensions base directory")
+    parser.add_argument("--constants-json", action="store_true",
+                        help="print receiver template/extension constants as JSON and exit")
     return parser.parse_args(argv)
 
 
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
+    if getattr(args, "constants_json", False):
+        print(json.dumps({
+            "ok": True,
+            "template_version": str(HUB.TEMPLATE_VERSION),
+            "extension_version": EXTENSION_VERSION,
+            "protocol_version": PROTOCOL_VERSION,
+            "service": "s2t-receiver-constants",
+        }, ensure_ascii=False))
+        return 0
     report = {"ok": True, "mode": "verify" if args.verify_only else "install",
               "installed": {}, "verified": {}, "skipped": {}, "errors": {}}
     try:

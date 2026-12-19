@@ -192,6 +192,47 @@ def test_deploy_script(tmp: Path) -> None:
     assert (nonowned / "s2t-receiver" / "unrelated.txt").read_text(encoding="utf-8") == "keep\n"
 
 
+
+def test_build_script_target_and_constants(tmp: Path) -> None:
+    build_script = ROOT / "scripts" / "build-receiver-hub.sh"
+    fakebin = tmp / "fake-go-bin"
+    fakebin.mkdir()
+    log = tmp / "fake-go.log"
+    go = fakebin / "go"
+    go.write_text(f"""#!/usr/bin/env python3
+import os, sys
+with open({str(log)!r}, "a", encoding="utf-8") as f:
+    f.write(" ".join(sys.argv[1:]) + " GOOS=" + os.environ.get("GOOS", "") + " GOARCH=" + os.environ.get("GOARCH", "") + "\\n")
+if "build" in sys.argv:
+    out = sys.argv[sys.argv.index("-o") + 1]
+    with open(out, "wb") as f:
+        f.write(b"#!/bin/sh\\nexit 0\\n")
+    os.chmod(out, 0o700)
+raise SystemExit(0)
+""", encoding="utf-8")
+    os.chmod(go, 0o700)
+    out = tmp / "cross-hub"
+    env = dict(os.environ)
+    env["PATH"] = str(fakebin) + os.pathsep + env.get("PATH", "")
+    env["S2T_GO_BINARY"] = str(out)
+    env["S2T_GOOS"] = "linux"
+    env["S2T_GOARCH"] = "amd64"
+    proc = subprocess.run(["bash", str(build_script)], capture_output=True, text=True, timeout=20, env=env)
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+    assert out.is_file() and out.stat().st_mode & 0o777 == 0o700, proc.stdout
+    logged = log.read_text(encoding="utf-8")
+    assert "GOOS=linux GOARCH=amd64" in logged, logged
+    assert "version" not in logged, "cross-built binary must not be executed locally"
+    assert "BUILT" in proc.stdout
+    # Installer constants export matches the hub template version used for packaging.
+    cproc = subprocess.run([sys.executable, str(ROOT / "scripts" / "install-receiver-plugins.py"),
+                            "--constants-json"], capture_output=True, text=True, timeout=10)
+    assert cproc.returncode == 0, (cproc.stdout, cproc.stderr)
+    constants = json.loads(cproc.stdout.strip().splitlines()[-1])
+    assert constants["ok"] is True and constants["template_version"] == "0.4.0", constants
+    assert constants["extension_version"], constants
+
+
 def main() -> int:
     tmp = Path(tempfile.mkdtemp(prefix="s2t-plugin-deploy-"))
     try:
@@ -199,6 +240,8 @@ def main() -> int:
         print("PASS plugin deploy: state_preservation")
         test_deploy_script(tmp)
         print("PASS plugin deploy: deploy_script")
+        test_build_script_target_and_constants(tmp)
+        print("PASS plugin deploy: build_script_target_and_constants")
     finally:
         import shutil
         shutil.rmtree(tmp, ignore_errors=True)

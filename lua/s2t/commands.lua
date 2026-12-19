@@ -4,6 +4,165 @@ local M = {}
 
 local registered = false
 
+local function echo_visible(lines)
+  if type(lines) == "string" then
+    lines = { lines }
+  end
+  if type(lines) ~= "table" or #lines == 0 then
+    return
+  end
+  vim.api.nvim_echo({ { table.concat(lines, "\n"), "Normal" } }, true, {})
+end
+
+local function sanitize_line(value)
+  return vim.trim(tostring(value or ""):gsub("[%c]", " "):gsub("%s+", " "))
+end
+
+local function configured_hosts()
+  local ok, target_mod = pcall(require, "s2t.core.target")
+  if not ok or type(target_mod.tmux_hosts) ~= "function" then
+    return {}
+  end
+  return target_mod.tmux_hosts()
+end
+
+local function remote_host_complete(arg_lead)
+  local out = {}
+  for _, host in ipairs(configured_hosts()) do
+    if host.ssh:sub(1, #arg_lead) == arg_lead then
+      out[#out + 1] = host.ssh
+    end
+  end
+  return out
+end
+
+local function format_remote_result(op, res)
+  local host = sanitize_line(res and (res.host_alias or res.ssh or "") or "")
+  if not res or res.ok ~= true then
+    local code = sanitize_line(res and (res.code or res.error) or "unknown_error")
+    local err = sanitize_line(res and res.error or "")
+    local msg = string.format("S2T 远端%s失败（%s）：%s", op, host ~= "" and host or "?", code)
+    if err ~= "" and err ~= code then
+      msg = msg .. " — " .. err
+    end
+    if res and res.rolled_back then
+      msg = msg .. "；已恢复上一版本"
+    end
+    return { msg }
+  end
+  if op == "doctor" then
+    local sys = res.system or {}
+    local inst = res.installed or {}
+    local lines = {
+      "S2T 远端诊断（只读）：" .. (host ~= "" and host or sanitize_line(res.host or "?")),
+      string.format("系统: %s/%s Python=%s tmux=%s",
+        sanitize_line(sys.platform or "?"), sanitize_line(sys.machine or "?"),
+        sanitize_line(sys.python or "?"), sanitize_line(sys.tmux or "未检测到")),
+      string.format("接收端安装: %s 模板=%s 扩展=%s 包摘要=%s",
+        inst.installed and "已安装" or "未安装", sanitize_line(inst.template_version or "-"),
+        sanitize_line(inst.extension_version or "-"), sanitize_line(inst.package_digest or "-")),
+      string.format("文件与权限: 私有=%s helper=%s hub_binary=%s",
+        inst.files_private and "是" or "否",
+        inst.helper_present and "存在" or "缺失",
+        inst.hub_binary_present and "存在" or "缺失"),
+      string.format("Hub: 状态文件=%s 健康=%s 后端=%s 能力=%s",
+        inst.hub_state_present and "存在" or "缺失",
+        inst.hub_healthy and "可达" or "未运行",
+        sanitize_line(inst.hub_backend or "-"),
+        sanitize_line(type(inst.hub_capabilities) == "table" and table.concat(inst.hub_capabilities, ",") or "无")),
+      string.format("客户端: Claude插件=%s Pi扩展=%s OMP扩展=%s 需重启=%s",
+        inst.claude_plugin and "已安装" or "未安装",
+        inst.pi_extension and "已安装" or "未安装",
+        inst.omp_extension and "已安装" or "未安装",
+        res.restart_required and "是" or "否"),
+    }
+    return lines
+  end
+  if op == "uninstall" then
+    if res.uninstalled == false then
+      return { string.format("S2T 远端卸载：%s 未安装", host ~= "" and host or "?") }
+    end
+    local lines = {
+      string.format("S2T 远端卸载完成：%s", host ~= "" and host or "?"),
+      string.format("状态保留=%s 凭据保留=%s Hub已停止=%s",
+        res.state_preserved and "是" or "否",
+        res.credentials_preserved and "是" or "否",
+        res.hub_shutdown and "是" or "否"),
+    }
+    if type(res.warnings) == "table" and #res.warnings > 0 then
+      lines[#lines + 1] = "警告: " .. sanitize_line(table.concat(res.warnings, ","))
+    end
+    return lines
+  end
+  local label = op == "install" and "安装" or "更新"
+  local lines = {
+    string.format("S2T 远端%s成功：%s", label, host ~= "" and host or "?"),
+    string.format("模板=%s 扩展=%s 平台=%s/%s 包摘要=%s",
+      sanitize_line(res.template_version or "-"), sanitize_line(res.extension_version or "-"),
+      sanitize_line(res.platform or "-"), sanitize_line(res.arch or "-"),
+      sanitize_line(res.package_digest or "-")),
+    string.format("凭据复用=%s 需重启客户端会话=%s",
+      res.secrets_preserved and "是" or "否", res.restart_required and "是" or "否"),
+  }
+  if res.updated_from and res.updated_from ~= "" then
+    lines[#lines + 1] = "更新自: " .. sanitize_line(res.updated_from)
+  end
+  return lines
+end
+
+local function make_remote_command(op)
+  return function(args)
+    local ssh = require("s2t.output.ssh")
+    local function run_for(host)
+      if not host then
+        return
+      end
+      echo_visible({ string.format("S2T 正在执行远端%s：%s ...", op, sanitize_line(host.alias)) })
+      ssh.remote_operation(op, host.ssh, {}, function(res)
+        echo_visible(format_remote_result(op, res))
+        local ok_n, notify = pcall(require, "s2t.ui.notify")
+        if ok_n and type(notify) == "table" then
+          local first = format_remote_result(op, res)[1]
+          if res and res.ok == true then
+            pcall(notify.info, first)
+          else
+            pcall(notify.error, first)
+          end
+        end
+      end)
+    end
+    local wanted = vim.trim((args and args.args) or "")
+    if wanted ~= "" then
+      local found = nil
+      for _, host in ipairs(configured_hosts()) do
+        if host.ssh == wanted or host.alias == wanted then
+          found = host
+          break
+        end
+      end
+      if not found then
+        echo_visible({ "S2T 远端主机未配置： " .. sanitize_line(wanted) })
+        return
+      end
+      run_for(found)
+      return
+    end
+    ssh.select_host(function(host, err)
+      if not host then
+        if err == "no_remote_hosts" then
+          echo_visible({ "S2T 未配置 SSH 主机（output.tmux.hosts）" })
+        elseif err == "canceled" then
+          echo_visible({ "S2T 已取消" })
+        else
+          echo_visible({ "S2T 主机选择失败： " .. tostring(err or "unknown") })
+        end
+        return
+      end
+      run_for(host)
+    end)
+  end
+end
+
 function M.register()
   if registered then
     return
@@ -112,6 +271,20 @@ function M.register()
   vim.api.nvim_create_user_command("S2TOmpUninstall", function()
     require("s2t.core.agent_extensions").command("omp", "uninstall")
   end, { desc = "S2T: disable and remove OMP receiver extension" })
+
+  local function register_remote(name, op, desc)
+    vim.api.nvim_create_user_command(name, make_remote_command(op), {
+      nargs = "?",
+      complete = function(arg_lead)
+        return remote_host_complete(arg_lead)
+      end,
+      desc = desc,
+    })
+  end
+  register_remote("S2TRemoteInstall", "install", "S2T: install receiver on a configured SSH tmux host")
+  register_remote("S2TRemoteUpdate", "update", "S2T: update receiver on a configured SSH tmux host")
+  register_remote("S2TRemoteDoctor", "doctor", "S2T: read-only diagnostics for a configured SSH tmux host")
+  register_remote("S2TRemoteUninstall", "uninstall", "S2T: uninstall owned receiver files on a configured SSH tmux host")
 
   vim.api.nvim_create_user_command("S2TDebugOn", function()
     log.enable_debug()

@@ -491,4 +491,89 @@ support.configure({
     tmux = { enabled = false, local_enabled = true, hosts = {}, dispatch_timeout_ms = 300 },
   },
 })
+
+-- 13. Remote lifecycle commands over the stdio bootstrap entry (package transfer +
+-- standalone extracted lifecycle). Uses a fake ssh wrapper that executes the fixed
+-- remote command locally against an isolated HOME and a fake Claude CLI.
+if vim.fn.executable("go") == 1 then
+  local life_root = support.root .. "/lifecycle"
+  vim.fn.mkdir(life_root, "p", 448)
+  local life_home = life_root .. "/home"
+  vim.fn.mkdir(life_home, "p", 448)
+  local fake_claude = life_root .. "/fake-claude"
+  support.write_file(fake_claude, assert(support.read_file("tests/fixtures/fake_claude_cli.py")))
+  vim.fn.system({ "chmod", "700", fake_claude })
+  local exec_ssh = life_root .. "/fake-ssh-exec.py"
+  support.write_file(exec_ssh, [[#!/usr/bin/env python3
+import os, subprocess, sys
+alias = sys.argv[-2]
+remote = sys.argv[-1]
+if alias != "LifeHost":
+    sys.stderr.write("ssh: Could not resolve hostname " + alias + "\n")
+    raise SystemExit(255)
+env = dict(os.environ)
+env["HOME"] = os.environ["FAKE_LIFE_HOME"]
+for key in ("XDG_DATA_HOME", "CLAUDE_CONFIG_DIR", "S2T_REMOTE_DATA_DIR", "S2T_REMOTE_STATE_FILE",
+            "S2T_DATA_DIR"):
+    env.pop(key, None)
+proc = subprocess.run(remote, shell=True, env=env, capture_output=True, text=True)
+open(os.environ["FAKE_LIFE_HOME"] + "/../wrapper.log", "a").write(repr({"argv": sys.argv, "rc": proc.returncode, "out": proc.stdout[:800], "err": proc.stderr[:1200]}) + "\n")
+sys.stdout.write(proc.stdout)
+sys.stderr.write(proc.stderr)
+raise SystemExit(proc.returncode)
+]])
+  vim.fn.system({ "chmod", "700", exec_ssh })
+  vim.env.S2T_SSH_BIN = exec_ssh
+  vim.env.FAKE_LIFE_HOME = life_home
+  vim.env.S2T_CLAUDE_CLI = fake_claude
+  configure({ { ssh = "LifeHost", alias = "LifeHost", dispatch_timeout_ms = 300000 } }, false)
+  local data_life = life_home .. "/.local/share/nvim/s2t"
+  local doc_before = await(function(cb)
+    ssh.remote_doctor("LifeHost", {}, cb)
+  end, 15000, "remote doctor before install")
+  support.eq(doc_before.ok, true, "remote doctor before install ok")
+  support.eq(doc_before.installed.installed, false, "remote doctor reports uninstalled")
+  support.truthy(doc_before.system and doc_before.system.platform ~= nil, "remote doctor reports platform")
+  support.eq(vim.fn.filereadable(data_life .. "/claude-receiver.json"), 0,
+    "remote doctor read-only left no state")
+  local installed_remote = await(function(cb)
+    ssh.remote_install("LifeHost", { timeout_ms = 180000 }, cb)
+  end, 190000, "remote install")
+  support.eq(installed_remote.ok, true, "remote install via bootstrap package transfer ok")
+  support.eq(installed_remote.installed, true, "remote install reports installed")
+  support.truthy(vim.fn.filereadable(data_life .. "/bin/s2t-remote.py") == 1,
+    "remote helper installed in private data bin")
+  support.truthy(vim.fn.readfile(data_life .. "/bin/s2t-receiver-hub") ~= nil
+    and vim.fn.executable(data_life .. "/bin/s2t-receiver-hub") == 1, "remote Go hub installed")
+  support.truthy(vim.fn.filereadable(data_life .. "/remote-install/.s2t-install.json") == 1,
+    "remote ownership marker written")
+  local doc_after = await(function(cb)
+    ssh.remote_doctor("LifeHost", {}, cb)
+  end, 15000, "remote doctor after install")
+  support.eq(doc_after.ok, true, "remote doctor after install ok")
+  support.eq(doc_after.installed.installed, true, "remote doctor reports installed")
+  support.eq(doc_after.installed.helper_present, true, "remote doctor sees helper")
+  support.eq(doc_after.installed.hub_state_present, true, "remote doctor sees state")
+  local updated_remote = await(function(cb)
+    ssh.remote_update("LifeHost", { timeout_ms = 180000 }, cb)
+  end, 190000, "remote update")
+  support.eq(updated_remote.ok, true, "remote update via bootstrap ok")
+  support.eq(updated_remote.secrets_preserved, true, "remote update preserves agent secrets")
+  local uninstalled_remote = await(function(cb)
+    ssh.remote_uninstall("LifeHost", {}, cb)
+  end, 90000, "remote uninstall")
+  support.eq(uninstalled_remote.ok, true, "remote uninstall ok")
+  support.eq(uninstalled_remote.uninstalled, true, "remote uninstall reports removed")
+  support.eq(vim.fn.filereadable(data_life .. "/bin/s2t-remote.py"), 0, "remote helper removed")
+  support.eq(vim.fn.filereadable(data_life .. "/claude-receiver.json"), 1,
+    "remote uninstall preserved state/credentials")
+  vim.env.S2T_SSH_BIN = nil
+  vim.env.FAKE_LIFE_HOME = nil
+  vim.env.S2T_CLAUDE_CLI = nil
+  vim.fn.delete(life_root, "rf")
+  target_mod.reset()
+  ssh.reset()
+else
+  print("SKIP ssh lifecycle integration (go not installed)")
+end
 print("PASS ssh integration suite")

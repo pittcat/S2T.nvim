@@ -1185,9 +1185,886 @@ def serve_stdio() -> int:
             return 2
 
 
+
+# ---------- packaging and remote lifecycle (KTD6) ----------
+OWNER_REMOTE = "s2t-nvim-remote"
+LIFECYCLE_SCHEMA = 1
+
+
+class LifeError(Exception):
+    def __init__(self, code: str, detail: str | None = None):
+        super().__init__(code)
+        self.code = code
+        self.detail = detail
+
+
+def normalize_arch(value: str) -> str:
+    v = (value or "").strip().lower()
+    return {"x86_64": "amd64", "amd64": "amd64", "x64": "amd64",
+            "aarch64": "arm64", "arm64": "arm64"}.get(v, v)
+
+
+def normalize_platform(value: str) -> str:
+    v = (value or "").strip().lower()
+    return {"darwin": "darwin", "macos": "darwin", "mac": "darwin", "linux": "linux"}.get(v, v)
+
+
+def current_platform() -> tuple[str, str]:
+    return normalize_platform(platform.system()), normalize_arch(platform.machine())
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def atomic_write_bytes(path: Path, data: bytes, mode: int = 0o600) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(path.parent, 0o700)
+    except OSError:
+        pass
+    tmp = path.with_name(path.name + ".tmp." + secrets.token_hex(4))
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+        os.chmod(path, mode)
+    finally:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+
+
+def read_manifest(package_dir: Path) -> dict:
+    data = read_json(package_dir / "manifest.json")
+    if not isinstance(data, dict) or data.get("schema") != LIFECYCLE_SCHEMA:
+        raise LifeError("invalid_manifest")
+    return data
+
+
+def verify_package(package_dir: Path, manifest: dict) -> None:
+    c_platform, c_arch = current_platform()
+    if normalize_platform(str(manifest.get("platform") or "")) != c_platform:
+        raise LifeError("incompatible_platform",
+                        f"{manifest.get('platform')} != {c_platform}")
+    if normalize_arch(str(manifest.get("arch") or "")) != c_arch:
+        raise LifeError("incompatible_arch", f"{manifest.get('arch')} != {c_arch}")
+    files = manifest.get("files")
+    if not isinstance(files, dict) or not files:
+        raise LifeError("invalid_manifest", "missing_files")
+    for rel, meta in files.items():
+        if not isinstance(rel, str) or rel.startswith("/") or ".." in Path(rel).parts:
+            raise LifeError("invalid_manifest", "bad_path")
+        path = package_dir / rel
+        try:
+            st = os.lstat(path)
+        except OSError:
+            raise LifeError("package_integrity_failed", rel)
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            raise LifeError("package_integrity_failed", rel)
+        if sha256_file(path) != meta.get("sha256"):
+            raise LifeError("package_integrity_failed", rel)
+
+
+def package_digest(manifest: dict) -> str:
+    canonical = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()
+
+
+def cmd_package(argv: list[str]) -> int:
+    import argparse
+    parser = argparse.ArgumentParser(prog="s2t-remote.py package")
+    parser.add_argument("--out", required=True)
+    parser.add_argument("--go-binary", default=None)
+    parser.add_argument("--goos", default=None)
+    parser.add_argument("--goarch", default=None)
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+    root = Path(__file__).resolve().parent.parent
+    out = Path(args.out).expanduser()
+    out.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(out, 0o700)
+    except OSError:
+        pass
+    pkg = out / "pkg"
+    if pkg.exists():
+        shutil.rmtree(pkg)
+    pkg.mkdir(mode=0o700)
+    files = [
+        "lua/s2t/output/claude_receiver_hub.py",
+        "scripts/install-receiver-plugins.py",
+        "scripts/s2t-remote.py",
+        "receiver/extensions/shared.ts",
+        "receiver/extensions/pi.ts",
+        "receiver/extensions/omp.ts",
+    ]
+    dirs = ["lua/s2t/output/claude_plugin"]
+    for rel in files:
+        src = root / rel
+        if not src.is_file():
+            print(json.dumps({"ok": False, "error": "missing_source_file", "detail": rel}))
+            return 1
+        dst = pkg / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, dst)
+        os.chmod(dst, 0o600)
+    for rel in dirs:
+        src = root / rel
+        if not src.is_dir():
+            print(json.dumps({"ok": False, "error": "missing_source_dir", "detail": rel}))
+            return 1
+        dst = pkg / rel
+        shutil.copytree(src, dst)
+    if args.go_binary:
+        go_src = Path(args.go_binary).expanduser()
+        if not go_src.is_file():
+            print(json.dumps({"ok": False, "error": "go_binary_missing", "detail": str(go_src)}))
+            return 1
+        dst = pkg / "bin" / "s2t-receiver-hub"
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(go_src, dst)
+        os.chmod(dst, 0o700)
+    # Private permissions and executable bits for staged scripts/helpers.
+    for dirpath, dirnames, filenames in os.walk(pkg):
+        base = Path(dirpath)
+        os.chmod(base, 0o700)
+        for name in filenames:
+            p = base / name
+            rel = p.relative_to(pkg).as_posix()
+            os.chmod(p, 0o700 if (rel.startswith("bin/") or rel == "scripts/s2t-remote.py") else 0o600)
+    try:
+        proc = subprocess.run([sys.executable, str(root / "scripts" / "install-receiver-plugins.py"),
+                               "--constants-json"], capture_output=True, text=True, timeout=15)
+        constants = json.loads(proc.stdout.strip().splitlines()[-1])
+    except Exception:
+        print(json.dumps({"ok": False, "error": "constants_unavailable"}))
+        return 1
+    c_platform, c_arch = current_platform()
+    manifest = {
+        "schema": LIFECYCLE_SCHEMA,
+        "package_version": "1",
+        "platform": normalize_platform(args.goos) if args.goos else c_platform,
+        "arch": normalize_arch(args.goarch) if args.goarch else c_arch,
+        "template_version": constants.get("template_version"),
+        "extension_version": constants.get("extension_version"),
+        "helper_protocol": PROTOCOL,
+        "files": {},
+    }
+    for dirpath, _, filenames in os.walk(pkg):
+        base = Path(dirpath)
+        for name in sorted(filenames):
+            p = base / name
+            rel = p.relative_to(pkg).as_posix()
+            st = os.lstat(p)
+            manifest["files"][rel] = {"sha256": sha256_file(p), "mode": st.st_mode & 0o777}
+    manifest_path = pkg / "manifest.json"
+    atomic_write_bytes(manifest_path, (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8"), 0o600)
+    archive_path = out / "package.tar.gz"
+    import io
+    import tarfile
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        all_files = sorted([p for p in pkg.rglob("*") if p.is_file()])
+        for p in all_files:
+            rel = p.relative_to(pkg).as_posix()
+            data = p.read_bytes()
+            info = tarfile.TarInfo(rel)
+            info.size = len(data)
+            info.mode = os.lstat(p).st_mode & 0o777
+            info.mtime = 0
+            info.uid = 0
+            info.gid = 0
+            info.uname = ""
+            info.gname = ""
+            tf.addfile(info, io.BytesIO(data))
+    archive_bytes = buf.getvalue()
+    atomic_write_bytes(archive_path, archive_bytes, 0o600)
+    result = {
+        "ok": True,
+        "archive_path": str(archive_path),
+        "manifest_path": str(manifest_path),
+        "sha256": hashlib.sha256(archive_bytes).hexdigest(),
+        "size": len(archive_bytes),
+        "package_digest": package_digest(manifest),
+        "manifest": manifest,
+    }
+    print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+    return 0
+
+
+def _private_dir(path: Path) -> None:
+    if path.is_symlink():
+        raise LifeError("refusing_to_overwrite_non_owned_directory", str(path))
+    path.mkdir(parents=True, exist_ok=True)
+    if path.is_symlink() or not path.is_dir():
+        raise LifeError("refusing_to_overwrite_non_owned_directory", str(path))
+    os.chmod(path, 0o700)
+
+
+def _copy_tree_private(src: Path, dst: Path) -> None:
+    if dst.exists() or dst.is_symlink():
+        if dst.is_symlink() or not dst.is_dir():
+            raise LifeError("write_failed", str(dst))
+        shutil.rmtree(dst)
+    shutil.copytree(src, dst)
+    for dirpath, _, filenames in os.walk(dst):
+        base = Path(dirpath)
+        os.chmod(base, 0o700)
+        for name in filenames:
+            os.chmod(base / name, 0o600)
+
+
+def _copy_file_mode(src: Path, dst: Path, mode: int) -> None:
+    data = src.read_bytes()
+    atomic_write_bytes(dst, data, mode)
+
+
+def _state_at(data: Path) -> tuple[dict | None, str | None, str | None]:
+    path = data / "claude-receiver.json"
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None, "unconfigured", "state_missing"
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        return None, "state_insecure", "state_not_regular_file"
+    if st.st_uid != os.getuid() or (st.st_mode & 0o077):
+        return None, "state_insecure", "state_permissions"
+    obj = read_json(path)
+    if not isinstance(obj, dict) or obj.get("protocol") != HUB_PROTOCOL:
+        return None, "state_corrupt", "invalid_state"
+    return obj, None, None
+
+
+def _stop_managed_hub(state: dict, timeout: float = 3.0) -> bool:
+    health, _ = probe_hub(state, timeout=0.4)
+    if not health or health.get("managed") is not True:
+        return False
+    try:
+        signed_post(state, "/control/shutdown", {"drain_ms": 250}, timeout=2.0)
+    except Exception:
+        pass
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        time.sleep(0.08)
+        if probe_hub(state, timeout=0.25)[0] is None:
+            return True
+    return False
+
+
+def _run_binary_version(binary: Path, manifest: dict) -> dict:
+    try:
+        os.chmod(binary, 0o700)
+        proc = subprocess.run([str(binary), "version"], capture_output=True, text=True, timeout=6)
+    except Exception as exc:
+        raise LifeError("binary_version_incompatible", str(exc)[:160])
+    if proc.returncode != 0:
+        raise LifeError("binary_version_incompatible", f"exit_{proc.returncode}")
+    parsed = None
+    for line in (proc.stdout or "").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+            if isinstance(obj, dict):
+                parsed = obj
+        except Exception:
+            pass
+    if not parsed or parsed.get("ok") is not True or parsed.get("backend") != "go":
+        raise LifeError("binary_version_incompatible", "unexpected_version_output")
+    if int(parsed.get("protocol") or 0) != HUB_PROTOCOL:
+        raise LifeError("binary_version_incompatible", f"protocol_{parsed.get('protocol')}")
+    if parsed.get("template_version") != manifest.get("template_version"):
+        raise LifeError("binary_version_incompatible", f"template_{parsed.get('template_version')}")
+    if parsed.get("agent_extension_version") != manifest.get("extension_version"):
+        raise LifeError("binary_version_incompatible", f"extension_{parsed.get('agent_extension_version')}")
+    return parsed
+
+
+def _find_free_port() -> int:
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+    finally:
+        s.close()
+
+
+def _current_owner_data(data: Path) -> tuple[Path, Path, Path]:
+    marker_dir = data / "remote-install"
+    return marker_dir, marker_dir / ".s2t-install.json", marker_dir / "current.json"
+
+
+def _read_owned_current(data: Path):
+    marker_dir, marker_path, current_path = _current_owner_data(data)
+    if marker_path.exists():
+        if marker_path.is_symlink() or not marker_path.is_file():
+            raise LifeError("refusing_to_overwrite_non_owned_directory", str(marker_dir))
+        marker = read_json(marker_path)
+        if not isinstance(marker, dict) or marker.get("owned_by") != OWNER_REMOTE:
+            raise LifeError("refusing_to_overwrite_non_owned_directory", str(marker_dir))
+        current = read_json(current_path)
+        if not isinstance(current, dict):
+            raise LifeError("state_corrupt", "current_manifest_missing")
+        return marker, current
+    if marker_dir.exists():
+        try:
+            if any(marker_dir.iterdir()):
+                raise LifeError("refusing_to_overwrite_non_owned_directory", str(marker_dir))
+        except OSError:
+            raise LifeError("refusing_to_overwrite_non_owned_directory", str(marker_dir))
+    return None, None
+
+
+def _target_plan(new_active: Path, data: Path) -> list[tuple[str, str, int]]:
+    # (relative data path, kind, mode) kind in file/dir
+    plan = [
+        ("bin/s2t-remote.py", "file", 0o700),
+        ("bin/claude_receiver_hub.py", "file", 0o600),
+        ("bin/claude_plugin", "dir", 0o700),
+    ]
+    if (new_active / "bin" / "s2t-receiver-hub").is_file():
+        plan.append(("bin/s2t-receiver-hub", "file", 0o700))
+    return plan
+
+
+def _source_for(rel: str, new_active: Path) -> Path | None:
+    mapping = {
+        "bin/s2t-remote.py": new_active / "scripts" / "s2t-remote.py",
+        "bin/claude_receiver_hub.py": new_active / "lua" / "s2t" / "output" / "claude_receiver_hub.py",
+        "bin/claude_plugin": new_active / "lua" / "s2t" / "output" / "claude_plugin",
+        "bin/s2t-receiver-hub": new_active / "bin" / "s2t-receiver-hub",
+    }
+    return mapping.get(rel)
+
+
+def _install_targets(new_active: Path, data: Path, plan: list) -> list[str]:
+    installed = []
+    for rel, kind, mode in plan:
+        src = _source_for(rel, new_active)
+        if src is None or not (src.exists() if kind == "dir" else src.is_file()):
+            continue
+        dst = data / rel
+        if kind == "dir":
+            _copy_tree_private(src, dst)
+        else:
+            _copy_file_mode(src, dst, mode)
+        installed.append(rel)
+    return installed
+
+
+def _backup_targets(data: Path, old_targets: list[str], backup_dir: Path) -> None:
+    if backup_dir.exists():
+        shutil.rmtree(backup_dir)
+    backup_dir.mkdir(parents=True, mode=0o700)
+    for rel in old_targets:
+        src = data / rel
+        if not src.exists() and not src.is_symlink():
+            continue
+        dst = backup_dir / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if src.is_dir() and not src.is_symlink():
+            shutil.copytree(src, dst)
+        elif src.is_file() or src.is_symlink():
+            os.link(src, dst) if False else shutil.copyfile(src, dst)
+
+
+def _restore_targets(data: Path, old_targets: list[str], backup_dir: Path,
+                     new_targets: list[str]) -> None:
+    for rel in new_targets:
+        if rel in old_targets:
+            continue
+        dst = data / rel
+        try:
+            if dst.is_dir() and not dst.is_symlink():
+                shutil.rmtree(dst)
+            elif dst.exists() or dst.is_symlink():
+                dst.unlink()
+        except OSError:
+            pass
+    for rel in old_targets:
+        src = backup_dir / rel
+        dst = data / rel
+        try:
+            if src.is_dir():
+                if dst.exists() and not dst.is_symlink():
+                    shutil.rmtree(dst)
+                shutil.copytree(src, dst)
+            elif src.is_file():
+                if dst.exists() and dst.is_dir() and not dst.is_symlink():
+                    shutil.rmtree(dst)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(src, dst)
+        except OSError:
+            pass
+
+
+def _cleanup_new_targets(data: Path, new_targets: list[str]) -> None:
+    for rel in new_targets:
+        dst = data / rel
+        try:
+            if dst.is_dir() and not dst.is_symlink():
+                shutil.rmtree(dst)
+            elif dst.exists() or dst.is_symlink():
+                dst.unlink()
+        except OSError:
+            pass
+
+
+def lifecycle_install(op: str, package_dir: Path, data: Path, rid: str) -> dict:
+    manifest = read_manifest(package_dir)
+    verify_package(package_dir, manifest)
+    digest = package_digest(manifest)
+    _private_dir(data)
+    marker_dir, marker_path, current_path = _current_owner_data(data)
+    old_marker, old_current = _read_owned_current(data)
+    old_installed = old_current is not None
+    old_targets = old_current.get("targets", []) if old_installed else []
+    old_active_rel = old_current.get("active_dir") if old_installed else None
+    old_digest = old_current.get("package_digest") if old_installed else None
+    old_marker_bytes = marker_path.read_bytes() if marker_path.is_file() else None
+    old_current_bytes = current_path.read_bytes() if current_path.is_file() else None
+    # Refuse to overwrite non-owned directories/files before making any change.
+    _private_dir(data)
+    marker_dir_existed = marker_dir.exists()
+    _private_dir(marker_dir)
+    bin_dir = data / "bin"
+    if bin_dir.exists() and (bin_dir.is_symlink() or not bin_dir.is_dir()):
+        raise LifeError("refusing_to_overwrite_non_owned_directory", str(bin_dir))
+    # Validate target occupancy against previous owned manifest.
+    packages_dir = marker_dir / "packages"
+    if packages_dir.exists() and (packages_dir.is_symlink() or not packages_dir.is_dir()):
+        raise LifeError("refusing_to_overwrite_non_owned_directory", str(packages_dir))
+    if not old_installed:
+        # First install: refuse if any of our fixed target paths already exist.
+        for rel in ("bin/s2t-remote.py", "bin/claude_receiver_hub.py", "bin/claude_plugin"):
+            dst = data / rel
+            if dst.exists() or dst.is_symlink():
+                raise LifeError("refusing_to_overwrite_non_owned_directory", str(dst))
+        if (data / "bin" / "s2t-receiver-hub").exists() and (package_dir / "bin" / "s2t-receiver-hub").is_file():
+            raise LifeError("refusing_to_overwrite_non_owned_directory", str(data / "bin" / "s2t-receiver-hub"))
+    else:
+        for rel in old_targets:
+            dst = data / rel
+            if dst.is_symlink():
+                raise LifeError("refusing_to_overwrite_non_owned_directory", str(dst))
+    _private_dir(packages_dir)
+    new_active = packages_dir / f"{digest[:12]}-{secrets.token_hex(3)}"
+    if new_active.exists():
+        shutil.rmtree(new_active)
+    shutil.copytree(package_dir, new_active)
+    for dirpath, _, filenames in os.walk(new_active):
+        base = Path(dirpath)
+        os.chmod(base, 0o700)
+        for name in filenames:
+            p = base / name
+            rel = p.relative_to(new_active).as_posix()
+            os.chmod(p, 0o700 if rel == "bin/s2t-receiver-hub" else 0o600)
+    plan = _target_plan(new_active, data)
+    new_targets = [rel for rel, _, _ in plan]
+    backup_dir = marker_dir / f"backup-{rid[:8]}-{secrets.token_hex(2)}"
+    if old_installed:
+        _backup_targets(data, old_targets, backup_dir)
+    new_active_rel = new_active.relative_to(data).as_posix()
+    state_file = data / "claude-receiver.json"
+    state_created = False
+    hub_stopped = False
+    state_secrets_before = None
+    if state_file.is_file():
+        try:
+            prev = read_json(state_file) or {}
+            state_secrets_before = prev.get("agent_secrets")
+        except Exception:
+            state_secrets_before = None
+    switched = False
+    try:
+        installed_targets = _install_targets(new_active, data, plan)
+        switched = True
+        bin_rel = data / "bin" / "s2t-receiver-hub"
+        if (new_active / "bin" / "s2t-receiver-hub").is_file():
+            _run_binary_version(bin_rel, manifest)
+        elif manifest.get("files", {}).get("bin/s2t-receiver-hub"):
+            raise LifeError("binary_missing", "bin/s2t-receiver-hub")
+        # Prepare receiver state once; never rotate existing credentials here.
+        if not state_file.exists():
+            port = _find_free_port()
+            setup_cmd = [sys.executable, "-I", "-B",
+                         str(new_active / "lua" / "s2t" / "output" / "claude_receiver_hub.py"),
+                         "setup", "--state-file", str(state_file), "--port", str(port), "--skip-plugin"]
+            proc = subprocess.run(setup_cmd, capture_output=True, text=True, timeout=30,
+                                  stdin=subprocess.DEVNULL)
+            if proc.returncode != 0:
+                raise LifeError("state_setup_failed", (proc.stderr or proc.stdout or "")[-200:])
+            state_created = True
+        # Gracefully stop a running managed hub so the installer verifies the new version.
+        prev_state, _e, _r = _state_at(data)
+        if prev_state is not None:
+            hub_stopped = _stop_managed_hub(prev_state)
+        installer = new_active / "scripts" / "install-receiver-plugins.py"
+        cmd = [sys.executable, "-I", "-B", str(installer),
+               "--data-dir", str(data), "--state-file", str(state_file),
+               "--go-binary", str(data / "bin" / "s2t-receiver-hub"), "--json"]
+        env = dict(os.environ)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180,
+                              stdin=subprocess.DEVNULL, env=env)
+        if proc.returncode != 0:
+            detail = ""
+            try:
+                parsed = json.loads(proc.stdout.strip().splitlines()[-1])
+                detail = json.dumps(parsed.get("installed", parsed), ensure_ascii=False)[:300]
+            except Exception:
+                detail = (proc.stderr or proc.stdout or "").strip()[-300:]
+            raise LifeError("installer_failed", detail)
+        secrets_after = None
+        try:
+            after = read_json(state_file) or {}
+            secrets_after = after.get("agent_secrets")
+        except Exception:
+            secrets_after = None
+        secrets_same = (state_secrets_before == secrets_after) if state_file.exists() else True
+        installed_at = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        marker = {
+            "owned_by": OWNER_REMOTE,
+            "schema": LIFECYCLE_SCHEMA,
+            "package_version": manifest.get("package_version"),
+            "template_version": manifest.get("template_version"),
+            "extension_version": manifest.get("extension_version"),
+            "platform": manifest.get("platform"),
+            "arch": manifest.get("arch"),
+            "package_digest": digest,
+            "active_dir": new_active_rel,
+            "targets": new_targets,
+            "installed_at": installed_at,
+        }
+        current = {
+            "schema": LIFECYCLE_SCHEMA,
+            "package_digest": digest,
+            "active_dir": new_active_rel,
+            "targets": new_targets,
+            "installed_at": installed_at,
+            "installed_targets": installed_targets,
+        }
+        atomic_write_bytes(current_path, (json.dumps(current, ensure_ascii=False, indent=2) + "\n").encode("utf-8"), 0o600)
+        atomic_write_bytes(marker_path, (json.dumps(marker, ensure_ascii=False, indent=2) + "\n").encode("utf-8"), 0o600)
+        if old_installed and old_active_rel:
+            old_active = data / old_active_rel
+            if old_active != new_active and old_active.is_dir():
+                shutil.rmtree(old_active, ignore_errors=True)
+        shutil.rmtree(backup_dir, ignore_errors=True)
+        return {
+            "ok": True, "rid": rid, "op": op, "installed": True,
+            "package_digest": digest,
+            "active_dir": new_active_rel,
+            "template_version": manifest.get("template_version"),
+            "extension_version": manifest.get("extension_version"),
+            "platform": manifest.get("platform"),
+            "arch": manifest.get("arch"),
+            "updated_from": old_digest,
+            "secrets_preserved": bool(secrets_same),
+            "restart_required": True,
+            "hub_stopped_for_switch": bool(hub_stopped),
+        }
+    except Exception as exc:
+        code = exc.code if isinstance(exc, LifeError) else "lifecycle_failed"
+        detail = exc.detail if isinstance(exc, LifeError) else str(exc)[:200]
+        if old_installed:
+            _restore_targets(data, old_targets, backup_dir, new_targets)
+            if old_marker_bytes is not None:
+                atomic_write_bytes(marker_path, old_marker_bytes, 0o600)
+            if old_current_bytes is not None:
+                atomic_write_bytes(current_path, old_current_bytes, 0o600)
+            shutil.rmtree(new_active, ignore_errors=True)
+            shutil.rmtree(backup_dir, ignore_errors=True)
+            rolled = True
+        else:
+            if switched:
+                _cleanup_new_targets(data, new_targets)
+            shutil.rmtree(new_active, ignore_errors=True)
+            shutil.rmtree(backup_dir, ignore_errors=True)
+            if state_created:
+                try:
+                    state_file.unlink()
+                except OSError:
+                    pass
+            if not marker_dir_existed:
+                shutil.rmtree(marker_dir, ignore_errors=True)
+            else:
+                for p in (marker_path, current_path):
+                    try:
+                        if p.exists() and old_marker is None:
+                            p.unlink()
+                    except OSError:
+                        pass
+            rolled = False
+        return {
+            "ok": False, "rid": rid, "op": op, "code": code, "error": detail,
+            "rolled_back": rolled,
+            "rolling_back_to": old_digest if rolled else None,
+        }
+
+
+def lifecycle_doctor(data: Path, rid: str) -> dict:
+    c_platform, c_arch = current_platform()
+    tmux_bin = tmux_binary()
+    tmux_version = ""
+    if tmux_bin:
+        try:
+            proc = subprocess.run([tmux_bin, "-V"], capture_output=True, text=True, timeout=1.5)
+            tmux_version = (proc.stdout or proc.stderr or "").strip()
+        except Exception:
+            tmux_version = ""
+    marker_dir, marker_path, _current_path = _current_owner_data(data)
+    marker = read_json(marker_path) if marker_path.is_file() and not marker_path.is_symlink() else None
+    current = read_json(_current_path) if _current_path.is_file() and not _current_path.is_symlink() else None
+    installed = bool(isinstance(marker, dict) and marker.get("owned_by") == OWNER_REMOTE and isinstance(current, dict))
+    helper_path = data / "bin" / "s2t-remote.py"
+    hub_bin = data / "bin" / "s2t-receiver-hub"
+    hub_py = data / "bin" / "claude_receiver_hub.py"
+    plugin_copy = data / "bin" / "claude_plugin"
+    state, state_err, state_reason = _state_at(data)
+    health = None
+    hub_err = state_err or state_reason
+    if state is not None:
+        health, hub_err = probe_hub(state, timeout=0.4)
+    binary_version = None
+    binary_error = None
+    if hub_bin.is_file() and os.access(hub_bin, os.X_OK):
+        try:
+            proc = subprocess.run([str(hub_bin), "version"], capture_output=True, text=True, timeout=3)
+            lines = [ln for ln in (proc.stdout or "").splitlines() if ln.strip()]
+            if lines:
+                binary_version = json.loads(lines[-1])
+        except Exception as exc:
+            binary_error = str(exc)[:120]
+    files_private = True
+    for p, want_dir in ((data / "bin", True), (helper_path, False), (hub_py, False),
+                        (plugin_copy, True), (marker_path, False)):
+        if not p.exists():
+            continue
+        st = os.lstat(p)
+        if stat.S_ISLNK(st.st_mode) or st.st_uid != os.getuid():
+            files_private = False
+        if want_dir and not stat.S_ISDIR(st.st_mode):
+            files_private = False
+        if not want_dir and not stat.S_ISREG(st.st_mode):
+            files_private = False
+        if stat.S_IMODE(st.st_mode) & 0o077:
+            files_private = False
+    claude_cfg = Path(os.environ.get("CLAUDE_CONFIG_DIR") or (Path.home() / ".claude"))
+    reg = read_json(claude_cfg / "plugins" / "installed_plugins.json") or {}
+    claude_installed = False
+    plugins = reg.get("plugins") if isinstance(reg, dict) else None
+    if isinstance(plugins, dict) and plugins.get("s2t-claude-receiver@s2t-local"):
+        claude_installed = True
+    if not claude_installed and (data / "claude-receiver-marketplace" / ".s2t-install.json").is_file():
+        claude_installed = True
+    pi_installed = (Path.home() / ".pi" / "agent" / "extensions" / "s2t-receiver" / ".s2t-install.json").is_file()
+    omp_installed = (Path.home() / ".omp" / "agent" / "extensions" / "s2t-receiver" / ".s2t-install.json").is_file()
+    restart_required = False
+    if health and installed:
+        if health.get("template_version") != marker.get("template_version"):
+            restart_required = True
+        if health.get("backend") == "go" and binary_version:
+            if health.get("template_version") is not None and binary_version.get("template_version") != health.get("template_version"):
+                restart_required = True
+    return {
+        "ok": True, "rid": rid, "op": "diagnose", "host": host_name(),
+        "read_only": True,
+        "system": {
+            "platform": c_platform, "machine": c_arch, "python": platform.python_version(),
+            "tmux": tmux_version or tmux_bin, "home": str(Path.home()),
+        },
+        "installed": {
+            "installed": installed,
+            "owned_by": (marker or {}).get("owned_by") if isinstance(marker, dict) else None,
+            "template_version": (marker or {}).get("template_version") if isinstance(marker, dict) else None,
+            "extension_version": (marker or {}).get("extension_version") if isinstance(marker, dict) else None,
+            "package_digest": (marker or {}).get("package_digest") if isinstance(marker, dict) else None,
+            "active_dir": (marker or {}).get("active_dir") if isinstance(marker, dict) else None,
+            "files_private": files_private,
+            "helper_present": helper_path.is_file(),
+            "hub_binary_present": hub_bin.is_file(),
+            "hub_binary_version": binary_version,
+            "hub_binary_error": binary_error,
+            "hub_state_present": state is not None,
+            "hub_state_private": state_err not in ("state_insecure",) if state_err else True,
+            "hub_state_error": state_err,
+            "hub_healthy": bool(health),
+            "hub_error": None if health else hub_err,
+            "hub_backend": (health or {}).get("backend") if health else None,
+            "hub_capabilities": (health or {}).get("capabilities") if health else [],
+            "hub_template_version": (health or {}).get("template_version") if health else None,
+            "claude_plugin": claude_installed,
+            "pi_extension": pi_installed,
+            "omp_extension": omp_installed,
+            "state_file": str(data / "claude-receiver.json"),
+        },
+        "restart_required": restart_required,
+    }
+
+
+def lifecycle_uninstall(data: Path, rid: str) -> dict:
+    marker_dir, marker_path, current_path = _current_owner_data(data)
+    if marker_dir.exists() and not marker_path.is_file():
+        return {"ok": False, "rid": rid, "op": "uninstall",
+                "code": "refusing_to_overwrite_non_owned_directory",
+                "error": str(marker_dir)}
+    marker = read_json(marker_path) if marker_path.is_file() else None
+    if not isinstance(marker, dict) or marker.get("owned_by") != OWNER_REMOTE:
+        if marker_path.is_file():
+            return {"ok": False, "rid": rid, "op": "uninstall",
+                    "code": "refusing_to_overwrite_non_owned_directory", "error": str(marker_dir)}
+        return {"ok": True, "rid": rid, "op": "uninstall", "uninstalled": False,
+                "reason": "not_installed", "state_preserved": True, "credentials_preserved": True}
+    current = read_json(current_path) or {}
+    targets = current.get("targets", []) if isinstance(current, dict) else []
+    active_rel = current.get("active_dir") if isinstance(current, dict) else None
+    removed = []
+    warnings = []
+    state, _err, _reason = _state_at(data)
+    health = None
+    if state is not None:
+        health, _ = probe_hub(state, timeout=0.4)
+    # Compute other client markers before removing our components.
+    other_extensions = []
+    for agent, rel in (("pi", Path.home() / ".pi" / "agent" / "extensions" / "s2t-receiver"),
+                        ("omp", Path.home() / ".omp" / "agent" / "extensions" / "s2t-receiver")):
+        m = read_json(rel / ".s2t-install.json")
+        if rel.is_dir() and not (isinstance(m, dict) and m.get("owned_by") == "s2t-nvim"):
+            other_extensions.append(agent)
+    # Revoke/shutdown first when this managed hub only serves our owned clients.
+    hub_shutdown = False
+    if health and health.get("managed") is True and not other_extensions and state is not None:
+        hub_shutdown = _stop_managed_hub(state)
+    # Claude plugin/marketplace removal through packaged hub uninstall if available.
+    active_dir = data / active_rel if active_rel else None
+    hub_script = None
+    if active_dir and (active_dir / "lua" / "s2t" / "output" / "claude_receiver_hub.py").is_file():
+        hub_script = active_dir / "lua" / "s2t" / "output" / "claude_receiver_hub.py"
+    if hub_script is not None:
+        try:
+            proc = subprocess.run([
+                sys.executable, "-I", "-B", str(hub_script), "uninstall",
+                "--state-file", str(data / "claude-receiver.json"),
+                "--claude-cli", os.environ.get("S2T_CLAUDE_CLI") or "claude",
+            ], capture_output=True, text=True, timeout=90, stdin=subprocess.DEVNULL)
+            if proc.returncode == 0:
+                removed.append("claude_plugin")
+            else:
+                warnings.append("claude_plugin_uninstall_incomplete")
+        except Exception:
+            warnings.append("claude_plugin_uninstall_incomplete")
+    # Remove owned Pi/OMP extension dirs only when their ownership marker matches.
+    for agent, rel in (("pi", Path.home() / ".pi" / "agent" / "extensions" / "s2t-receiver"),
+                        ("omp", Path.home() / ".omp" / "agent" / "extensions" / "s2t-receiver")):
+        try:
+            m = read_json(rel / ".s2t-install.json")
+            if rel.is_dir() and isinstance(m, dict) and m.get("owned_by") == "s2t-nvim":
+                shutil.rmtree(rel)
+                removed.append(f"{agent}_extension")
+        except Exception:
+            warnings.append(f"{agent}_extension_uninstall_incomplete")
+    # Remove only owned bin targets.
+    for rel in targets:
+        dst = data / rel
+        try:
+            if dst.is_dir() and not dst.is_symlink():
+                shutil.rmtree(dst)
+                removed.append(rel)
+            elif dst.exists() and not dst.is_symlink():
+                dst.unlink()
+                removed.append(rel)
+        except OSError:
+            warnings.append(f"remove_failed:{rel}")
+    # Remove owned active package directories and marker.
+    packages_dir = marker_dir / "packages"
+    try:
+        if packages_dir.is_dir() and not packages_dir.is_symlink():
+            shutil.rmtree(packages_dir)
+    except OSError:
+        warnings.append("active_package_remove_failed")
+    for p in (marker_path, current_path):
+        try:
+            if p.exists():
+                p.unlink()
+        except OSError:
+            pass
+    try:
+        if marker_dir.is_dir():
+            for child in list(marker_dir.iterdir()):
+                if child.is_dir() and not child.is_symlink():
+                    shutil.rmtree(child, ignore_errors=True)
+                else:
+                    try:
+                        child.unlink()
+                    except OSError:
+                        pass
+            marker_dir.rmdir()
+    except OSError:
+        pass
+    return {
+        "ok": True, "rid": rid, "op": "uninstall", "uninstalled": True,
+        "removed": removed, "warnings": warnings,
+        "state_preserved": (data / "claude-receiver.json").exists(),
+        "credentials_preserved": True,
+        "hub_shutdown": hub_shutdown,
+    }
+
+
+def cmd_lifecycle(argv: list[str]) -> int:
+    import argparse
+    parser = argparse.ArgumentParser(prog="s2t-remote.py lifecycle")
+    parser.add_argument("--op", required=True, choices=["install", "update", "doctor", "uninstall"])
+    parser.add_argument("--rid", default="")
+    parser.add_argument("--package-dir", default=None)
+    parser.add_argument("--data-dir", default=None)
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+    rid = args.rid or secrets.token_hex(8)
+    data = Path(args.data_dir).expanduser() if args.data_dir else (
+        Path(os.environ.get("S2T_REMOTE_DATA_DIR")).expanduser() if os.environ.get("S2T_REMOTE_DATA_DIR")
+        else data_dir())
+    try:
+        if args.op == "doctor":
+            result = lifecycle_doctor(data, rid)
+        elif args.op == "uninstall":
+            result = lifecycle_uninstall(data, rid)
+        else:
+            if not args.package_dir:
+                result = {"ok": False, "rid": rid, "op": args.op,
+                          "code": "package_missing", "error": "package_dir_required"}
+            else:
+                result = lifecycle_install(args.op, Path(args.package_dir).expanduser(), data, rid)
+    except LifeError as exc:
+        result = {"ok": False, "rid": rid, "op": args.op, "code": exc.code,
+                  "error": exc.detail or exc.code}
+    except Exception as exc:
+        result = {"ok": False, "rid": rid, "op": args.op, "code": "lifecycle_failed",
+                  "error": str(exc)[:200]}
+    result["rid"] = rid
+    result["op"] = args.op
+    print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+    return 0 if result.get("ok") is True else 1
+
+
 def main(argv: list[str]) -> int:
     if len(argv) >= 1 and argv[0] == "serve":
         return serve_stdio()
+    if len(argv) >= 1 and argv[0] == "package":
+        return cmd_package(argv[1:])
+    if len(argv) >= 1 and argv[0] == "lifecycle":
+        return cmd_lifecycle(argv[1:])
     if len(argv) >= 1 and argv[0] == "version":
         print(json.dumps({
             "ok": True, "service": "s2t-remote-helper", "protocol": PROTOCOL,
