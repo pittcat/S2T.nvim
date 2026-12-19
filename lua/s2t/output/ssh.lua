@@ -78,14 +78,36 @@ local function host_timeout_ms(host_cfg, opts)
   return 5000
 end
 
+local function current_uid()
+  if type(uv.getuid) == "function" then
+    local ok, uid = pcall(uv.getuid)
+    if ok and type(uid) == "number" then
+      return uid
+    end
+  end
+  return tonumber(vim.fn.system({ "id", "-u" })) or 0
+end
+
 local function control_dir()
+  -- ControlPath has a ~104 byte socket limit; use a short per-user path under
+  -- the OS temp dir with a home-derived suffix and verify ownership. %C in
+  -- the pattern hashes user, host and port so reuse is isolated per destination.
   local ok, cfg_mod = pcall(require, "s2t.config")
   local cfg = ok and cfg_mod.get() or {}
   local base = cfg.paths and cfg.paths.base_dir
   if type(base) ~= "string" or base == "" then
     base = fs.join(vim.fn.stdpath("data"), "s2t")
   end
-  local dir = fs.join(base, "ssh-mux")
+  local home = type(vim.env.HOME) == "string" and vim.env.HOME or base
+  local suffix = vim.fn.sha256(home):sub(1, 8)
+  local tmp_root = vim.fn.isdirectory("/tmp") == 1 and "/tmp"
+    or vim.fn.fnamemodify(vim.fn.tempname(), ":h")
+  local dir = string.format("%s/s2t-ssh-%d-%s", tmp_root, current_uid(), suffix)
+  local st = uv.fs_lstat(dir)
+  if st and (st.type == "link" or st.type ~= "directory" or (st.uid ~= nil and st.uid ~= current_uid())) then
+    -- Unsafe pre-existing path: fail closed via a uniquely named directory.
+    dir = fs.join(vim.fn.tempname(), "ssh-mux")
+  end
   fs.ensure_dir(dir)
   fs.chmod(dir, 448) -- 0700
   return dir

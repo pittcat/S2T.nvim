@@ -742,6 +742,10 @@ function M.request(opts, cb)
           })
           return
         end
+        if transport and type(transport.cancel) == "function" then
+          -- Release transport resources (e.g. timed-out SSH helper child) promptly.
+          pcall(transport.cancel, entry.request_id)
+        end
         mark_unknown(entry, "timeout", "等待接收回执超时，结果未知；请先核对接收端，禁止自动重试")
       end)
     end)
