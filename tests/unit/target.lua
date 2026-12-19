@@ -1005,6 +1005,50 @@ target.reset()
 local c_tab = assert(target.bind(tab_only, c1))
 support.eq(c_tab.source, "cmux", "mixed binds cmux")
 
+-- Environment isolation: tmux hides cmux local targets; cmux hides local tmux
+-- targets; SSH targets remain available in both contexts.
+support.eq(target.detect_environment({}), "none", "detect environment none")
+support.eq(target.detect_environment({ TMUX = "/tmp/tmux/default,1,0", TMUX_PANE = "%1" }), "tmux",
+  "detect environment tmux")
+support.eq(target.detect_environment({ CMUX_SURFACE_ID = "surface-1", CMUX_WORKSPACE_ID = "ws-1" }), "cmux",
+  "detect environment cmux")
+support.eq(target.detect_environment({ TMUX = "/tmp/tmux/default,1,0", CMUX_SURFACE_ID = "surface-1" }), "tmux",
+  "tmux takes precedence when both env vars exist")
+configure_matrix({ cmux = true, tmux = true, local_on = true, hosts = { { ssh = "Nuc" } } })
+local saved_tmux, saved_pane, saved_cmux_surface, saved_cmux_ws =
+  vim.env.TMUX, vim.env.TMUX_PANE, vim.env.CMUX_SURFACE_ID, vim.env.CMUX_WORKSPACE_ID
+vim.env.TMUX = "/tmp/tmux-501/default,123,0"
+vim.env.TMUX_PANE = "%1"
+vim.env.CMUX_SURFACE_ID = nil
+vim.env.CMUX_WORKSPACE_ID = nil
+local p_tmux = target.providers()
+support.eq(p_tmux.runtime, "tmux", "tmux provider runtime")
+support.eq(p_tmux.cmux, false, "tmux environment hides cmux provider")
+support.eq(p_tmux.tmux_local, true, "tmux environment keeps local tmux provider")
+support.eq(p_tmux.tmux_remote, true, "tmux environment keeps SSH targets")
+support.eq(p_tmux.local_hub, true, "tmux environment keeps local hub")
+support.eq((target.provider_enabled_for(c1)), false, "cmux target refused inside tmux")
+support.eq((target.provider_enabled_for(tmux_target())), true, "local tmux target enabled inside tmux")
+support.eq((target.provider_enabled_for(ssh_target("Nuc"))), true, "SSH target enabled inside tmux")
+support.eq(target.bind(tab_only, c1), nil, "cannot bind cmux target inside tmux")
+vim.env.TMUX = nil
+vim.env.TMUX_PANE = nil
+vim.env.CMUX_SURFACE_ID = "surface-current"
+vim.env.CMUX_WORKSPACE_ID = "workspace-current"
+local p_cmux = target.providers()
+support.eq(p_cmux.runtime, "cmux", "cmux provider runtime")
+support.eq(p_cmux.cmux, true, "cmux environment keeps cmux provider")
+support.eq(p_cmux.tmux_local, false, "cmux environment hides local tmux provider")
+support.eq(p_cmux.tmux_remote, true, "cmux environment keeps SSH targets")
+support.eq(p_cmux.local_hub, true, "cmux environment keeps local hub")
+support.eq((target.provider_enabled_for(c1)), true, "cmux target enabled inside cmux")
+support.eq((target.provider_enabled_for(tmux_target())), false, "local tmux target refused inside cmux")
+support.eq((target.provider_enabled_for(ssh_target("Nuc"))), true, "SSH target enabled inside cmux")
+support.eq(target.bind(tab_only, tmux_target()), nil, "cannot bind local tmux target inside cmux")
+vim.env.TMUX, vim.env.TMUX_PANE, vim.env.CMUX_SURFACE_ID, vim.env.CMUX_WORKSPACE_ID =
+  saved_tmux, saved_pane, saved_cmux_surface, saved_cmux_ws
+target.reset()
+
 -- 12. Two tabpages with same pane id on different hosts keep independent bindings and identities.
 target.reset()
 local tabA = vim.api.nvim_get_current_tabpage()

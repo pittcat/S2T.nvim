@@ -69,8 +69,34 @@ function M.tmux_hosts()
   return hosts
 end
 
+--- Detect the terminal environment this Neovim process is running in.
+--- Returns "tmux", "cmux" or "none". TMUX takes precedence when both are set
+--- (e.g. a tmux session launched from a cmux terminal): the pane's current
+--- context is tmux, so cmux targets are hidden there.
+function M.detect_environment(env)
+  if type(env) ~= "table" then
+    env = vim.env
+  end
+  if type(env.TMUX) == "string" and env.TMUX ~= "" then
+    return "tmux"
+  end
+  for _, key in ipairs({ "CMUX_SURFACE_ID", "CMUX_WORKSPACE_ID", "CMUX_TAB_ID", "CMUX_SOCKET_PATH" }) do
+    local value = env[key]
+    if type(value) == "string" and value ~= "" then
+      return "cmux"
+    end
+  end
+  return "none"
+end
+
 --- Provider routing table (KTD1). Never invokes external CLIs.
-function M.providers()
+--- Local providers are mutually exclusive with the current terminal
+--- environment: tmux hides cmux targets, cmux hides local tmux targets.
+--- SSH targets are independent of the local environment and always remain
+--- available when configured and enabled.
+function M.providers(opts)
+  opts = type(opts) == "table" and opts or {}
+  local runtime = opts.runtime or M.detect_environment(opts.env)
   local cmux_enabled = false
   local ok_cmux, cmux_mod = pcall(cmux)
   if ok_cmux and type(cmux_mod) == "table" and type(cmux_mod.is_enabled) == "function" then
@@ -78,16 +104,18 @@ function M.providers()
   end
   local cfg = tmux_config()
   local tmux_enabled = cfg.enabled == true
-  local local_tmux = tmux_enabled and cfg.local_enabled ~= false
+  local cmux_local = cmux_enabled and runtime ~= "tmux"
+  local local_tmux = tmux_enabled and cfg.local_enabled ~= false and runtime ~= "cmux"
   local hosts = tmux_enabled and M.tmux_hosts() or {}
   local remote = #hosts > 0
   return {
-    cmux = cmux_enabled,
+    runtime = runtime,
+    cmux = cmux_local,
     tmux = tmux_enabled,
     tmux_local = local_tmux,
     tmux_remote = remote,
-    any = cmux_enabled or local_tmux or remote,
-    local_hub = cmux_enabled or local_tmux,
+    any = cmux_local or local_tmux or remote,
+    local_hub = cmux_local or local_tmux,
     hosts = hosts,
   }
 end
@@ -1056,7 +1084,7 @@ function M.list_candidates(opts, cb)
   end
   opts = opts or {}
   cb = cb or function() end
-  local providers = M.providers()
+  local providers = M.providers(opts)
   if not opts.force and not providers.any then
     vim.schedule(function()
       cb({ ok = false, error = "disabled", candidates = {} })
