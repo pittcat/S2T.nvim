@@ -508,6 +508,128 @@ vim.wait(50)
 support.eq(active_done, true, "no duplicate callback after revoke")
 support.eq(active_res.status, "unknown", "late receipt does not overwrite unknown")
 
+-- 10. Accepted is a separate status, never success; requires review before retry.
+target_mod.reset()
+dispatch.reset()
+local tr_acc = make_transport()
+local acc_done, acc_res = false, nil
+local h_acc = dispatch.request({
+  target = target({ surface_id = "accepted-1" }),
+  action = "fill",
+  text = "accepted text",
+  transport = tr_acc,
+  timeout_ms = 500,
+}, function(r) acc_done, acc_res = true, r end)
+support.wait(function() return tr_acc.count == 1 end, 500)
+tr_acc.respond(h_acc.request_id, {
+  receipt = "accepted", ok = true, status = "accepted", definite = false, code = "accepted",
+})
+support.wait(function() return acc_done end, 1000)
+support.eq(acc_res.ok, false, "accepted is not a success result")
+support.eq(acc_res.status, "accepted", "accepted status separated")
+support.eq(acc_res.definite, false, "accepted indefinite for automatic retry")
+support.eq(acc_res.code, "accepted", "accepted code")
+local acc_retry = await_request({
+  target = target({ surface_id = "accepted-1" }),
+  action = "fill",
+  text = "accepted text",
+  transport = tr_acc,
+  timeout_ms = 100,
+})
+support.eq(acc_retry.ok, false, "accepted retry blocked")
+support.eq(acc_retry.code, "accepted_requires_review", "accepted lock code")
+support.eq(tr_acc.count, 1, "accepted did not auto-retry transport")
+local acc_ack_done, acc_ack_res = false, nil
+local h_acc2 = dispatch.request({
+  target = target({ surface_id = "accepted-1" }),
+  action = "fill",
+  text = "accepted text edited",
+  transport = tr_acc,
+  timeout_ms = 500,
+  acknowledge_unknown = true,
+}, function(r) acc_ack_done, acc_ack_res = true, r end)
+support.wait(function() return tr_acc.count == 2 end, 500)
+tr_acc.respond(h_acc2.request_id, { ok = true, status = "filled" })
+support.wait(function() return acc_ack_done end, 1000)
+support.eq(acc_ack_res.status, "filled", "explicit acknowledge allows retry after accepted")
+
+-- 11. Action capability intersection and non-Claude generation requirement.
+local tr_cap = make_transport()
+local cap_denied = await_request({
+  target = target({ surface_id = "cap-1", agent = "pi", generation = 7,
+    actions = { fill = true, submit = false } }),
+  action = "submit",
+  text = "disabled submit",
+  transport = tr_cap,
+  timeout_ms = 200,
+})
+support.eq(cap_denied.ok, false, "disabled action rejected")
+support.eq(cap_denied.code, "unsupported_action", "disabled action code")
+support.eq(cap_denied.definite, true, "disabled action definite")
+support.eq(tr_cap.count, 0, "disabled action never reached transport")
+local cap_ok_done, cap_ok_res = false, nil
+local h_cap = dispatch.request({
+  target = target({ surface_id = "cap-1", agent = "omp", generation = 9,
+    actions = { "fill" } }),
+  action = "fill",
+  text = "allowed fill",
+  transport = tr_cap,
+  timeout_ms = 500,
+}, function(r) cap_ok_done, cap_ok_res = true, r end)
+support.wait(function() return tr_cap.count == 1 end, 500)
+support.eq(tr_cap.requests[1].target.generation, 9, "generation forwarded to transport")
+support.eq(tr_cap.requests[1].target.agent, "omp", "agent forwarded to transport")
+tr_cap.respond(h_cap.request_id, { ok = true, status = "filled" })
+support.wait(function() return cap_ok_done end, 1000)
+support.eq(cap_ok_res.status, "filled", "fill allowed by capability list")
+local gen_missing = await_request({
+  target = target({ surface_id = "cap-2", agent = "pi", actions = { fill = true } }),
+  action = "fill",
+  text = "no generation",
+  transport = tr_cap,
+  timeout_ms = 200,
+})
+support.eq(gen_missing.ok, false, "missing generation rejected")
+support.eq(gen_missing.code, "identity_invalid", "missing generation code")
+support.eq(tr_cap.count, 1, "missing generation never reached transport")
+support.eq(dispatch.adapter_for({ agent = "pi" }), claude, "pi routes through shared hub adapter")
+support.eq(dispatch.adapter_for({ agent = "omp" }), claude, "omp routes through shared hub adapter")
+
+-- 12. Contradictory receipts are definite failures, never false success.
+dispatch.reset()
+local tr_bad = make_transport()
+local bad_done, bad_res = false, nil
+local h_bad = dispatch.request({
+  target = target({ surface_id = "bad-receipt-1" }),
+  action = "fill",
+  text = "bad receipt text",
+  transport = tr_bad,
+  timeout_ms = 500,
+}, function(r) bad_done, bad_res = true, r end)
+support.wait(function() return tr_bad.count == 1 end, 500)
+tr_bad.respond(h_bad.request_id, {
+  ok = false, status = "filled", definite = true, code = "draft_present",
+})
+support.wait(function() return bad_done end, 1000)
+support.eq(bad_res.ok, false, "ok=false status=filled is not success")
+support.eq(bad_res.status, "failed", "ok=false status=filled becomes failed")
+support.eq(bad_res.code, "draft_present", "contradictory rejection code preserved")
+support.eq(bad_res.definite, true, "contradictory rejection definite")
+local tick_done, tick_res = false, nil
+local h_tick = dispatch.request({
+  target = target({ surface_id = "bad-receipt-2" }),
+  action = "submit",
+  text = "ok true failed status",
+  transport = tr_bad,
+  timeout_ms = 500,
+}, function(r) tick_done, tick_res = true, r end)
+support.wait(function() return tr_bad.count == 2 end, 500)
+tr_bad.respond(h_tick.request_id, { ok = true, status = "failed", definite = true, code = "busy" })
+support.wait(function() return tick_done end, 1000)
+support.eq(tick_res.ok, false, "ok=true status=failed is not success")
+support.eq(tick_res.status, "failed", "ok=true status=failed failure")
+support.eq(tick_res.code, "busy", "ok=true status=failed code preserved")
+
 target_mod.reset()
 dispatch.reset()
 print("PASS dispatch unit suite")

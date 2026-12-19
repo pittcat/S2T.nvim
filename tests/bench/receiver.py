@@ -40,6 +40,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 AGENT = ROOT / "tests" / "fixtures" / "claude_session.py"
+AGENT_BENCH = ROOT / "tests" / "fixtures" / "agent_bench.py"
 
 
 def free_port() -> int:
@@ -138,6 +139,13 @@ def read_json(path: Path):
         return None
 
 
+def read_json_text(text: str):
+    try:
+        return json.loads(text.strip().splitlines()[-1])
+    except Exception:
+        return None
+
+
 def http_get_health(port: int, timeout: float = 0.5) -> tuple[int, dict | None]:
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
@@ -221,11 +229,34 @@ class Bench:
         if not self.state:
             raise RuntimeError("state file missing after setup")
 
+    def go_binary_path(self) -> str:
+        return self.args.go_binary or str(
+            Path.home() / ".local" / "share" / "nvim" / "s2t" / "bin" / "s2t-receiver-hub"
+        )
+
+    def setup_agent_secrets(self) -> None:
+        """Provision per-agent install secrets through the real setup-agent CLI."""
+        if self.backend != "go":
+            raise RuntimeError("--mixed requires the Go multi-agent hub backend")
+        binary = self.go_binary_path()
+        for agent in ("pi", "omp"):
+            proc = subprocess.run(
+                [binary, "setup-agent", "--state-file", str(self.state_file),
+                 "--agent", agent, "--json"],
+                cwd=str(ROOT), capture_output=True, text=True, timeout=15,
+            )
+            if proc.returncode != 0:
+                raise RuntimeError(f"setup-agent {agent} failed: {proc.stderr}\n{proc.stdout}")
+            parsed = read_json_text(proc.stdout)
+            if not parsed or parsed.get("ok") is not True or not parsed.get("secret"):
+                raise RuntimeError(f"setup-agent {agent} invalid reply: {proc.stdout}")
+        self.state = read_json(self.state_file)
+        if not self.state:
+            raise RuntimeError("state file missing after setup-agent")
+
     def start_hub(self) -> float:
         if self.backend == "go":
-            binary = self.args.go_binary or str(
-                Path.home() / ".local" / "share" / "nvim" / "s2t" / "bin" / "s2t-receiver-hub"
-            )
+            binary = self.go_binary_path()
             cmd = [binary, "serve", "--state-file", str(self.state_file), "--managed"]
         else:
             hub_script = self.args.hub_script or str(ROOT / "lua" / "s2t" / "output" / "claude_receiver_hub.py")
@@ -246,34 +277,70 @@ class Bench:
             raise RuntimeError(f"hub did not become ready: {cmd}\n{tail}")
         return elapsed_ms
 
+    def session_plan(self, count: int) -> list[str]:
+        if not getattr(self.args, "mixed", False):
+            return ["claude"] * count
+        if count == 0:
+            return []
+        pi_count = count // 4
+        omp_count = count // 4
+        claude_count = count - pi_count - omp_count
+        plan = ["claude"] * claude_count + ["pi"] * pi_count + ["omp"] * omp_count
+        if count == 1:
+            plan = ["claude"]
+        return plan
+
     def spawn_agents(self, count: int) -> None:
         self.agents = []
-        for index in range(count):
+        plan = self.session_plan(count)
+        for index, agent_kind in enumerate(plan):
             stats = self.tmp / f"agent-{index}.stats.json"
             session_id = f"bench-session-{index}-{uuid.uuid4().hex[:8]}"
             surface_id = f"bench-surface-{index}-{uuid.uuid4().hex[:8]}"
             workspace_id = f"bench-workspace-{index}"
-            cmd = [
-                sys.executable, str(AGENT),
-                "--url", f"http://127.0.0.1:{self.port}",
-                "--protocol", self.protocol,
-                "--bootstrap-token", self.state.get("bootstrap_token", ""),
-                "--sessions-dir", str(self.sessions_dir),
-                "--session-id", session_id,
-                "--surface-id", surface_id,
-                "--workspace-id", workspace_id,
-                "--stats-file", str(stats),
-            ]
-            if self.protocol == "v2":
-                cmd += ["--poll-wait-ms", str(self.args.poll_wait_ms)]
             env = dict(os.environ)
             env["CMUX_SURFACE_ID"] = surface_id
             env["CMUX_WORKSPACE_ID"] = workspace_id
+            if agent_kind == "claude":
+                cmd = [
+                    sys.executable, str(AGENT),
+                    "--url", f"http://127.0.0.1:{self.port}",
+                    "--protocol", self.protocol,
+                    "--bootstrap-token", self.state.get("bootstrap_token", ""),
+                    "--sessions-dir", str(self.sessions_dir),
+                    "--session-id", session_id,
+                    "--surface-id", surface_id,
+                    "--workspace-id", workspace_id,
+                    "--stats-file", str(stats),
+                ]
+                if self.protocol == "v2":
+                    cmd += ["--poll-wait-ms", str(self.args.poll_wait_ms)]
+            else:
+                secret = (self.state.get("agent_secrets") or {}).get(agent_kind, "")
+                if not secret:
+                    raise RuntimeError(f"missing agent_secrets for {agent_kind}")
+                bin_dir = self.tmp / f"bench-bin-{index}-{agent_kind}"
+                bin_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+                exec_path = bin_dir / agent_kind
+                shutil.copy2(AGENT_BENCH, exec_path)
+                os.chmod(exec_path, 0o755)
+                env["S2T_AGENT_SECRET"] = secret
+                cmd = [
+                    str(exec_path),
+                    "--agent", agent_kind,
+                    "--url", f"http://127.0.0.1:{self.port}",
+                    "--session-id", session_id,
+                    "--surface-id", surface_id,
+                    "--workspace-id", workspace_id,
+                    "--stats-file", str(stats),
+                    "--poll-wait-ms", str(self.args.poll_wait_ms),
+                ]
             proc = subprocess.Popen(cmd, cwd=str(ROOT), env=env, stdout=subprocess.DEVNULL,
                                     stderr=subprocess.DEVNULL)
             self.agents.append({
                 "proc": proc, "stats": stats, "session_id": session_id,
                 "surface_id": surface_id, "workspace_id": workspace_id,
+                "agent": agent_kind, "secret": env.get("S2T_AGENT_SECRET", ""),
             })
         if count == 0:
             return
@@ -283,6 +350,8 @@ class Bench:
             for agent in self.agents:
                 data = read_json(agent["stats"])
                 if data and data.get("registered"):
+                    if agent["agent"] != "claude" and agent.get("generation") is None:
+                        agent["generation"] = data.get("generation")
                     ready += 1
             if ready == count:
                 return
@@ -362,39 +431,47 @@ class Bench:
 
     def measure_delivery(self, deliveries_per_action: int) -> dict:
         results = {"fill": [], "submit": []}
+        by_agent_errors = []
         errors = []
         if not self.agents or deliveries_per_action <= 0:
-            return {"fill": {"n": 0}, "submit": {"n": 0}, "errors": []}
+            return {"fill": {"n": 0}, "submit": {"n": 0}, "errors": [], "by_agent": {}}
         timeout_ms = 4000
         for action_index, action in enumerate(("fill", "submit")):
             for i in range(deliveries_per_action):
                 agent = self.agents[(action_index * deliveries_per_action + i) % len(self.agents)]
                 request_id = uuid.uuid4().hex
+                target = {
+                    "session_id": agent["session_id"],
+                    "surface_id": agent["surface_id"],
+                    "workspace_id": agent["workspace_id"],
+                }
+                if agent.get("agent", "claude") != "claude":
+                    target["agent"] = agent["agent"]
+                    target["generation"] = agent.get("generation")
                 payload = {
                     "request_id": request_id,
                     "target_version": i + 1,
                     "action": action,
                     "text": f"bench {action} {i} 中文 payload",
-                    "target": {
-                        "session_id": agent["session_id"],
-                        "surface_id": agent["surface_id"],
-                        "workspace_id": agent["workspace_id"],
-                    },
+                    "target": target,
                     "timeout_ms": timeout_ms,
                 }
                 status, data, elapsed = self.control_request(payload, timeout_s=timeout_ms / 1000.0 + 3.0)
                 if status != 200 or not data or data.get("request_id") != request_id:
-                    errors.append({"action": action, "index": i, "status": status,
+                    errors.append({"action": action, "index": i, "agent": agent.get("agent"),
+                                   "status": status,
                                    "error": (data or {}).get("code") or "no_response"})
                     continue
                 if data.get("ok") is True and data.get("status") in ("filled", "submitted"):
-                    results[action].append(elapsed)
+                    results[action].append((agent.get("agent", "claude"), elapsed))
                 else:
-                    errors.append({"action": action, "index": i, "status": status,
+                    errors.append({"action": action, "index": i, "agent": agent.get("agent"),
+                                   "status": status,
                                    "error": data.get("code") or "rejected"})
         summary = {}
         for action in ("fill", "submit"):
-            values = results[action]
+            pairs = results[action]
+            values = [elapsed for _, elapsed in pairs]
             summary[action] = {
                 "n": len(values),
                 "first_ms": round(values[0], 3) if values else None,
@@ -403,13 +480,26 @@ class Bench:
                 "max_ms": round(max(values), 3) if values else None,
                 "min_ms": round(min(values), 3) if values else None,
             }
+            per_agent = {}
+            for agent_name in sorted(set(name for name, _ in pairs)):
+                agent_values = [elapsed for name, elapsed in pairs if name == agent_name]
+                per_agent[agent_name] = {
+                    "n": len(agent_values),
+                    "p50_ms": round(statistics.median(agent_values), 3),
+                    "p95_ms": round(p95(agent_values), 3),
+                    "max_ms": round(max(agent_values), 3),
+                }
+            summary.setdefault("by_agent", {})[action] = per_agent
         summary["errors"] = errors
+        summary["by_agent_errors"] = by_agent_errors
         summary["losses"] = len(errors)
         return summary
 
     def run_sessions(self, sessions: int) -> dict:
         # Fresh hub per session-count run.
         self.setup_state()
+        if getattr(self.args, "mixed", False):
+            self.setup_agent_secrets()
         startup_ms = self.start_hub()
         t_agents = time.monotonic()
         self.spawn_agents(sessions)
@@ -593,6 +683,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--hub-script", default=None)
     parser.add_argument("--go-binary", default=None)
     parser.add_argument("--sessions", type=int, nargs="+", default=[10])
+    parser.add_argument("--mixed", action="store_true",
+                        help="mix Claude and verified Pi/OMP agent sessions (Go backend only; count 10 -> 6 Claude + 2 Pi + 2 OMP)")
     parser.add_argument("--warmup-s", type=float, default=60.0)
     parser.add_argument("--duration-s", type=float, default=600.0)
     parser.add_argument("--deliveries", type=int, default=100,
@@ -605,6 +697,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--out", default=None)
     parser.add_argument("--keep", action="store_true")
     args = parser.parse_args(argv)
+    if args.mixed and (args.backend != "go" or args.original):
+        parser.error("--mixed requires --backend go without --original")
 
     report = {
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
@@ -633,6 +727,7 @@ def main(argv: list[str]) -> int:
             "poll_wait_ms": args.poll_wait_ms,
             "rounds": args.rounds,
             "churn_s": args.churn_s,
+            "mixed": args.mixed,
         },
         "runs": [],
     }

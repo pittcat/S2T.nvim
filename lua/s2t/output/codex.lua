@@ -2,11 +2,70 @@ local M = {}
 
 M.name = "codex"
 M.agent = "codex"
-M.probed_version = "0.177.4"
+M.probed_version = "0.179.0"
 M.supported = false
 M.fill_supported = false
 M.submit_supported = false
-M.reason = "U1 blocked: Codex CLI 0.177.4 `codex queue` starts a turn even with an unsent composer draft, has no fill-only/composer API, no state guard or matching receipt; see docs/cmux-compatibility.md"
+M.send_only_supported = false
+M.send_only_default = false
+M.reason = "Codex support dropped (CLI 0.179.0): no composer draft/fill/guard API; shared app-server turn/start and thread/queue/add start a new turn even with an existing draft, `codex queue --message` puts text in process argv and returns only a queued id without a matched action receipt, and thread identity is not continuously bound to the cmux surface; see tests/e2e/codex.md"
+
+--- Unsupported verdicts by verified Codex CLI version (U1/U5 evidence table).
+M.blocked_versions = {
+  ["0.179.0"] = {
+    evidence = "real TUI + app-server + hooks; queue argv; no composer API",
+    reason = M.reason,
+  },
+  ["0.177.4"] = {
+    evidence = "historical real TUI: queue starts a new turn while draft remains",
+    reason = "Codex support dropped (CLI 0.177.4): `codex queue` starts a new turn even with an unsent draft, no fill/composer API, no matched receipt",
+  },
+  ["0.160.0"] = {
+    evidence = "CLI help and app-server schema: queue --message only; 167 methods with no composer API",
+    reason = "Codex support dropped (CLI 0.160.0): `queue --message` conveys text via process args; schema exposes no composer read/fill/submit API",
+  },
+}
+
+--- Decide the exposed actions for a version and available identity evidence.
+--- Every verified Codex version is unsupported; unknown versions and missing thread
+--- mapping are refused separately so diagnostics/tests cannot rely on command
+--- exit codes or PID/title guesses.
+--- @param version string|nil
+--- @param opts table|nil { thread_mapping = boolean }
+--- @return table
+function M.version_capabilities(version, opts)
+  opts = opts or {}
+  if type(version) ~= "string" or version == "" then
+    return {
+      supported = false, fill = false, submit = false, send_only = false,
+      code = "version_unknown",
+      reason = "Codex 客户端版本缺失或未知；仅保留诊断与复制",
+    }
+  end
+  local normalized = version:match("(%d+%.%d+%.%d+)") or version
+  local entry = M.blocked_versions[normalized]
+  if not entry then
+    return {
+      supported = false, fill = false, submit = false, send_only = false,
+      code = "version_unverified",
+      reason = "未验证的 Codex CLI 版本 " .. tostring(version) .. "；仅保留诊断与复制",
+    }
+  end
+  if opts.thread_mapping ~= true then
+    return {
+      supported = false, fill = false, submit = false, send_only = false,
+      code = "missing_thread_mapping",
+      reason = "缺少与当前 TUI 视图持续绑定的线程映射；仅保留诊断与复制",
+      evidence = entry.evidence,
+    }
+  end
+  return {
+    supported = false, fill = false, submit = false, send_only = false,
+    code = "unsupported_channel",
+    reason = entry.reason,
+    evidence = entry.evidence,
+  }
+end
 
 local ENV_KEYS = {
   CMUX_SURFACE_ID = true,
@@ -46,8 +105,15 @@ local SKIP_SUBCOMMANDS = {
   ["help"] = true,
 }
 
+local function ps_env_command(pid)
+  if vim.fn.has("mac") == 1 then
+    return { "ps", "-E", "-ww", "-p", tostring(pid) }
+  end
+  return { "ps", "eww", "-p", tostring(pid) }
+end
+
 local function read_env_tokens(pid)
-  local ok, obj = pcall(vim.system, { "ps", "eww", "-p", tostring(pid) }, { text = true, timeout = 1000 })
+  local ok, obj = pcall(vim.system, ps_env_command(pid), { text = true, timeout = 1000 })
   if not ok or not obj then
     return nil
   end
@@ -141,7 +207,7 @@ function M.discover_sessions(opts)
   return { ok = true, sessions = sessions }
 end
 
---- Delivery is intentionally disabled until U1's receiver conditions are met.
+--- Delivery is permanently disabled: Codex support is dropped.
 ---@param req table
 ---@param cb fun(result: table)
 function M.request(req, cb)

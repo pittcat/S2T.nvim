@@ -67,6 +67,9 @@ local function normalize_binding_fields(candidate)
     workspace_id = candidate.workspace_id,
     session_id = candidate.session_id,
     agent = candidate.agent or candidate.kind,
+    generation = candidate.generation,
+    actions = type(candidate.actions) == "table" and copy(candidate.actions) or nil,
+    capability_reason = candidate.capability_reason,
     workspace_title = candidate.workspace_title,
     surface_title = candidate.surface_title,
     short_id = candidate.short_id,
@@ -501,7 +504,7 @@ local function live_discovery(opts)
   return { ok = any_ok, sessions = sessions }
 end
 
---- List candidate Claude Code / Codex terminals, including hidden targets
+--- List candidate Claude Code / Pi / OMP terminals (plus diagnostic-only Codex rows), including hidden targets
 --- marked with a reason; browser surfaces and the caller's own terminal are
 --- excluded.
 function M.list_candidates(opts, cb)
@@ -549,6 +552,9 @@ function M.list_candidates(opts, cb)
           candidate.session_name = session.name
           candidate.session_status = session.status
           candidate.session_pid = session.pid
+          candidate.generation = session.generation
+          candidate.actions = type(session.actions) == "table" and copy(session.actions) or nil
+          candidate.capability_reason = session.capability_reason
         else
           candidate.agent = candidate.agent or "unknown"
           candidate.session_id = nil
@@ -572,6 +578,51 @@ function M.list_candidates(opts, cb)
       local ok_rm, receiver_manager = pcall(require, "s2t.output.receiver_manager")
       if ok_rm and receiver_manager and type(receiver_manager.readiness_for_target) == "function" then
         local settings = receiver_manager.settings()
+        local inspect_sessions = type(inspect) == "table" and type(inspect.sessions) == "table"
+          and inspect.sessions or {}
+        local existing = {}
+        for _, candidate in ipairs(candidates) do
+          existing[candidate.surface_id] = candidate
+        end
+        local raw_by_id = {}
+        for _, raw_target in ipairs(raw) do
+          raw_by_id[raw_target.surface_id] = raw_target
+        end
+        local self_surface = opts.self_surface_id or res.parsed.caller_surface_id or vim.env.CMUX_SURFACE_ID
+        local exclude = opts.exclude_surface_ids or {}
+        -- Merge targets registered in the shared Hub even when local process
+        -- discovery (Claude/Codex only) has no session for that surface. This
+        -- is how Pi/OMP sessions appear in the selector; old/Claude-only hubs
+        -- simply return Claude sessions and do not add new candidates.
+        for _, session in ipairs(inspect_sessions) do
+          if type(session) == "table" and type(session.surface_id) == "string" then
+            local sid = session.surface_id
+            local candidate = existing[sid]
+            if not candidate then
+              local raw_target = raw_by_id[sid]
+              if raw_target and raw_target.surface_type ~= "browser"
+                and sid ~= self_surface and not exclude[sid] then
+                candidate = copy(raw_target)
+                candidate.agent = session.agent or "claude"
+                candidate.session_id = session.session_id
+                candidate.session_name = session.name
+                candidate.session_status = session.status or "connected"
+                candidate.session_pid = session.pid
+                candidate.available = raw_target.surface_type == "terminal"
+                candidate.visible = raw_target.visible == true
+                candidate.reason = raw_target.hidden_reason
+                candidate.require_reselect = false
+                candidates[#candidates + 1] = candidate
+                existing[sid] = candidate
+              end
+            elseif candidate.session_id == nil and session.session_id then
+              candidate.agent = session.agent or candidate.agent
+              candidate.session_id = session.session_id
+              candidate.session_name = session.name
+              candidate.session_pid = session.pid
+            end
+          end
+        end
         for _, candidate in ipairs(candidates) do
           local readiness = receiver_manager.readiness_for_target(inspect or {}, candidate, settings)
           local display = receiver_manager.display_readiness(readiness, {
@@ -587,11 +638,33 @@ function M.list_candidates(opts, cb)
           candidate.delivery_status_text = display.status_text
           candidate.delivery_reason = display.reason
           candidate.delivery_next_step = display.next_step
+          if readiness.actions ~= nil then
+            candidate.actions = copy(readiness.actions)
+          end
+          if readiness.generation ~= nil then
+            candidate.generation = readiness.generation
+          end
+          if readiness.capability_reason ~= nil then
+            candidate.capability_reason = readiness.capability_reason
+          end
+          if readiness.session then
+            local hs = readiness.session
+            if hs.agent ~= nil and hs.agent ~= "" then
+              candidate.agent = hs.agent
+            end
+            if hs.session_id ~= nil then
+              candidate.session_id = hs.session_id
+            end
+            if hs.pid ~= nil then
+              candidate.session_pid = hs.pid
+            end
+          end
         end
         base.receiver_status = inspect and inspect.status or nil
         base.receiver_status_text = inspect and receiver_manager.status_text(inspect.status) or nil
         base.receiver_reason = inspect and inspect.reason or nil
         base.receiver_next_step = inspect and inspect.next_step or nil
+        base.receiver_capabilities = inspect and inspect.capabilities or nil
       end
       cb(base)
     end
@@ -613,6 +686,183 @@ function M.list_candidates(opts, cb)
       }, apply_receiver)
     else
       apply_receiver({ status = "unconfigured", sessions = {}, reason = "manager_unavailable" })
+    end
+  end)
+end
+
+--- Re-validate a frozen target selection immediately before delivery:
+--- checks fresh cmux topology/visibility and Hub session identity/generation
+--- without focusing or flashing. Returns { ok, status, reason, actions,
+--- generation, session, target }.
+function M.revalidate(target_snapshot, opts, cb)
+  if type(opts) == "function" then
+    cb = opts
+    opts = {}
+  end
+  opts = opts or {}
+  cb = cb or function() end
+  if type(target_snapshot) ~= "table" or type(target_snapshot.surface_id) ~= "string" then
+    vim.schedule(function()
+      cb({ ok = false, status = "error", reason = "invalid_target" })
+    end)
+    return
+  end
+  local preview_opts = vim.tbl_extend("force", {}, opts.preview_opts or {})
+  preview_opts.flash = false
+  M.preview(target_snapshot, preview_opts, function(res)
+    if not res or res.status ~= "ok" or res.visible ~= true then
+      local status = (res and res.status) or "error"
+      local reason = (res and (res.reason or res.status)) or "preview_failed"
+      cb({
+        ok = false,
+        status = status,
+        reason = reason,
+        preview = res,
+        target = copy(target_snapshot),
+      })
+      return
+    end
+    local fresh = res.target or target_snapshot
+    if fresh.surface_id ~= target_snapshot.surface_id
+      or (fresh.workspace_id ~= nil and target_snapshot.workspace_id ~= nil
+        and fresh.workspace_id ~= target_snapshot.workspace_id) then
+      cb({
+        ok = false,
+        status = "identity_changed",
+        reason = "target_changed",
+        preview = res,
+        target = copy(fresh),
+      })
+      return
+    end
+
+    local function handle_inspect(inspect)
+      local ok_rm, receiver_manager = pcall(require, "s2t.output.receiver_manager")
+      if not ok_rm or type(receiver_manager) ~= "table"
+        or type(receiver_manager.readiness_for_target) ~= "function" then
+        cb({
+          ok = false,
+          status = "unregistered",
+          reason = "manager_unavailable",
+          preview = res,
+          target = copy(fresh),
+        })
+        return
+      end
+      local settings = receiver_manager.settings()
+      local readiness_target = copy(target_snapshot)
+      readiness_target.visible = true
+      local readiness = receiver_manager.readiness_for_target(inspect or {}, readiness_target, settings)
+      if readiness.status ~= "connected" or readiness.receiver_ready ~= true then
+        cb({
+          ok = false,
+          status = readiness.status or "unregistered",
+          reason = readiness.reason or readiness.status or "not_connected",
+          preview = res,
+          target = copy(fresh),
+          readiness = readiness,
+        })
+        return
+      end
+      local sess = readiness.session or {}
+      local snap_agent = target_snapshot.agent or target_snapshot.kind
+      local sess_agent = sess.agent
+      if snap_agent ~= nil and snap_agent ~= "" and sess_agent ~= nil and sess_agent ~= ""
+        and snap_agent ~= sess_agent then
+        cb({
+          ok = false,
+          status = "identity_stale",
+          reason = "agent_changed",
+          preview = res,
+          target = copy(fresh),
+          readiness = readiness,
+        })
+        return
+      end
+      local snap_sid = target_snapshot.session_id
+      if snap_sid == nil or snap_sid == "" or (sess.session_id ~= nil and snap_sid ~= sess.session_id) then
+        cb({
+          ok = false,
+          status = "identity_stale",
+          reason = "session_changed",
+          preview = res,
+          target = copy(fresh),
+          readiness = readiness,
+        })
+        return
+      end
+      local effective_agent = snap_agent
+      if effective_agent == nil or effective_agent == "" then
+        effective_agent = sess_agent or "claude"
+      end
+      local snap_gen = target_snapshot.generation
+      local ready_gen = readiness.generation
+      if ready_gen ~= nil then
+        if snap_gen ~= nil and tostring(snap_gen) ~= tostring(ready_gen) then
+          cb({
+            ok = false,
+            status = "identity_stale",
+            reason = "generation_changed",
+            preview = res,
+            target = copy(fresh),
+            readiness = readiness,
+          })
+          return
+        end
+        if snap_gen == nil and effective_agent ~= "claude" then
+          cb({
+            ok = false,
+            status = "identity_stale",
+            reason = "generation_missing",
+            preview = res,
+            target = copy(fresh),
+            readiness = readiness,
+          })
+          return
+        end
+      elseif snap_gen ~= nil or effective_agent ~= "claude" then
+        cb({
+          ok = false,
+          status = "identity_stale",
+          reason = "generation_missing",
+          preview = res,
+          target = copy(fresh),
+          readiness = readiness,
+        })
+        return
+      end
+      cb({
+        ok = true,
+        status = "ok",
+        reason = "ok",
+        target = copy(fresh),
+        actions = copy(readiness.actions),
+        generation = ready_gen ~= nil and ready_gen or snap_gen,
+        capability_reason = readiness.capability_reason,
+        readiness = readiness,
+        session = copy(sess),
+        preview = res,
+      })
+    end
+
+    if opts.receiver_inspect ~= nil then
+      if type(opts.receiver_inspect) == "function" then
+        opts.receiver_inspect(handle_inspect)
+      else
+        vim.schedule(function()
+          handle_inspect(opts.receiver_inspect)
+        end)
+      end
+      return
+    end
+    local ok_rm, receiver_manager = pcall(require, "s2t.output.receiver_manager")
+    if ok_rm and receiver_manager then
+      receiver_manager.inspect({
+        timeout_ms = opts.receiver_timeout_ms,
+        status_timeout_ms = opts.receiver_status_timeout_ms,
+      }, handle_inspect)
+    else
+      handle_inspect({ status = "unconfigured", sessions = {}, reason = "manager_unavailable" })
     end
   end)
 end

@@ -293,7 +293,10 @@ def pid_uid(pid: int) -> int | None:
 
 def ps_env_identity(pid: int) -> dict:
     """Return only the cmux identity environment values, never other env."""
-    out = ps_run(["/bin/ps", "eww", "-p", str(pid)], timeout=1.5)
+    if sys.platform == "darwin":
+        out = ps_run(["/bin/ps", "-E", "-ww", "-p", str(pid)], timeout=1.5)
+    else:
+        out = ps_run(["/bin/ps", "eww", "-p", str(pid)], timeout=1.5)
     wanted = {"CMUX_SURFACE_ID", "CMUX_WORKSPACE_ID", "CMUX_TAB_ID"}
     found = {}
     for token in out.split():

@@ -673,6 +673,163 @@ target.list_candidates = orig_list_candidates
 package.loaded["fzf-lua"] = had_fzf
 target.reset()
 
+-- 10. Hub-registered Pi/OMP merge, action gating, and pre-send revalidation.
+support.configure({
+  output = {
+    cmux = {
+      enabled = true,
+      cli = support.root .. "/missing-cmux-cli",
+      dispatch_timeout_ms = 3000,
+      claude_receiver = { state_file = support.root .. "/missing-receiver-state.json" },
+    },
+  },
+})
+local local_claude_sessions = {
+  { agent = "claude", surface_id = ids.claude1, session_id = "sess-c1", status = "idle" },
+  { agent = "claude", surface_id = ids.claude2, session_id = "sess-c2", status = "idle" },
+}
+local multi_caps = { "signed_auth", "long_poll", "drain", "challenge", "multi_agent_v1" }
+local hub_pi_session = {
+  session_id = "native-pi-1", surface_id = ids.hidden, workspace_id = ws_hidden,
+  agent = "pi", generation = 9, actions = { "fill", "submit" }, live = true,
+  capability_reason = nil,
+}
+local merged = candidates_by_id(await(function(cb)
+  target.list_candidates({
+    parsed = parsed, sessions = local_claude_sessions, force = true,
+    receiver_inspect = {
+      status = "verified", capabilities = multi_caps,
+      sessions = { hub_pi_session },
+    },
+  }, cb)
+end))
+support.truthy(merged[ids.hidden] ~= nil, "hub-registered pi target merged into candidates")
+support.eq(merged[ids.hidden].agent, "pi", "merged candidate agent from hub")
+support.eq(merged[ids.hidden].session_id, "native-pi-1", "merged candidate native session id")
+support.eq(merged[ids.hidden].generation, 9, "merged candidate generation")
+support.eq(merged[ids.hidden].receiver_status, "connected", "merged pi target connected")
+support.eq(merged[ids.hidden].actions.fill, true, "merged pi fill action")
+support.eq(merged[ids.hidden].actions.submit, true, "merged pi submit action")
+support.eq(merged[ids.hidden].delivery_status, "hidden", "hidden merged target still blocked for delivery")
+
+-- Capability-blocked session is not connected and carries reason/actions false.
+local function list_hub_only(inspect_fixture)
+  return candidates_by_id(await(function(cb)
+    target.list_candidates({
+      parsed = parsed, sessions = local_claude_sessions, force = true,
+      receiver_inspect = inspect_fixture,
+    }, cb)
+  end))
+end
+local blocked = list_hub_only({
+  status = "verified", capabilities = multi_caps,
+  sessions = {
+    { session_id = "native-pi-blocked", surface_id = ids.hidden, workspace_id = ws_hidden,
+      agent = "pi", generation = 3, actions = {}, capability_reason = "client_version_unverified",
+      live = true },
+  },
+})
+support.eq(blocked[ids.hidden].receiver_status, "capability_blocked", "verified pi with no actions blocked")
+support.eq(blocked[ids.hidden].receiver_ready, false, "capability_blocked not ready")
+support.eq(blocked[ids.hidden].actions.fill, false, "blocked fill false")
+support.eq(blocked[ids.hidden].capability_reason, "client_version_unverified", "blocked reason preserved")
+support.truthy(tostring(blocked[ids.hidden].delivery_reason):find("unverified", 1, true) ~= nil,
+  "blocked delivery reason exposes capability reason")
+-- Old/Claude-only hub (no multi_agent capability) cannot open Pi actions.
+local no_cap = list_hub_only({
+  status = "verified", capabilities = { "signed_auth", "long_poll", "drain", "challenge" },
+  sessions = {
+    { session_id = "native-pi-oldhub", surface_id = ids.hidden, workspace_id = ws_hidden,
+      agent = "pi", generation = 3, actions = { "fill", "submit" }, live = true },
+  },
+})
+support.eq(no_cap[ids.hidden].receiver_status, "capability_blocked", "old hub blocks non-claude actions")
+support.eq(no_cap[ids.hidden].capability_reason, "hub_multi_agent_unsupported", "old hub reason")
+
+-- Revalidate success/identity change/hidden using frozen snapshot + fresh inspect.
+local snap_pi = {
+  surface_id = ids.claude1, workspace_id = ws_c1, session_id = "native-pi-1",
+  agent = "pi", generation = 9, version = 1, label = "S2T.nvim · Claude Code · cccc0001",
+}
+local function revalidate_with(inspect_fixture, snapshot_override)
+  return await(function(cb)
+    target.revalidate(snapshot_override or snap_pi, {
+      preview_opts = { parsed = parsed, flash = false },
+      receiver_inspect = inspect_fixture,
+    }, cb)
+  end)
+end
+local ok_reval = revalidate_with({
+  status = "verified", capabilities = multi_caps, sessions = {
+    { session_id = "native-pi-1", surface_id = ids.claude1, workspace_id = ws_c1,
+      agent = "pi", generation = 9, actions = { "fill", "submit" }, live = true },
+  },
+})
+support.eq(ok_reval.ok, true, "revalidate ok for unchanged identity")
+support.eq(ok_reval.actions.fill, true, "revalidate returns fill action")
+support.eq(ok_reval.actions.submit, true, "revalidate returns submit action")
+support.eq(ok_reval.generation, 9, "revalidate returns generation")
+local gen_changed = revalidate_with({
+  status = "verified", capabilities = multi_caps, sessions = {
+    { session_id = "native-pi-1", surface_id = ids.claude1, workspace_id = ws_c1,
+      agent = "pi", generation = 10, actions = { "fill", "submit" }, live = true },
+  },
+})
+support.eq(gen_changed.ok, false, "revalidate rejects generation change")
+support.eq(gen_changed.status, "identity_stale", "generation change identity_stale")
+support.eq(gen_changed.reason, "generation_changed", "generation change reason")
+local rm = require("s2t.output.receiver_manager")
+local ready_ok = rm.readiness_for_target({
+  status = "verified", capabilities = multi_caps, sessions = {
+    { session_id = "native-pi-1", surface_id = ids.claude1, workspace_id = ws_c1,
+      agent = "pi", generation = 9, actions = { "fill", "submit" }, live = true },
+  },
+}, snap_pi)
+support.eq(ready_ok.status, "connected", "readiness connected for matching generation")
+local ready_gen = rm.readiness_for_target({
+  status = "verified", capabilities = multi_caps, sessions = {
+    { session_id = "native-pi-1", surface_id = ids.claude1, workspace_id = ws_c1,
+      agent = "pi", generation = 10, actions = { "fill", "submit" }, live = true },
+  },
+}, snap_pi)
+support.eq(ready_gen.status, "identity_stale", "readiness rejects stale generation")
+support.eq(ready_gen.reason, "generation_changed", "readiness generation_changed reason")
+support.eq(ready_gen.receiver_ready, false, "readiness stale not sendable")
+local ready_other_agent = rm.readiness_for_target({
+  status = "verified", capabilities = multi_caps, sessions = {
+    { session_id = "native-pi-1", surface_id = ids.claude1, workspace_id = ws_c1,
+      agent = "omp", generation = 10, actions = { "fill", "submit" }, live = true },
+  },
+}, snap_pi)
+support.truthy(ready_other_agent.status ~= "connected", "different agent not connected")
+support.truthy(ready_other_agent.reason ~= "generation_changed",
+  "different agent not misclassified as generation change")
+local ready_dead_gen = rm.readiness_for_target({
+  status = "verified", capabilities = multi_caps, sessions = {
+    { session_id = "native-pi-1", surface_id = ids.claude1, workspace_id = ws_c1,
+      agent = "pi", generation = 10, actions = { "fill", "submit" }, live = false },
+  },
+}, snap_pi)
+support.eq(ready_dead_gen.status, "identity_stale", "dead stale generation stale status")
+support.eq(ready_dead_gen.reason, "generation_changed", "dead stale generation reason")
+local cap_blocked_reval = revalidate_with({
+  status = "verified", capabilities = multi_caps, sessions = {
+    { session_id = "native-pi-1", surface_id = ids.claude1, workspace_id = ws_c1,
+      agent = "pi", generation = 9, actions = {}, capability_reason = "client_version_unverified",
+      live = true },
+  },
+})
+support.eq(cap_blocked_reval.ok, false, "revalidate rejects blocked capability")
+support.eq(cap_blocked_reval.status, "capability_blocked", "revalidate blocked status")
+local hidden_snap = vim.deepcopy(snap_pi)
+hidden_snap.surface_id = ids.hidden
+hidden_snap.workspace_id = ws_hidden
+local hidden_reval = revalidate_with({
+  status = "verified", capabilities = multi_caps, sessions = {},
+}, hidden_snap)
+support.eq(hidden_reval.ok, false, "revalidate rejects hidden target")
+support.eq(hidden_reval.status, "hidden", "revalidate hidden status")
+
 -- Clean up tabs.
 for _, t in ipairs({ tab3, tab1, tab2 }) do
   if vim.api.nvim_tabpage_is_valid(t) then

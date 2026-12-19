@@ -17,9 +17,10 @@ S2T.nvim 的 Vim 帮助文件位于 `doc/s2t.txt`。
 - `:S2TPolish`：执行 DeepSeek 处理流程
 - `:S2TLogs`：查看日志列表
 - `:S2TConfig`：打开凭证文件
-- `:S2TTarget` / `:S2TTargetInfo` / `:S2TTargetClear`：为当前 Tabpage 绑定、查看或清除 cmux Claude Code 目标（需 `output.cmux.enabled = true`）
+- `:S2TTarget` / `:S2TTargetInfo` / `:S2TTargetClear`：为当前 Tabpage 绑定、查看或清除 cmux Agent 目标（需 `output.cmux.enabled = true`）
 - `:S2TDoctor`：只读的 receiver/cmux 诊断
 - `:S2TClaudeInstall` / `:S2TClaudeUpdate` / `:S2TClaudeRotate` / `:S2TClaudeUninstall`：管理用户级 Claude 接收端插件
+- `:S2TPiInstall` / `:S2TPiUninstall` / `:S2TOmpInstall` / `:S2TOmpUninstall`：安装或停用/移除 Pi/OMP 接收扩展（需要 Go Hub）
 - `:S2TDebugOn` / `:S2TDebugOff`：调试日志开关
 - `:S2TTraceOn` / `:S2TTraceOff`：Trace 日志开关
 

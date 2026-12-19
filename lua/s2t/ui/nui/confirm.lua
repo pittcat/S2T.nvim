@@ -20,9 +20,62 @@ local STATE_LABELS = {
   sending = "发送中",
   filled = "已填入",
   submitted = "已提交",
+  accepted = "已受理待核对",
   unknown = "结果未知",
   failed = "失败",
 }
+
+local function normalize_actions(raw)
+  if type(raw) ~= "table" then
+    return nil
+  end
+  local out = { fill = false, submit = false }
+  for k, v in pairs(raw) do
+    if type(k) == "number" and type(v) == "string" then
+      if v == "fill" or v == "submit" then
+        out[v] = true
+      end
+    elseif (k == "fill" or k == "submit") and v == true then
+      out[k] = true
+    end
+  end
+  return out
+end
+
+local function target_action_info(target)
+  if type(target) == "table" then
+    local norm = normalize_actions(target.actions)
+    if norm then
+      if not norm.fill and not norm.submit then
+        local reason = target.capability_reason
+          or target.blocked_reason
+          or target.reason
+          or "no_verified_action"
+        return norm, reason
+      end
+      return norm, nil
+    end
+  end
+  -- Legacy targets without a capability table keep the original both-actions
+  -- behavior; Hub/introspection paths always populate actions explicitly.
+  return { fill = true, submit = true }, nil
+end
+
+local function target_action_allowed(target, action)
+  local actions, reason = target_action_info(target)
+  return actions[action] == true, reason
+end
+
+local function short_session(value)
+  if type(value) ~= "string" or value == "" then
+    return ""
+  end
+  local compact = value:gsub("[^%w]", "")
+  if #compact > 8 then
+    return compact:sub(1, 8)
+  end
+  return compact
+end
 
 local function stop_timer(timer)
   if timer and not timer:is_closing() then
@@ -197,6 +250,47 @@ function M._open_remote(opts, remote)
     return cmux_mod.format_label(target)
   end
 
+  local function target_summary(target)
+    local base = label_for(target)
+    if type(target) ~= "table" then
+      return base
+    end
+    local agent = target.agent or target.kind
+    local parts = { base }
+    if type(agent) == "string" and agent ~= "" then
+      parts[#parts + 1] = agent
+    end
+    local sid = short_session(target.session_id)
+    if sid ~= "" then
+      parts[#parts + 1] = sid
+    end
+    return table.concat(parts, " · ")
+  end
+
+  local function actions_bottom_hint(target)
+    local actions, why = target_action_info(target)
+    local submit_hint = actions.submit and "Enter 提交" or "Enter 提交不可用"
+    local fill_hint = actions.fill and "C-s 填入" or "C-s 填入不可用"
+    if not actions.submit and not actions.fill then
+      local reason = tostring(why or "no_verified_action")
+      if #reason > 24 then
+        reason = reason:sub(1, 24) .. "…"
+      end
+      return " 仅诊断（动作已禁用：" .. reason .. "） | Tab 切换目标 | f 重闪 | y 复制 | p 润色 | q 取消 "
+    end
+    local parts = { submit_hint, fill_hint, "Tab 切换目标", "f 重闪", "y 复制", "p 润色", "q 取消" }
+    if (not actions.submit or not actions.fill) and why then
+      local reason = tostring(why)
+      if #reason > 24 then
+        reason = reason:sub(1, 24) .. "…"
+      end
+      submit_hint = actions.submit and "Enter 提交" or ("Enter 提交不可用(" .. reason .. ")")
+      fill_hint = actions.fill and "C-s 填入" or ("C-s 填入不可用(" .. reason .. ")")
+      parts[1], parts[2] = submit_hint, fill_hint
+    end
+    return " " .. table.concat(parts, " | ") .. " "
+  end
+
   local function marker_for(info)
     if not info then
       return ""
@@ -226,13 +320,15 @@ function M._open_remote(opts, remote)
     if not popup then
       return
     end
-    local label = label_for(selected_target)
     local state_label = STATE_LABELS[state] or state
-    border_top = string.format(" %s | %s%s ", state_label, label, marker_for(target_info))
+    border_top = string.format(" %s | %s%s ", state_label, target_summary(selected_target),
+      marker_for(target_info))
     if state == "pending" then
-      border_bottom = " Enter 提交 | C-s 填入 | Tab 切换目标 | f 重闪 | y 复制 | p 润色 | q 取消 "
+      border_bottom = actions_bottom_hint(selected_target)
     elseif state == "sending" then
       border_bottom = " 正在发送，等待接收端回执；请勿重复确认或改投目标 "
+    elseif state == "accepted" then
+      border_bottom = " 已受理待核对：请先核对接收端，禁止自动重发；编辑正文后可重新确认 "
     elseif state == "unknown" then
       border_bottom = " 结果未知：请先核对接收端，禁止自动重试；编辑正文后可重新确认 "
     elseif state == "failed" then
@@ -361,7 +457,7 @@ function M._open_remote(opts, remote)
       end
       if not res or not res.ok or type(res.candidates) ~= "table" or #res.candidates == 0 then
         pending_tab_presses = 0
-        notify.warn("没有可切换的 Claude Code / Codex 目标")
+        notify.warn("没有可切换的 Claude Code / Pi / OMP 目标")
         return
       end
       candidates = res.candidates
@@ -401,9 +497,11 @@ function M._open_remote(opts, remote)
     if not is_alive() then
       return
     end
-    if state == "sending" or state == "unknown" then
+    if state == "sending" or state == "unknown" or state == "accepted" then
       if state == "sending" then
         notify.warn("发送进行中，禁止切换目标")
+      elseif state == "accepted" then
+        notify.warn("已受理待核对，请先核对接收端或编辑正文后再操作")
       else
         notify.warn("结果未知，请先核对接收端或编辑正文后再操作")
       end
@@ -418,7 +516,7 @@ function M._open_remote(opts, remote)
       return
     end
     if #candidates == 0 then
-      notify.warn("没有可切换的 Claude Code / Codex 目标")
+      notify.warn("没有可切换的 Claude Code / Pi / OMP / Codex 目标")
       return
     end
     local idx = 0
@@ -444,7 +542,7 @@ function M._open_remote(opts, remote)
 
   local function on_buf_changed()
     vim.schedule(function()
-      if not is_alive() or state ~= "unknown" then
+      if not is_alive() or (state ~= "unknown" and state ~= "accepted") then
         return
       end
       local current = read_text()
@@ -472,6 +570,10 @@ function M._open_remote(opts, remote)
     end
     if state == "sending" then
       notify.warn("提交进行中，已屏蔽重复确认")
+      return
+    end
+    if state == "accepted" then
+      notify.warn("目标已受理待核对，请先核对接收端；禁止自动重发")
       return
     end
     if state == "unknown" then
@@ -507,6 +609,16 @@ function M._open_remote(opts, remote)
       notify.error("S2T 发送失败：" .. tostring(message or code or "文本无效"))
       return
     end
+    local cached_allowed, cached_reason = target_action_allowed(selected_target, action)
+    if not cached_allowed then
+      local why = cached_reason == "no_verified_action"
+        and "版本或能力未验证，动作已禁用"
+        or tostring(cached_reason or "目标不支持该动作")
+      finish_failure("动作不可用：" .. why)
+      notify.error("S2T 当前目标不支持该动作，已停止发送：" .. why
+        .. "；正文与目标已保留，可复制或重选目标")
+      return
+    end
 
     local snapshot_text = final_text
     local snapshot_target = vim.deepcopy(selected_target)
@@ -515,55 +627,123 @@ function M._open_remote(opts, remote)
     set_modifiable(false)
     update_border()
 
-    local ack = need_ack_unknown
-    local handle = dispatch_mod.request({
-      target = snapshot_target,
-      action = action,
-      text = snapshot_text,
-      tabpage = tabpage,
-      timeout_ms = remote.timeout_ms,
-      transport = remote.transport,
-      adapter = remote.adapter,
-      acknowledge_unknown = ack,
-    }, function(result)
-      if result and (result.status == "filled" or result.status == "submitted" or result.ok) then
-        if ack then
+    local function dispatch_request()
+      local ack = need_ack_unknown
+      local handle = dispatch_mod.request({
+        target = snapshot_target,
+        action = action,
+        text = snapshot_text,
+        tabpage = tabpage,
+        timeout_ms = remote.timeout_ms,
+        transport = remote.transport,
+        adapter = remote.adapter,
+        acknowledge_unknown = ack,
+      }, function(result)
+        if result and (result.status == "filled" or result.status == "submitted"
+          or (result.ok == true and result.status ~= "accepted" and result.status ~= "unknown")) then
+          if ack then
+            need_ack_unknown = false
+          end
+          state = result.status == "submitted" and "submitted" or "filled"
+          failure_reason = nil
+          update_border()
+          if remote.on_result then
+            pcall(remote.on_result, result, action, snapshot_text)
+          end
+          notify.info(state == "filled" and "S2T 已填入目标" or "S2T 已提交到目标")
+          close_ui()
+          if not (target_info and (target_info.status == "hidden" or target_info.visible == false)) then
+            pcall(target_mod.preview, snapshot_target, { flash = true }, function() end)
+          end
+        elseif result and result.status == "accepted" then
+          state = "accepted"
+          failure_reason = result.message or "目标已受理但未确认完成，请先核对接收端；禁止自动重发"
+          unknown_text = snapshot_text
           need_ack_unknown = false
+          set_modifiable(true)
+          update_border()
+          notify.warn(string.format("S2T 已受理待核对：%s", tostring(failure_reason)))
+          if remote.on_result then
+            pcall(remote.on_result, result, action, snapshot_text)
+          end
+        elseif result and result.status == "unknown" then
+          state = "unknown"
+          failure_reason = result.message or "写入结果未知，请先核对接收端；禁止自动重试"
+          unknown_text = snapshot_text
+          need_ack_unknown = false
+          set_modifiable(true)
+          update_border()
+          notify.warn(string.format("S2T 结果未知：%s", tostring(failure_reason)))
+          if remote.on_result then
+            pcall(remote.on_result, result, action, snapshot_text)
+          end
+        else
+          local msg = result and (result.message or result.code) or "发送失败"
+          finish_failure(msg)
+          notify.error(string.format("S2T 发送失败（%s）：%s", tostring(action), tostring(msg)))
+          if remote.on_result then
+            pcall(remote.on_result, result or { status = "failed", code = "unknown_error" },
+              action, snapshot_text)
+          end
         end
-        state = result.status == "submitted" and "submitted" or "filled"
-        failure_reason = nil
-        update_border()
-        if remote.on_result then
-          pcall(remote.on_result, result, action, snapshot_text)
-        end
-        notify.info(state == "filled" and "S2T 已填入目标" or "S2T 已提交到目标")
-        close_ui()
-        if not (target_info and (target_info.status == "hidden" or target_info.visible == false)) then
-          pcall(target_mod.preview, snapshot_target, { flash = true }, function() end)
-        end
-      elseif result and result.status == "unknown" then
-        state = "unknown"
-        failure_reason = result.message or "写入结果未知，请先核对接收端；禁止自动重试"
-        unknown_text = snapshot_text
+      end)
+      if handle and handle.state == "sending" and ack then
         need_ack_unknown = false
-        set_modifiable(true)
-        update_border()
-        notify.warn(string.format("S2T 结果未知：%s", tostring(failure_reason)))
-        if remote.on_result then
-          pcall(remote.on_result, result, action, snapshot_text)
-        end
-      else
-        local msg = result and (result.message or result.code) or "发送失败"
-        finish_failure(msg)
-        notify.error(string.format("S2T 发送失败（%s）：%s", tostring(action), tostring(msg)))
-        if remote.on_result then
-          pcall(remote.on_result, result or { status = "failed", code = "unknown_error" },
-            action, snapshot_text)
-        end
       end
-    end)
-    if handle and handle.state == "sending" and ack then
-      need_ack_unknown = false
+    end
+
+    if type(target_mod.revalidate) == "function" then
+      target_mod.revalidate(snapshot_target, {
+        preview_opts = remote.preview_opts,
+        receiver_inspect = remote.receiver_inspect,
+      }, function(rv)
+        if not is_alive() or state ~= "sending" then
+          return
+        end
+        if not rv or not rv.ok then
+          local reason_key = rv and (rv.reason or rv.status) or "revalidate_failed"
+          local reason_text = cmux_mod.hidden_reason_text
+            and cmux_mod.hidden_reason_text(reason_key) or tostring(reason_key)
+          if reason_text == reason_key then
+            reason_text = tostring(reason_key)
+          else
+            reason_text = reason_text .. " (" .. tostring(reason_key) .. ")"
+          end
+          finish_failure("目标已变化或不可用：" .. reason_text)
+          notify.error("S2T 目标已变化或不可用，已停止发送：" .. reason_text
+            .. "；正文已保留，请重新预览或重选目标")
+          return
+        end
+        local fresh_actions = rv.actions or selected_target.actions
+        local probe = vim.tbl_extend("force", {}, selected_target, {
+          actions = fresh_actions,
+          capability_reason = rv.capability_reason or selected_target.capability_reason,
+        })
+        local fresh_allowed, fresh_reason = target_action_allowed(probe, action)
+        if not fresh_allowed then
+          local why = fresh_reason == "no_verified_action"
+            and "版本或能力未验证，动作已禁用"
+            or tostring(fresh_reason or "目标不支持该动作")
+          finish_failure("动作不可用：" .. why)
+          notify.error("S2T 目标当前不支持该动作，已停止发送：" .. why .. "；正文已保留")
+          return
+        end
+        if type(fresh_actions) == "table" then
+          selected_target.actions = vim.deepcopy(fresh_actions)
+          snapshot_target.actions = vim.deepcopy(fresh_actions)
+        end
+        if rv.generation ~= nil then
+          selected_target.generation = rv.generation
+          snapshot_target.generation = rv.generation
+        end
+        if rv.capability_reason ~= nil then
+          selected_target.capability_reason = rv.capability_reason
+          snapshot_target.capability_reason = rv.capability_reason
+        end
+        dispatch_request()
+      end)
+    else
+      dispatch_request()
     end
   end
 
@@ -596,6 +776,10 @@ function M._open_remote(opts, remote)
       notify.warn("发送进行中，请等待回执")
       return
     end
+    if state == "accepted" then
+      notify.warn("已受理待核对，请先核对接收端或编辑正文后再润色")
+      return
+    end
     if state == "unknown" then
       notify.warn("结果未知，请先核对接收端或编辑正文后再润色")
       return
@@ -621,8 +805,8 @@ function M._open_remote(opts, remote)
   end
 
   -- Remote mode border shows target and state outside the text body.
-  border_top = string.format(" %s | %s ", STATE_LABELS.pending, label_for(selected_target))
-  border_bottom = " Enter 提交 | C-s 填入 | Tab 切换目标 | f 重闪 | y 复制 | p 润色 | q 取消 "
+  border_top = string.format(" %s | %s ", STATE_LABELS.pending, target_summary(selected_target))
+  border_bottom = actions_bottom_hint(selected_target)
 
   popup = Popup({
     relative = "editor",

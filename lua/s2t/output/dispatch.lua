@@ -97,14 +97,55 @@ function M.validate_text(text)
   return true, nil, nil
 end
 
+--- Normalize a capability action list/map into { fill = bool, submit = bool }.
+--- Accepts {"fill","submit"} arrays or { fill = true, submit = true } maps.
+function M.normalize_actions(raw)
+	if type(raw) ~= "table" then
+		return nil
+	end
+	local out = { fill = false, submit = false }
+	for k, v in pairs(raw) do
+		if type(k) == "number" and type(v) == "string" then
+			if v == "fill" or v == "submit" then
+				out[v] = true
+			end
+		elseif (k == "fill" or k == "submit") and v == true then
+			out[k] = true
+		end
+	end
+	return out
+end
+
+--- Return the action set available for a target and an optional blocking reason.
+--- Targets without an explicit capability table keep legacy Claude behavior;
+--- non-Claude Hub targets always carry the Hub-intersected actions array.
+function M.actions_info(target)
+	local norm = M.normalize_actions(type(target) == "table" and target.actions or nil)
+	if norm then
+		if not norm.fill and not norm.submit then
+			local reason = type(target) == "table"
+				and (target.capability_reason or target.reason or target.blocked_reason)
+				or "no_verified_action"
+			return norm, reason or "no_verified_action"
+		end
+		return norm, nil
+	end
+	return { fill = true, submit = true }, nil
+end
+
+function M.action_allowed(target, action)
+	local actions, reason = M.actions_info(target)
+	return actions[action] == true, reason
+end
+
 function M.adapter_for(target)
-  local agent = target and (target.agent or target.kind)
-  if agent == "claude" then
-    return require("s2t.output.claude")
-  elseif agent == "codex" then
-    return require("s2t.output.codex")
-  end
-  return nil
+	local agent = target and (target.agent or target.kind)
+	if agent == "claude" or agent == "pi" or agent == "omp" then
+		return require("s2t.output.claude")
+	elseif agent == "codex" then
+		return require("s2t.output.codex")
+	end
+	return nil
 end
 
 function M.target_key(target)
@@ -119,6 +160,14 @@ function M.clear_unknown(target)
   if type(target) == "table" then
     unknown_locks[target_key(target)] = nil
   end
+end
+
+function M.is_request_active(request_id)
+  if request_id == nil then
+    return false
+  end
+  local entry = active_by_id[request_id]
+  return entry ~= nil and entry.active == true
 end
 
 function M.get_inflight(target)
@@ -149,18 +198,19 @@ local function is_authorized(opts, target)
 end
 
 local function clean_target(target)
-  return {
-    workspace_id = target.workspace_id,
-    surface_id = target.surface_id,
-    session_id = target.session_id,
-    workspace_title = target.workspace_title,
-    surface_title = target.surface_title,
-    short_id = target.short_id,
-    version = target.version,
-    target_version = target.version,
-    agent = target.agent or target.kind,
-    auth_id = target.auth_id,
-  }
+	return {
+		workspace_id = target.workspace_id,
+		surface_id = target.surface_id,
+		session_id = target.session_id,
+		workspace_title = target.workspace_title,
+		surface_title = target.surface_title,
+		short_id = target.short_id,
+		version = target.version,
+		target_version = target.version,
+		agent = target.agent or target.kind,
+		generation = target.generation,
+		auth_id = target.auth_id,
+	}
 end
 
 local function finish_entry(entry)
@@ -201,43 +251,54 @@ local function complete(entry, result)
   schedule_call(entry.cb, result)
 end
 
+local function mark_review_required(entry, status, code, message)
+	if not entry.active then
+		return
+	end
+	finish_entry(entry)
+	unknown_locks[entry.target_key] = {
+		request_id = entry.request_id,
+		text = entry.text,
+		tabpage = entry.tabpage,
+		target = vim.deepcopy(entry.request.target),
+		code = code,
+		status = status,
+	}
+	local elapsed = 0
+	if entry.started_hrtime then
+		elapsed = math.floor((uv.hrtime() - entry.started_hrtime) / 1e6)
+	end
+	safe_log("warn", status == "accepted" and "request accepted" or "request unknown", {
+		phase = status,
+		latency_ms = elapsed,
+		target = short(entry.target.surface_id),
+		request = short(entry.request_id),
+		action = entry.action,
+		version = entry.target_version,
+		error_code = code,
+		definite = false,
+	})
+	schedule_call(entry.cb, {
+		ok = false,
+		status = status,
+		definite = false,
+		code = code,
+		message = message or (status == "accepted"
+			and "目标已受理但未确认完成，请先核对接收端；禁止自动重发"
+			or "写入结果未知，请先核对接收端；禁止自动重试"),
+		request_id = entry.request_id,
+		target_version = entry.target_version,
+		action = entry.action,
+		elapsed_ms = elapsed,
+	})
+end
+
 local function mark_unknown(entry, code, message)
-  if not entry.active then
-    return
-  end
-  finish_entry(entry)
-  unknown_locks[entry.target_key] = {
-    request_id = entry.request_id,
-    text = entry.text,
-    tabpage = entry.tabpage,
-    target = vim.deepcopy(entry.request.target),
-    code = code,
-  }
-  local elapsed = 0
-  if entry.started_hrtime then
-    elapsed = math.floor((uv.hrtime() - entry.started_hrtime) / 1e6)
-  end
-  safe_log("warn", "request unknown", {
-    phase = "unknown",
-    latency_ms = elapsed,
-    target = short(entry.target.surface_id),
-    request = short(entry.request_id),
-    action = entry.action,
-    version = entry.target_version,
-    error_code = code,
-    definite = false,
-  })
-  schedule_call(entry.cb, {
-    ok = false,
-    status = "unknown",
-    definite = false,
-    code = code or "unknown",
-    message = message or "写入结果未知，请先核对接收端；禁止自动重试",
-    request_id = entry.request_id,
-    target_version = entry.target_version,
-    action = entry.action,
-    elapsed_ms = elapsed,
-  })
+	mark_review_required(entry, "unknown", code or "unknown", message)
+end
+
+local function mark_accepted(entry, code, message)
+	mark_review_required(entry, "accepted", code or "accepted", message)
 end
 
 local function process_receipt(entry, receipt)
@@ -279,30 +340,37 @@ local function process_receipt(entry, receipt)
     return
   end
 
-  local code = receipt.code or receipt.reason
-  if receipt.ok == true
-    or receipt.status == "ok"
-    or receipt.status == "filled"
-    or receipt.status == "submitted"
-    or (receipt.receipt == "accepted")
-    or (receipt.receipt == entry.action) then
-    complete(entry, {
-      ok = true,
-      status = entry.action == "fill" and "filled" or "submitted",
-      definite = true,
-      code = nil,
-      receipt_action = receipt.receipt,
-    })
-    return
-  end
+	local code = receipt.code or receipt.reason
+	if receipt.status == "accepted" or receipt.receipt == "accepted" then
+		mark_accepted(entry, code or "accepted", receipt.message or receipt.reason)
+		return
+	end
+	if receipt.ok ~= false
+		and receipt.status ~= "failed"
+		and receipt.status ~= "unknown"
+		and (receipt.ok == true
+			or receipt.status == "ok"
+			or receipt.status == "filled"
+			or receipt.status == "submitted"
+			or (receipt.receipt == entry.action)) then
+		complete(entry, {
+			ok = true,
+			status = entry.action == "fill" and "filled" or "submitted",
+			definite = true,
+			code = nil,
+			receipt_action = receipt.receipt,
+		})
+		return
+	end
 
-  if receipt.definite == false
-    or receipt.status == "unknown"
-    or code == "receipt_lost"
-    or code == "timeout" then
-    mark_unknown(entry, code or "unknown", receipt.message or receipt.reason)
-    return
-  end
+	if receipt.definite == false
+		or receipt.status == "unknown"
+		or code == "receipt_lost"
+		or code == "timeout" then
+		mark_unknown(entry, code or "unknown", receipt.message or receipt.reason)
+
+		return
+	end
 
   -- Explicit rejection (or a malformed matching reply) is a definite failure.
   local err_code = code or "rejected"
@@ -437,20 +505,41 @@ function M.request(opts, cb)
   if target_version == nil or target_version == "" then
     return reject("invalid_target_version", "目标版本缺失", "failed", true)
   end
-  if not is_authorized(opts, target) then
-    return reject("authorization_revoked", "该目标的远端授权已撤销，请重新确认目标", "failed", true)
-  end
+	if not is_authorized(opts, target) then
+		return reject("authorization_revoked", "该目标的远端授权已撤销，请重新确认目标", "failed", true)
+	end
+	local action_ok, action_reason = M.action_allowed(target, action)
+	if not action_ok then
+		local message
+		if action_reason == "no_verified_action"
+			or action_reason == "capability_unknown"
+			or action_reason == nil then
+			message = "目标当前没有可用的动作（版本未验证或能力未声明）"
+		else
+			message = "该目标不支持此动作：" .. tostring(action_reason)
+		end
+		return reject("unsupported_action", message, "failed", true)
+	end
+	local agent = target.agent or target.kind
+	if (agent == "pi" or agent == "omp")
+		and (target.generation == nil or target.generation == "") then
+		return reject("identity_invalid", "目标缺少注册代次，已停止写入；请重新选择目标", "failed", true)
+	end
 
-  local key = target_key(target)
-  if inflight_by_target[key] then
-    return reject("in_flight", "该目标已有发送中的请求，已屏蔽重复确认", "failed", false)
-  end
-  if unknown_locks[key] and not opts.acknowledge_unknown then
-    return reject("unknown_requires_review", "结果未知，请先核对接收端；禁止自动重试", "unknown", false)
-  end
-  if opts.acknowledge_unknown then
-    unknown_locks[key] = nil
-  end
+	local key = target_key(target)
+	if inflight_by_target[key] then
+		return reject("in_flight", "该目标已有发送中的请求，已屏蔽重复确认", "failed", false)
+	end
+	local existing_lock = unknown_locks[key]
+	if existing_lock and not opts.acknowledge_unknown then
+		if existing_lock.status == "accepted" then
+			return reject("accepted_requires_review", "目标已受理待核对，请先核对接收端；禁止自动重发", "accepted", false)
+		end
+		return reject("unknown_requires_review", "结果未知，请先核对接收端；禁止自动重试", "unknown", false)
+	end
+	if opts.acknowledge_unknown then
+		unknown_locks[key] = nil
+	end
 
   local request = {
     id = request_id,
@@ -460,6 +549,8 @@ function M.request(opts, cb)
     target_version = target_version,
     action = action,
     text = text,
+    tabpage = tabpage,
+    managed_by_dispatch = true,
     created_at_ms = math.floor(uv.hrtime() / 1e6),
   }
   local entry = {

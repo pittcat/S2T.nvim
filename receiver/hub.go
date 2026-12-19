@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -98,6 +99,11 @@ func intVal(v any) int {
 		return int(x)
 	case int:
 		return x
+	case int64:
+		return int(x)
+	case json.Number:
+		n, _ := x.Int64()
+		return int(n)
 	case string:
 		n, _ := strconv.Atoi(x)
 		return n
@@ -118,6 +124,18 @@ func mapVal(v any) map[string]any {
 
 func targetVersionEqual(a, b any) bool {
 	return strVal(a) == strVal(b)
+}
+
+func validIdentityValue(v string) bool {
+	if v == "" || len(v) > 128 {
+		return false
+	}
+	for _, r := range v {
+		if r <= 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 // ---------- OS identity ----------
@@ -152,7 +170,13 @@ func pidUID(pid int) (int, bool) {
 }
 
 func psEnvIdentity(pid int) map[string]string {
-	out := psRun(1500*time.Millisecond, "/bin/ps", "eww", "-p", strconv.Itoa(pid))
+	var out string
+	if runtime.GOOS == "darwin" {
+		// macOS ps ignores the BSD "eww" environment flag; -E prints env.
+		out = psRun(1500*time.Millisecond, "/bin/ps", "-E", "-ww", "-p", strconv.Itoa(pid))
+	} else {
+		out = psRun(1500*time.Millisecond, "/bin/ps", "eww", "-p", strconv.Itoa(pid))
+	}
 	wanted := map[string]bool{"CMUX_SURFACE_ID": true, "CMUX_WORKSPACE_ID": true, "CMUX_TAB_ID": true}
 	found := map[string]string{}
 	for _, tok := range strings.Fields(out) {
@@ -174,6 +198,125 @@ func parentPID(pid int) (int, bool) {
 		return 0, false
 	}
 	return n, true
+}
+
+const agentExtensionVersion = "1.0.0"
+
+const capMultiAgent = "multi_agent_v1"
+
+// verifiedAgentClients lists client versions verified by the real E2E evidence
+// (see docs/acceptance/multi-agent-receiver.md). Capabilities for any other
+// client version are disabled rather than guessed.
+var verifiedAgentClients = map[string]map[string]bool{
+	"pi":  {"0.73.1": true},
+	"omp": {"19.7.0": true},
+}
+
+// hubCapabilities advertises protocol capabilities. Missing multi_agent_v1 keeps
+// older Python hubs Claude-only: Lua only merges Hub-registered agent targets when
+// this capability is present.
+func hubCapabilities() []string {
+	return []string{"signed_auth", "long_poll", "drain", "challenge", capMultiAgent}
+}
+
+func (h *Hub) identifyAgentClient(clientPort int, agent string) (*Identity, string) {
+	if h.testAgentIdentityHook != nil {
+		return h.testAgentIdentityHook(clientPort, agent)
+	}
+	uid := os.Getuid()
+	for _, pid := range lsofClientPIDs(clientPort) {
+		if v, ok := pidUID(pid); !ok || v != uid {
+			continue
+		}
+		seen := map[int]bool{}
+		probe := pid
+		for probe > 1 && !seen[probe] && len(seen) < 6 {
+			seen[probe] = true
+			if processMatchesAgent(probe, agent) {
+				if !pidAlive(probe) {
+					break
+				}
+				if v, ok := pidUID(probe); !ok || v != uid {
+					break
+				}
+				start := h.startID(probe)
+				if start == "" {
+					return nil, "identity_unavailable"
+				}
+				env := psEnvIdentity(probe)
+				// Pi and OMP overwrite their process title, which hides the
+				// original environment from ps. The signed extension reports its
+				// own cmux env; registerAgent validates it and rejects a mismatch
+				// when ps-observed env is available.
+				return &Identity{
+					PID:         probe,
+					PIDStart:    start,
+					SurfaceID:   env["CMUX_SURFACE_ID"],
+					WorkspaceID: env["CMUX_WORKSPACE_ID"],
+					Agent:       agent,
+				}, ""
+			}
+			next, ok := parentPID(probe)
+			if !ok {
+				break
+			}
+			probe = next
+		}
+	}
+	return nil, "identity_unavailable"
+}
+
+func processStartID(pid int) string {
+	if pid <= 0 {
+		return ""
+	}
+	out := strings.TrimSpace(psRun(1500*time.Millisecond, "/bin/ps", "-o", "lstart=", "-p", strconv.Itoa(pid)))
+	if out == "" {
+		return ""
+	}
+	return strings.Join(strings.Fields(out), " ")
+}
+
+func (h *Hub) startID(pid int) string {
+	if h.testStartHook != nil {
+		return h.testStartHook(pid)
+	}
+	return processStartID(pid)
+}
+
+func processArgs(pid int) string {
+	if pid <= 0 {
+		return ""
+	}
+	return strings.TrimSpace(psRun(1500*time.Millisecond, "/bin/ps", "-o", "args=", "-p", strconv.Itoa(pid)))
+}
+
+// processMatchesAgent checks the process command line for the claimed agent
+// family. It is a process-identity clue combined with the per-agent install
+// secret, same-UID check, start identity and cmux surface; it does not attempt
+// to isolate same-UID malicious code inside a trusted extension.
+func processMatchesAgent(pid int, agent string) bool {
+	args := processArgs(pid)
+	if args == "" {
+		return false
+	}
+	for _, tok := range strings.Fields(args) {
+		base := filepath.Base(tok)
+		switch agent {
+		case "omp":
+			if base == "omp" || base == "omp.exe" {
+				return true
+			}
+		case "pi":
+			if base == "pi" || base == "pi.exe" {
+				return true
+			}
+			if strings.Contains(tok, "pi-coding-agent") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func lsofClientPIDs(clientPort int) []int {
@@ -239,12 +382,14 @@ func lsofClientPIDs(clientPort int) []int {
 
 type Identity struct {
 	PID           int    `json:"pid"`
+	PIDStart      string `json:"-"`
 	SessionID     string `json:"session_id"`
 	SurfaceID     string `json:"surface_id"`
 	WorkspaceID   string `json:"workspace_id"`
 	Name          string `json:"name"`
 	Cwd           string `json:"cwd"`
 	ClaudeVersion string `json:"claude_version"`
+	Agent         string `json:"-"`
 }
 
 type registryEntry struct {
@@ -282,13 +427,34 @@ type Pending struct {
 	CreatedAt     time.Time
 	Done          chan struct{}
 	Response      map[string]any
+	SessionID     string
+	Generation    int64
+}
+
+// RequestRecord makes control requests idempotent by request_id: a duplicate
+// looks up the original result (or waits on the same pending) and never re-queues
+// text, even after a timeout.
+type RequestRecord struct {
+	RequestID   string
+	Fingerprint string
+	Pending     *Pending
+	ExpiresAt   time.Time
 }
 
 type Session struct {
 	PID                 int
+	PIDStart            string
+	Agent               string
+	Generation          int64
+	InstanceID          string
+	ClientVersion       string
+	ExtensionVersion    string
+	CapabilityReason    string
+	Actions             map[string]bool
 	SessionID           string
 	SurfaceID           string
 	WorkspaceID         string
+	EnvObserved         bool
 	Name                string
 	Cwd                 string
 	ClaudeVersion       string
@@ -308,39 +474,80 @@ type Session struct {
 }
 
 type Hub struct {
-	cfg           StateConfig
-	statePath     string
-	testFaults    bool
-	legacyCompat  bool
-	managed       bool
-	mu            sync.Mutex
-	sessionsByKey map[string]*Session
-	sessionsByPID map[int]*Session
-	legacyTokens  map[string]string
-	seenNonces    map[string]time.Time
-	draining      bool
-	faultDrops    int
-	server        *httpServer
-	janitorStop   chan struct{}
-	janitorOnce   sync.Once
+	cfg            StateConfig
+	statePath      string
+	testFaults     bool
+	legacyCompat   bool
+	managed        bool
+	mu             sync.Mutex
+	sessionsByKey  map[string]*Session
+	sessionsByPID  map[int]*Session
+	legacyTokens   map[string]string
+	seenNonces     map[string]time.Time
+	requests       map[string]*RequestRecord
+	agentSecrets   map[string]string
+	disabledAgents map[string]bool
+	nextGeneration int64
+	draining       bool
+	faultDrops     int
+	server         *httpServer
+	janitorStop    chan struct{}
+	janitorOnce    sync.Once
 	// test hooks used only by unit tests to inject identity/liveness for concurrency tests
-	testIdentityHook func(clientPort int) (*Identity, string)
-	testLiveHook     func(*Session) bool
+	testIdentityHook       func(clientPort int) (*Identity, string)
+	testAgentIdentityHook  func(clientPort int, agent string) (*Identity, string)
+	testBeforeRegisterLock func(agent string)
+	testLiveHook           func(*Session) bool
+	testStartHook          func(pid int) string
 }
 
 func newHub(cfg StateConfig, statePath string, testFaults, managed, legacyCompat bool) *Hub {
-	return &Hub{
-		cfg:           cfg,
-		statePath:     statePath,
-		testFaults:    testFaults,
-		managed:       managed,
-		legacyCompat:  legacyCompat,
-		sessionsByKey: map[string]*Session{},
-		sessionsByPID: map[int]*Session{},
-		legacyTokens:  map[string]string{},
-		seenNonces:    map[string]time.Time{},
-		janitorStop:   make(chan struct{}),
+	secrets := map[string]string{}
+	for k, v := range cfg.AgentSecrets {
+		if v != "" {
+			secrets[k] = v
+		}
 	}
+	return &Hub{
+		cfg:            cfg,
+		statePath:      statePath,
+		testFaults:     testFaults,
+		managed:        managed,
+		legacyCompat:   legacyCompat,
+		sessionsByKey:  map[string]*Session{},
+		sessionsByPID:  map[int]*Session{},
+		legacyTokens:   map[string]string{},
+		seenNonces:     map[string]time.Time{},
+		requests:       map[string]*RequestRecord{},
+		agentSecrets:   secrets,
+		disabledAgents: map[string]bool{},
+		janitorStop:    make(chan struct{}),
+	}
+}
+
+func (h *Hub) newGenerationLocked() int64 {
+	h.nextGeneration++
+	return h.nextGeneration
+}
+
+func actionList(actions map[string]bool) []string {
+	out := []string{}
+	for _, a := range []string{"fill", "submit"} {
+		if actions[a] {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func defaultClaudeActions() map[string]bool {
+	return map[string]bool{"fill": true, "submit": true}
+}
+
+func (h *Hub) agentSecret(agent string) string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.agentSecrets[agent]
 }
 
 func (h *Hub) setServer(s *httpServer) {
@@ -377,14 +584,20 @@ func (h *Hub) identifyClientSession(clientPort int) (*Identity, string) {
 					if surface == "" {
 						return nil, "not_in_cmux"
 					}
+					start := h.startID(probe)
+					if start == "" && h.testIdentityHook == nil {
+						return nil, "identity_unavailable"
+					}
 					return &Identity{
 						PID:           probe,
+						PIDStart:      start,
 						SessionID:     reg.SessionID,
 						SurfaceID:     surface,
 						WorkspaceID:   env["CMUX_WORKSPACE_ID"],
 						Name:          reg.Name,
 						Cwd:           reg.Cwd,
 						ClaudeVersion: reg.Version,
+						Agent:         "claude",
 					}, ""
 				}
 			}
@@ -400,10 +613,24 @@ func (h *Hub) identifyClientSession(clientPort int) (*Identity, string) {
 
 func (h *Hub) envMatchesIdentity(s *Session) bool {
 	env := psEnvIdentity(s.PID)
-	if env["CMUX_SURFACE_ID"] != s.SurfaceID {
+	agent := s.Agent
+	if agent == "" {
+		agent = "claude"
+	}
+	observedSurface := env["CMUX_SURFACE_ID"]
+	observedWorkspace := env["CMUX_WORKSPACE_ID"]
+	if agent != "claude" && observedSurface == "" && observedWorkspace == "" && !s.EnvObserved {
+		// Process-title-setting clients (Pi/OMP) hide their env from ps; the
+		// surface was bound at registration over the signed extension channel
+		// and the session remains bound to PID/start/UID/process identity. If
+		// ps did observe env at registration, it must remain observable and
+		// matching on every full re-validation.
+		return true
+	}
+	if observedSurface != s.SurfaceID {
 		return false
 	}
-	if s.WorkspaceID != "" && env["CMUX_WORKSPACE_ID"] != s.WorkspaceID {
+	if s.WorkspaceID != "" && observedWorkspace != s.WorkspaceID {
 		return false
 	}
 	return true
@@ -419,9 +646,15 @@ func (h *Hub) sessionLiveLocked(s *Session, now time.Time, full bool) bool {
 	if !pidAlive(s.PID) {
 		return false
 	}
-	reg := readRegistry(h.cfg.ClaudeSessionsDir, s.PID)
-	if reg == nil || reg.SessionID != s.SessionID {
-		return false
+	agent := s.Agent
+	if agent == "" {
+		agent = "claude"
+	}
+	if agent == "claude" {
+		reg := readRegistry(h.cfg.ClaudeSessionsDir, s.PID)
+		if reg == nil || reg.SessionID != s.SessionID {
+			return false
+		}
 	}
 	if now.Sub(s.LastPoll) > time.Duration(h.cfg.SessionExpiryMs)*time.Millisecond {
 		return false
@@ -430,7 +663,13 @@ func (h *Hub) sessionLiveLocked(s *Session, now time.Time, full bool) bool {
 		if uid, ok := pidUID(s.PID); !ok || uid != os.Getuid() {
 			return false
 		}
+		if s.PIDStart == "" || h.startID(s.PID) != s.PIDStart {
+			return false
+		}
 		if !h.envMatchesIdentity(s) {
+			return false
+		}
+		if agent != "claude" && !processMatchesAgent(s.PID, agent) {
 			return false
 		}
 	}
@@ -465,14 +704,19 @@ func (h *Hub) removeSessionRecordLocked(s *Session, reason string) {
 	if h.sessionsByPID[s.PID] == s {
 		delete(h.sessionsByPID, s.PID)
 	}
-	if s.Pending != nil && !channelClosed(s.Pending.Done) {
-		if s.Pending.Delivered {
-			s.Pending.Response = canonicalResponse(s.Pending, false, "unknown", false, "receipt_lost", "")
-		} else {
-			s.Pending.Response = canonicalResponse(s.Pending, false, "failed", true, reason,
-				"目标会话已关闭，未确认写入")
+	if s.Pending != nil {
+		p := s.Pending
+		if !channelClosed(p.Done) {
+			if p.Delivered {
+				p.Response = canonicalResponse(p, false, "unknown", false, "receipt_lost", "")
+			} else {
+				p.Response = canonicalResponse(p, false, "failed", true, reason,
+					"目标会话已关闭，未确认写入")
+			}
+			close(p.Done)
 		}
-		close(s.Pending.Done)
+		p.Text = ""
+		s.Pending = nil
 	}
 	h.notifyLocked(s)
 }
@@ -498,8 +742,10 @@ func (h *Hub) rememberNonce(role, nonce string, now time.Time) bool {
 }
 
 type authInfo struct {
-	role  string
-	keyID string
+	role        string
+	keyID       string
+	agent       string
+	agentSecret string
 }
 
 func (h *Hub) verifySigned(headers http.Header, method, path string, raw []byte, expectedRole string) (bool, *authInfo, string) {
@@ -525,6 +771,9 @@ func (h *Hub) verifySigned(headers http.Header, method, path string, raw []byte,
 		return false, nil, "auth_expired"
 	}
 	keyID := ""
+	agentName := ""
+	agentSecretSeen := ""
+	nonceRole := role
 	switch role {
 	case "control":
 		if !constantTimeEqual(mac, authMAC(h.cfg.ControlToken, method, path, role, nonce, ts, raw)) {
@@ -534,6 +783,20 @@ func (h *Hub) verifySigned(headers http.Header, method, path string, raw []byte,
 		if !constantTimeEqual(mac, authMAC(h.cfg.BootstrapToken, method, path, role, nonce, ts, raw)) {
 			return false, nil, "bootstrap_auth_failed"
 		}
+	case "agent":
+		agentName = strings.TrimSpace(headers.Get("X-S2T-Agent"))
+		if agentName != "pi" && agentName != "omp" {
+			return false, nil, "invalid_agent"
+		}
+		secret := h.agentSecret(agentName)
+		if secret == "" {
+			return false, nil, "agent_not_configured"
+		}
+		if !constantTimeEqual(mac, authMAC(secret, method, path, role, nonce, ts, raw)) {
+			return false, nil, "agent_auth_failed"
+		}
+		agentSecretSeen = secret
+		nonceRole = "agent:" + agentName
 	case "session":
 		keyID = strings.TrimSpace(headers.Get("X-S2T-Key"))
 		if keyID == "" {
@@ -561,10 +824,10 @@ func (h *Hub) verifySigned(headers http.Header, method, path string, raw []byte,
 	default:
 		return false, nil, "invalid_role"
 	}
-	if !h.rememberNonce(role, nonce, time.Now()) {
+	if !h.rememberNonce(nonceRole, nonce, time.Now()) {
 		return false, nil, "replay_detected"
 	}
-	return true, &authInfo{role: role, keyID: keyID}, ""
+	return true, &authInfo{role: role, keyID: keyID, agent: agentName, agentSecret: agentSecretSeen}, ""
 }
 
 func int64Abs(v int64) int64 {
@@ -590,14 +853,23 @@ func (h *Hub) register(bootstrapToken string, clientPort int, legacy bool) (int,
 	if identity == nil {
 		return 403, map[string]any{"ok": false, "error": "identity_unavailable"}
 	}
+	if identity.PIDStart == "" {
+		if h.testIdentityHook != nil {
+			identity.PIDStart = "test-start-" + strconv.Itoa(identity.PID)
+		} else {
+			return 403, map[string]any{"ok": false, "error": "identity_unavailable"}
+		}
+	}
 	now := time.Now()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	existing := h.sessionsByPID[identity.PID]
 	sameIdentity := existing != nil && !existing.Closed &&
+		(existing.Agent == "" || existing.Agent == "claude") &&
 		existing.SessionID == identity.SessionID &&
 		existing.SurfaceID == identity.SurfaceID &&
 		existing.WorkspaceID == identity.WorkspaceID &&
+		existing.PIDStart == identity.PIDStart &&
 		h.sessionLiveLocked(existing, now, true)
 	if existing != nil && !sameIdentity {
 		h.removeSessionRecordLocked(existing, "session_replaced")
@@ -631,6 +903,10 @@ func (h *Hub) register(bootstrapToken string, clientPort int, legacy bool) (int,
 	} else {
 		s = &Session{
 			PID:                 identity.PID,
+			PIDStart:            identity.PIDStart,
+			Agent:               "claude",
+			Generation:          h.newGenerationLocked(),
+			Actions:             defaultClaudeActions(),
 			SessionID:           identity.SessionID,
 			SurfaceID:           identity.SurfaceID,
 			WorkspaceID:         identity.WorkspaceID,
@@ -665,7 +941,174 @@ func (h *Hub) register(bootstrapToken string, clientPort int, legacy bool) (int,
 	if legacy {
 		reply["token"] = legacyToken
 	}
+	reply["agent"] = "claude"
+	reply["generation"] = s.Generation
+	reply["actions"] = actionList(s.Actions)
 	return 200, reply
+}
+
+// registerAgent is the independent registration entry for Pi / OMP extensions.
+// The caller has already verified the per-agent install secret and the claimed
+// agent header. Identity binds connection PID, process start marker, UID, cmux
+// surface/workspace, native session id supplied by the in-process extension and
+// a registration generation. Re-registering with a different instance/session
+// invalidates the old generation and its credentials.
+func (h *Hub) registerAgent(agent string, agentSecret string, body map[string]any, clientPort int) (int, map[string]any) {
+	if agent != "pi" && agent != "omp" {
+		return 400, map[string]any{"ok": false, "error": "invalid_agent"}
+	}
+	sessionID := strings.TrimSpace(strVal(body["session_id"]))
+	instanceID := strings.TrimSpace(strVal(body["instance_id"]))
+	clientVersion := strings.TrimSpace(strVal(body["client_version"]))
+	extensionVersion := strings.TrimSpace(strVal(body["extension_version"]))
+	if sessionID == "" || instanceID == "" || clientVersion == "" || extensionVersion == "" {
+		return 400, map[string]any{"ok": false, "error": "invalid_request"}
+	}
+	h.mu.Lock()
+	disabled := h.disabledAgents[agent]
+	secretConfigured := h.agentSecrets[agent] != ""
+	h.mu.Unlock()
+	if !secretConfigured {
+		return 403, map[string]any{"ok": false, "error": "agent_not_configured"}
+	}
+	if disabled {
+		return 403, map[string]any{"ok": false, "error": "agent_disabled"}
+	}
+	identity, reason := h.identifyAgentClient(clientPort, agent)
+	if reason == "not_in_cmux" {
+		return 403, map[string]any{"ok": false, "error": "not_in_cmux"}
+	}
+	if identity == nil {
+		return 403, map[string]any{"ok": false, "error": "identity_unavailable"}
+	}
+	identity.Agent = agent
+	surfaceID := strings.TrimSpace(strVal(body["surface_id"]))
+	workspaceID := strings.TrimSpace(strVal(body["workspace_id"]))
+	observedSurface := identity.SurfaceID
+	observedWorkspace := identity.WorkspaceID
+	envObserved := observedSurface != "" || observedWorkspace != ""
+	if observedSurface != "" || observedWorkspace != "" {
+		if surfaceID != "" && surfaceID != observedSurface {
+			return 403, map[string]any{"ok": false, "error": "identity_mismatch"}
+		}
+		if workspaceID != "" && workspaceID != observedWorkspace {
+			return 403, map[string]any{"ok": false, "error": "identity_mismatch"}
+		}
+		if surfaceID == "" {
+			surfaceID = observedSurface
+		}
+		if workspaceID == "" {
+			workspaceID = observedWorkspace
+		}
+	}
+	if !validIdentityValue(surfaceID) || !validIdentityValue(workspaceID) {
+		if surfaceID == "" || workspaceID == "" {
+			return 403, map[string]any{"ok": false, "error": "not_in_cmux"}
+		}
+		return 400, map[string]any{"ok": false, "error": "invalid_request"}
+	}
+	identity.SurfaceID = surfaceID
+	identity.WorkspaceID = workspaceID
+	declared := mapVal(body["capabilities"])
+	actions := map[string]bool{}
+	capReason := ""
+	if extensionVersion != agentExtensionVersion {
+		capReason = "extension_version_unverified"
+	} else if !verifiedAgentClients[agent][clientVersion] {
+		capReason = "client_version_unverified"
+	} else {
+		for _, a := range []string{"fill", "submit"} {
+			if boolVal(declared[a]) {
+				actions[a] = true
+			}
+		}
+		if len(actions) == 0 {
+			capReason = "no_verified_declared_action"
+		}
+	}
+	if h.testBeforeRegisterLock != nil {
+		h.testBeforeRegisterLock(agent)
+	}
+	now := time.Now()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.agentSecrets[agent] == "" || h.agentSecrets[agent] != agentSecret {
+		return 403, map[string]any{"ok": false, "error": "agent_not_configured"}
+	}
+	if h.disabledAgents[agent] {
+		return 403, map[string]any{"ok": false, "error": "agent_disabled"}
+	}
+	existing := h.sessionsByPID[identity.PID]
+	sameIdentity := existing != nil && !existing.Closed &&
+		existing.Agent == agent &&
+		existing.InstanceID == instanceID &&
+		existing.SessionID == sessionID &&
+		existing.SurfaceID == identity.SurfaceID &&
+		existing.WorkspaceID == identity.WorkspaceID &&
+		existing.EnvObserved == envObserved &&
+		existing.PIDStart == identity.PIDStart &&
+		h.sessionLiveLocked(existing, now, true)
+	if existing != nil && !sameIdentity {
+		h.removeSessionRecordLocked(existing, "session_replaced")
+	}
+	keyID := randomHex(12)
+	secret := randomHex(24)
+	var s *Session
+	if sameIdentity {
+		s = existing
+		s.KeyAliases = append(s.KeyAliases, keyID)
+		s.KeyID = keyID
+		s.Secret = secret
+		s.CredentialExpiresAt = now.Add(time.Duration(h.cfg.CredentialTTLMs) * time.Millisecond)
+		s.LastPoll = now
+		s.UpdatedAt = now
+		s.ClientVersion = clientVersion
+		s.ExtensionVersion = extensionVersion
+		s.Actions = actions
+		s.CapabilityReason = capReason
+		s.EnvObserved = envObserved
+		h.sessionsByKey[keyID] = s
+	} else {
+		s = &Session{
+			PID:                 identity.PID,
+			PIDStart:            identity.PIDStart,
+			Agent:               agent,
+			Generation:          h.newGenerationLocked(),
+			InstanceID:          instanceID,
+			ClientVersion:       clientVersion,
+			ExtensionVersion:    extensionVersion,
+			CapabilityReason:    capReason,
+			Actions:             actions,
+			SessionID:           sessionID,
+			SurfaceID:           identity.SurfaceID,
+			WorkspaceID:         identity.WorkspaceID,
+			EnvObserved:         envObserved,
+			KeyID:               keyID,
+			KeyAliases:          []string{keyID},
+			Secret:              secret,
+			RegisteredAt:        now,
+			UpdatedAt:           now,
+			LastPoll:            now,
+			CredentialExpiresAt: now.Add(time.Duration(h.cfg.CredentialTTLMs) * time.Millisecond),
+			Notify:              make(chan struct{}),
+		}
+		h.sessionsByKey[keyID] = s
+		h.sessionsByPID[identity.PID] = s
+	}
+	return 200, map[string]any{
+		"ok":                       true,
+		"protocol":                 protocolVersion,
+		"agent":                    agent,
+		"generation":               s.Generation,
+		"instance_id":              s.InstanceID,
+		"actions":                  actionList(s.Actions),
+		"capability_reason":        s.CapabilityReason,
+		"key_id":                   keyID,
+		"session_secret":           secret,
+		"credential_expires_at_ms": s.CredentialExpiresAt.UnixMilli(),
+		"server_wait_max_ms":       h.cfg.ServerWaitMaxMs,
+		"session_expires_ms":       h.cfg.SessionExpiryMs,
+	}
 }
 
 func (h *Hub) resolveLegacyTokenLocked(token string) (string, int, map[string]any) {
@@ -688,6 +1131,8 @@ func (h *Hub) deliverPendingLocked(p *Pending) map[string]any {
 		"target_version": p.TargetVersion,
 		"action":         p.Action,
 		"text":           p.Text,
+		"session_id":     p.SessionID,
+		"generation":     p.Generation,
 	}
 	p.Text = ""
 	return item
@@ -729,6 +1174,10 @@ func (h *Hub) poll(keyID string, waitMs int, legacy bool, disconnect <-chan stru
 	}
 	s.LastPoll = now
 	s.UpdatedAt = now
+	if s.Draining {
+		h.mu.Unlock()
+		return 200, nextNilResponse()
+	}
 	if s.Pending != nil && !s.Pending.Delivered {
 		item := h.deliverPendingLocked(s.Pending)
 		h.mu.Unlock()
@@ -766,6 +1215,11 @@ func (h *Hub) poll(keyID string, waitMs int, legacy bool, disconnect <-chan stru
 				return 401, map[string]any{"ok": false, "error": "session_closed"}
 			}
 		}
+		if s.Draining {
+			s.LastPoll = time.Now()
+			s.UpdatedAt = s.LastPoll
+			return waitingResult(200, nextNilResponse())
+		}
 		if s.Pending != nil && !s.Pending.Delivered {
 			if !h.sessionLiveLocked(s, now, true) {
 				h.removeSessionRecordLocked(s, "identity_invalid")
@@ -779,11 +1233,6 @@ func (h *Hub) poll(keyID string, waitMs int, legacy bool, disconnect <-chan stru
 			return 200, map[string]any{"ok": true, "next": item}
 		}
 		if s.Pending != nil && s.Pending.Delivered {
-			return waitingResult(200, nextNilResponse())
-		}
-		if s.Draining {
-			s.LastPoll = time.Now()
-			s.UpdatedAt = s.LastPoll
 			return waitingResult(200, nextNilResponse())
 		}
 		remaining := time.Until(deadline)
@@ -876,13 +1325,31 @@ func (h *Hub) result(keyID string, body map[string]any) (int, map[string]any) {
 	if v, exists := body["message"]; exists && v != nil {
 		message = strVal(v)
 	}
-	pending.Response = canonicalResponse(pending, ok, status, definite, code, message)
+	if status == "accepted" {
+		pending.Response = canonicalResponse(pending, false, "accepted", false, code, message)
+	} else {
+		pending.Response = canonicalResponse(pending, ok, status, definite, code, message)
+	}
+	pending.Text = ""
 	close(pending.Done)
 	s.UpdatedAt = time.Now()
 	return 200, map[string]any{"ok": true}
 }
 
 // ---------- control request ----------
+func requestFingerprint(target map[string]any, targetVersion any, action, text string) string {
+	return bodySHA256([]byte(strings.Join([]string{
+		strVal(target["session_id"]),
+		strVal(target["surface_id"]),
+		strVal(target["workspace_id"]),
+		strVal(target["agent"]),
+		strVal(target["generation"]),
+		strVal(targetVersion),
+		action,
+		text,
+	}, "\x00")))
+}
+
 func (h *Hub) findLiveSessionLocked(target map[string]any, now time.Time) (*Session, string) {
 	sessionID, ok := target["session_id"].(string)
 	if !ok || sessionID == "" {
@@ -890,7 +1357,13 @@ func (h *Hub) findLiveSessionLocked(target map[string]any, now time.Time) (*Sess
 	}
 	reqSurface := strVal(target["surface_id"])
 	reqWorkspace := strVal(target["workspace_id"])
+	reqAgent := strVal(target["agent"])
+	reqGeneration := ""
+	if v, exists := target["generation"]; exists && v != nil {
+		reqGeneration = strVal(v)
+	}
 	var matchedBySurface *Session
+	mismatch := false
 	seen := map[*Session]bool{}
 	for _, s := range h.sessionsByKey {
 		if seen[s] {
@@ -910,9 +1383,25 @@ func (h *Hub) findLiveSessionLocked(target map[string]any, now time.Time) (*Sess
 		if reqWorkspace != "" && s.WorkspaceID != "" && s.WorkspaceID != reqWorkspace {
 			continue
 		}
+		agent := s.Agent
+		if agent == "" {
+			agent = "claude"
+		}
+		if reqAgent != "" && agent != reqAgent {
+			mismatch = true
+			continue
+		}
+		if agent != "claude" && reqGeneration == "" {
+			mismatch = true
+			continue
+		}
+		if reqGeneration != "" && strconv.FormatInt(s.Generation, 10) != reqGeneration {
+			mismatch = true
+			continue
+		}
 		return s, ""
 	}
-	if matchedBySurface != nil {
+	if matchedBySurface != nil || mismatch {
 		return nil, "target_mismatch"
 	}
 	return nil, "target_unavailable"
@@ -933,6 +1422,23 @@ func (h *Hub) controlRequest(body map[string]any, disconnect <-chan struct{}) (i
 			"message": "接收端收到无效的请求参数",
 		}
 	}
+	fingerprint := requestFingerprint(target, targetVersion, action, text)
+	conflict := func() (int, map[string]any) {
+		return 400, map[string]any{
+			"ok": false, "status": "failed", "definite": true,
+			"code": "request_id_conflict", "request_id": requestID,
+			"target_version": targetVersion, "action": action,
+			"message": codeMessages["request_id_conflict"],
+		}
+	}
+	inFlight := func() (int, map[string]any) {
+		return 200, map[string]any{
+			"ok": false, "status": "failed", "definite": false,
+			"code": "in_flight", "request_id": requestID,
+			"target_version": targetVersion, "action": action,
+			"message": "该目标已有发送中的请求",
+		}
+	}
 	timeoutMs := 4000
 	if v, ok := body["timeout_ms"]; ok {
 		if n, isNum := v.(float64); isNum {
@@ -949,6 +1455,45 @@ func (h *Hub) controlRequest(body map[string]any, disconnect <-chan struct{}) (i
 	}
 	now := time.Now()
 	h.mu.Lock()
+	if rec, exists := h.requests[requestID]; exists {
+		if rec.ExpiresAt.After(now) {
+			if rec.Fingerprint != fingerprint {
+				h.mu.Unlock()
+				return conflict()
+			}
+			pending := rec.Pending
+			h.mu.Unlock()
+			timer := time.NewTimer(time.Duration(timeoutMs) * time.Millisecond)
+			defer timer.Stop()
+			select {
+			case <-pending.Done:
+			case <-timer.C:
+				h.mu.Lock()
+				resp := pending.Response
+				h.mu.Unlock()
+				if resp == nil {
+					return inFlight()
+				}
+				return 200, resp
+			case <-disconnect:
+				h.mu.Lock()
+				resp := pending.Response
+				h.mu.Unlock()
+				if resp == nil {
+					return inFlight()
+				}
+				return 200, resp
+			}
+			h.mu.Lock()
+			resp := pending.Response
+			h.mu.Unlock()
+			if resp == nil {
+				return inFlight()
+			}
+			return 200, resp
+		}
+		delete(h.requests, requestID)
+	}
 	if h.draining {
 		h.mu.Unlock()
 		return 200, map[string]any{
@@ -968,14 +1513,18 @@ func (h *Hub) controlRequest(body map[string]any, disconnect <-chan struct{}) (i
 			"message": "目标会话不可用或身份不匹配，已停止写入",
 		}
 	}
-	if s.Pending != nil {
+	if !s.Actions[action] {
 		h.mu.Unlock()
 		return 200, map[string]any{
-			"ok": false, "status": "failed", "definite": false,
-			"code": "in_flight", "request_id": requestID,
+			"ok": false, "status": "failed", "definite": true,
+			"code": "unsupported_action", "request_id": requestID,
 			"target_version": targetVersion, "action": action,
-			"message": "该目标已有发送中的请求",
+			"message": codeMessages["unsupported_action"],
 		}
+	}
+	if s.Pending != nil {
+		h.mu.Unlock()
+		return inFlight()
 	}
 	pending := &Pending{
 		RequestID:     requestID,
@@ -984,7 +1533,16 @@ func (h *Hub) controlRequest(body map[string]any, disconnect <-chan struct{}) (i
 		Text:          text,
 		CreatedAt:     now,
 		Done:          make(chan struct{}),
+		SessionID:     s.SessionID,
+		Generation:    s.Generation,
 	}
+	rec := &RequestRecord{
+		RequestID:   requestID,
+		Fingerprint: fingerprint,
+		Pending:     pending,
+		ExpiresAt:   now.Add(10 * time.Minute),
+	}
+	h.requests[requestID] = rec
 	s.Pending = pending
 	h.notifyLocked(s)
 	h.mu.Unlock()
@@ -1037,6 +1595,9 @@ func (h *Hub) controlRequest(body map[string]any, disconnect <-chan struct{}) (i
 		s.Pending = nil
 	}
 	pending.Text = ""
+	if cur := h.requests[requestID]; cur == rec {
+		rec.ExpiresAt = time.Now().Add(10 * time.Minute)
+	}
 	h.mu.Unlock()
 	return 200, response
 }
@@ -1065,12 +1626,22 @@ func (h *Hub) status() map[string]any {
 		if d := now.Sub(s.LastPoll); d > 0 {
 			age = d.Milliseconds()
 		}
+		agent := s.Agent
+		if agent == "" {
+			agent = "claude"
+		}
 		sessions = append(sessions, map[string]any{
 			"pid":                s.PID,
 			"session_id":         s.SessionID,
 			"surface_id":         s.SurfaceID,
 			"workspace_id":       s.WorkspaceID,
 			"name":               s.Name,
+			"agent":              agent,
+			"generation":         s.Generation,
+			"actions":            actionList(s.Actions),
+			"client_version":     s.ClientVersion,
+			"extension_version":  s.ExtensionVersion,
+			"capability_reason":  s.CapabilityReason,
 			"live":               h.sessionLiveLocked(s, now, false),
 			"registered_at":      float64(s.RegisteredAt.UnixNano()) / 1e9,
 			"updated_at":         float64(s.UpdatedAt.UnixNano()) / 1e9,
@@ -1087,6 +1658,7 @@ func (h *Hub) status() map[string]any {
 		"protocol":           protocolVersion,
 		"version":            hubVersion,
 		"backend":            "go",
+		"capabilities":       hubCapabilities(),
 		"instance_id":        h.cfg.InstanceID,
 		"managed":            h.managed,
 		"draining":           h.draining,
@@ -1113,8 +1685,102 @@ func (h *Hub) cleanupSessions() int {
 			removed++
 		}
 	}
+	for id, rec := range h.requests {
+		if !rec.ExpiresAt.After(now) && rec.Pending != nil && channelClosed(rec.Pending.Done) {
+			delete(h.requests, id)
+		}
+	}
 	h.mu.Unlock()
 	return removed
+}
+
+// revokeAgent cancels every live session of one agent: undelivered pending
+// requests fail definitely without delivery, delivered ones become unknown
+// (receipt_lost), and old credentials are removed. Other agents are untouched.
+func (h *Hub) revokeAgent(agent string, disable bool) (int, map[string]any) {
+	if agent != "pi" && agent != "omp" {
+		return 400, map[string]any{"ok": false, "error": "invalid_agent"}
+	}
+	h.mu.Lock()
+	if disable {
+		h.disabledAgents[agent] = true
+	}
+	seen := map[*Session]bool{}
+	revoked := 0
+	for _, s := range h.sessionsByKey {
+		if s.Closed || seen[s] {
+			continue
+		}
+		seen[s] = true
+		a := s.Agent
+		if a == "" {
+			a = "claude"
+		}
+		if a != agent {
+			continue
+		}
+		h.removeSessionRecordLocked(s, "agent_revoked")
+		revoked++
+	}
+	h.mu.Unlock()
+	return 200, map[string]any{
+		"ok":               true,
+		"agent":            agent,
+		"revoked_sessions": revoked,
+		"disabled":         disable,
+	}
+}
+
+// enableAgent clears the disabled flag and reloads per-agent install secrets
+// from the private state file so setup-agent can rotate a key without restart.
+func (h *Hub) enableAgent(agent string) (int, map[string]any) {
+	if agent != "pi" && agent != "omp" {
+		return 400, map[string]any{"ok": false, "error": "invalid_agent"}
+	}
+	cfg, reason, detail := readState(h.statePath)
+	if reason != "" {
+		return 200, map[string]any{
+			"ok": false, "error": reason, "detail": detail, "agent": agent,
+		}
+	}
+	h.mu.Lock()
+	secrets := map[string]string{}
+	for k, v := range cfg.AgentSecrets {
+		if v != "" {
+			secrets[k] = v
+		}
+	}
+	oldSecret := h.agentSecrets[agent]
+	newSecret := secrets[agent]
+	h.agentSecrets = secrets
+	delete(h.disabledAgents, agent)
+	if oldSecret != newSecret {
+		// A rotated/removed install secret invalidates every live session of
+		// this agent: old extension processes still hold their old in-memory
+		// secret and must not keep receiving deliveries.
+		seen := map[*Session]bool{}
+		for _, s := range h.sessionsByKey {
+			if s.Closed || seen[s] {
+				continue
+			}
+			seen[s] = true
+			a := s.Agent
+			if a == "" {
+				a = "claude"
+			}
+			if a == agent {
+				h.removeSessionRecordLocked(s, "agent_revoked")
+			}
+		}
+	}
+	configured := h.agentSecrets[agent] != ""
+	h.mu.Unlock()
+	return 200, map[string]any{
+		"ok":         true,
+		"agent":      agent,
+		"disabled":   false,
+		"configured": configured,
+	}
 }
 
 func (h *Hub) startJanitor() {
@@ -1181,13 +1847,17 @@ func (h *Hub) beginDrain(drainMs int, delay time.Duration) {
 			}
 			s.Draining = true
 			p := s.Pending
-			if p != nil && !channelClosed(p.Done) {
-				if p.Delivered {
-					p.Response = canonicalResponse(p, false, "unknown", false, "receipt_lost", "")
-				} else {
-					p.Response = canonicalResponse(p, false, "failed", true, "hub_draining", "本地接收端已停止，未发送")
+			if p != nil {
+				if !channelClosed(p.Done) {
+					if p.Delivered {
+						p.Response = canonicalResponse(p, false, "unknown", false, "receipt_lost", "")
+					} else {
+						p.Response = canonicalResponse(p, false, "failed", true, "hub_draining", "本地接收端已停止，未发送")
+					}
+					close(p.Done)
 				}
-				close(p.Done)
+				p.Text = ""
+				s.Pending = nil
 			}
 			h.notifyLocked(s)
 		}
@@ -1214,10 +1884,31 @@ var codeMessages = map[string]string{
 	"in_flight":            "该目标已有发送中的请求，已屏蔽重复确认",
 	"hub_draining":         "本地接收端正在切换或停止，未发送",
 	"identity_invalid":     "目标会话身份校验失败，已停止写入",
+	"accepted":             "目标已受理但未确认完成，请先核对接收端；禁止自动重试",
+	"agent_revoked":        "目标扩展已停用，请求未发送",
+	"request_id_conflict":  "同一请求编号已用于不同的目标或正文，已拒绝",
 }
 
 func canonicalResponse(p *Pending, ok bool, status string, definite bool, code, message string) map[string]any {
 	action := p.Action
+	if status == "accepted" {
+		if code == "" {
+			code = "accepted"
+		}
+		if message == "" {
+			message = codeMessages["accepted"]
+		}
+		return map[string]any{
+			"ok":             false,
+			"status":         "accepted",
+			"definite":       false,
+			"code":           code,
+			"message":        message,
+			"request_id":     p.RequestID,
+			"target_version": p.TargetVersion,
+			"action":         action,
+		}
+	}
 	if status == "" {
 		if ok {
 			if action == "fill" {
@@ -1229,6 +1920,21 @@ func canonicalResponse(p *Pending, ok bool, status string, definite bool, code, 
 			status = "unknown"
 		} else {
 			status = "failed"
+		}
+	}
+	if ok && (status == "failed" || status == "unknown") {
+		ok = false
+		if status == "unknown" {
+			definite = false
+		} else {
+			definite = true
+		}
+	}
+	if !ok && (status == "filled" || status == "submitted" || status == "ok") {
+		if definite {
+			status = "failed"
+		} else {
+			status = "unknown"
 		}
 	}
 	if ok {
@@ -1289,6 +1995,19 @@ type httpServer struct {
 	closeOnce sync.Once
 	draining  bool
 	mu        sync.Mutex
+	active    sync.WaitGroup
+}
+
+func (srv *httpServer) waitActive(timeout time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		srv.active.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+	}
 }
 
 func (srv *httpServer) shutdown() {
@@ -1297,6 +2016,7 @@ func (srv *httpServer) shutdown() {
 		srv.draining = true
 		srv.mu.Unlock()
 		_ = srv.listener.Close()
+		srv.waitActive(500 * time.Millisecond)
 	})
 }
 
@@ -1308,6 +2028,7 @@ func (srv *httpServer) serve() error {
 			draining := srv.draining
 			srv.mu.Unlock()
 			if draining {
+				srv.waitActive(500 * time.Millisecond)
 				return nil
 			}
 			if ne, ok := err.(net.Error); ok && ne.Temporary() {
@@ -1316,7 +2037,11 @@ func (srv *httpServer) serve() error {
 			}
 			return err
 		}
-		go srv.handleConn(conn)
+		srv.active.Add(1)
+		go func(c net.Conn) {
+			defer srv.active.Done()
+			srv.handleConn(c)
+		}(conn)
 	}
 }
 
@@ -1429,7 +2154,7 @@ func (srv *httpServer) route(req *http.Request, raw []byte, body map[string]any,
 				"port":         h.cfg.Port,
 				"managed":      h.managed,
 				"draining":     h.draining,
-				"capabilities": []string{"signed_auth", "long_poll", "drain", "challenge"},
+				"capabilities": hubCapabilities(),
 			}
 			if challenge != "" {
 				reply["challenge"] = challenge
@@ -1443,6 +2168,26 @@ func (srv *httpServer) route(req *http.Request, raw []byte, body map[string]any,
 		return 404, map[string]any{"ok": false, "error": "not_found"}
 	}
 	switch path {
+	case "/agents/register":
+		if !signed {
+			return 401, map[string]any{"ok": false, "error": "auth_required"}
+		}
+		agentHeader := strings.TrimSpace(headers.Get("X-S2T-Agent"))
+		if agentHeader != "pi" && agentHeader != "omp" {
+			return 400, map[string]any{"ok": false, "error": "invalid_agent"}
+		}
+		ok, info, aerr := h.verifySigned(headers, "POST", path, raw, "agent")
+		if !ok {
+			status := 401
+			if aerr == "agent_not_configured" {
+				status = 403
+			}
+			return status, map[string]any{"ok": false, "error": aerr}
+		}
+		if info == nil || info.agent != agentHeader {
+			return 401, map[string]any{"ok": false, "error": "invalid_agent"}
+		}
+		return h.registerAgent(agentHeader, info.agentSecret, body, clientPort)
 	case "/register":
 		if signed {
 			ok, _, aerr := h.verifySigned(headers, "POST", path, raw, "bootstrap")
@@ -1499,7 +2244,8 @@ func (srv *httpServer) route(req *http.Request, raw []byte, body map[string]any,
 			return status, errReply
 		}
 		return h.result(keyID, body)
-	case "/request", "/status", "/control/shutdown", "/control/fault":
+	case "/request", "/status", "/control/shutdown", "/control/fault",
+		"/control/revoke_agent", "/control/enable_agent":
 		controlOK := false
 		authErr := ""
 		if signed {
@@ -1554,6 +2300,17 @@ func (srv *httpServer) route(req *http.Request, raw []byte, body map[string]any,
 			n := h.faultDrops
 			h.mu.Unlock()
 			return 200, map[string]any{"ok": true, "drop_results": n}
+		case "/control/revoke_agent":
+			agent := strVal(body["agent"])
+			disable := true
+			if v, exists := body["disable"]; exists {
+				if b, isBool := v.(bool); isBool {
+					disable = b
+				}
+			}
+			return h.revokeAgent(agent, disable)
+		case "/control/enable_agent":
+			return h.enableAgent(strVal(body["agent"]))
 		}
 	}
 	return 404, map[string]any{"ok": false, "error": "not_found"}

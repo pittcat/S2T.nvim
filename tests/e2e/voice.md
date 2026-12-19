@@ -1,8 +1,10 @@
 # S2T.nvim cmux Agent Voice Input — Live E2E Protocol
 
 This document defines the live voice acceptance protocol for the cmux agent
-voice-input feature. Pi is intentionally out of scope for this round and must
-not be marked compatible.
+voice-input feature. The multi-agent hub round separately verifies Pi 0.73.1
+and OMP 19.7.0 fill/submit through real TUIs and Neovim dispatch; live voice
+recording/ASR evidence for those clients must still be recorded when claimed
+as a live voice round, otherwise mark the voice segments not executed.
 
 ## Current availability gate
 
@@ -16,10 +18,20 @@ Before any live delivery step, check `docs/cmux-compatibility.md`.
   verifies fill-only equality, returns matched receipts, and rejects exited or
   replaced sessions. Live V1–V10 can be executed; see
   `docs/acceptance/20261217-011917/report.md`.
-- **Codex CLI 0.177.4** still records **no safe session receiver** (composer
-  draft/fill/submit API missing; `codex queue` violates draft/atomic guards).
-  Its live delivery steps (V1 and send stages of V4–V9) remain **blocked**. Do
-  not mark them passed from mocked tests or static analysis.
+- **Codex CLI**: **support is dropped** (not a supported delivery target).
+  Evidence records no safe session receiver (no composer draft/fill/guard API;
+  shared app-server `turn/start` and `thread/queue/add` start a new turn while
+  an existing draft remains; `codex queue --message` puts text in argv and has
+  no matched completion receipt; same-PID thread switch can deliver to a
+  hidden old thread). Codex may only be recorded through negative/diagnostic
+  cases; send-only mode is not planned. Evidence: `tests/e2e/codex.md`.
+- **Pi 0.73.1 / OMP 19.7.0** are verified through the Go hub's
+  `multi_agent_v1` channel and user-scope extensions (`:S2TPiInstall` /
+  `:S2TOmpInstall`). Offline: `tests/integration/agent_extensions.ts` and
+  `tests/integration/agent_extensions.lua`; real TUI fill/submit/draft/busy/
+  uninstall evidence via `python3 tests/e2e/agent_extensions.py --pi-cli ...
+  --omp-cli ...` (isolated dirs, synthetic markers only). These counts are
+  reported separately from the V1–V10 voice matrix below.
 - UI-only and offline protocol behavior can still be verified with the
   headless suite and the isolated receiver fixture; those results are recorded
   separately from live Agent delivery.
@@ -58,6 +70,15 @@ S2T_CMUX_LIVE=1 nvim --headless -u tests/minimal_init.lua -l tests/e2e/cmux.lua
 
 # U1 CLI wire probe (private fake socket; no live target).
 python3 tests/e2e/cmux_wire.py
+
+# Real Pi/OMP extension fill/submit/draft rejection/uninstall (isolated dirs).
+python3 tests/e2e/agent_extensions.py --pi-cli /path/to/pi --omp-cli omp
+
+# Full voice pipeline (synthetic TTS WAV -> real Doubao ASR -> real Neovim TUI
+# confirm popup -> Ctrl-S fill / Enter submit -> real Pi/OMP TUI + receipt;
+# isolated cmux target/control workspace; physical microphone not used).
+python3 tests/e2e/voice_agents.py --agents omp pi \
+  --pi-cli /path/to/pi --omp-cli /usr/local/bin/omp --actions fill submit
 ```
 
 The default offline suite never talks to a real cmux socket or cloud API. The
@@ -66,8 +87,13 @@ recording frames and Agent transcripts.
 
 ## Live voice rounds
 
-Run separate rounds for Claude Code and Codex; in round one use the selected
-client as target and the other as control, then swap/check the second client.
+Run separate rounds for each supported client (Claude Code, Pi, OMP); Codex is
+unsupported and may only be recorded through negative/diagnostic cases. In a
+round use the selected client as target and another client as control, then
+swap/check the control. The multi-agent real evidence in
+`docs/acceptance/multi-agent-receiver.md` covers Pi/OMP TUI fill/submit/draft
+rejection/uninstall and Neovim dispatch; it does not claim real microphone/ASR
+voice recording unless separately recorded here.
 Each round uses a fresh random number and a per-session test code.
 
 1. In Neovim inside the dedicated workspace, run `:S2TRecord` to start and stop
@@ -90,7 +116,7 @@ Each round uses a fresh random number and a per-session test code.
    simulated receiver for exit races; real Shell scenarios only verify the
    rejection path.
 
-## Live acceptance matrix (run for Claude Code and Codex separately)
+## Live acceptance matrix (run separately for supported clients)
 
 | ID | Preconditions / action | Pass condition | Evidence |
 |---|---|---|---|
@@ -117,5 +143,5 @@ separately and do not fold them into a pass rate.
 
 See `tests/e2e/report-template.md` for the record format,
 `docs/acceptance/20261217-011917/report.md` for the latest run (Claude live
-V1–V10 passed; Codex blocked), and `docs/acceptance/20261216-225749/report.md`
+V1–V10 passed; Codex blocked in that round), and `docs/acceptance/20261216-225749/report.md`
 for the earlier U1/UI/offline run.

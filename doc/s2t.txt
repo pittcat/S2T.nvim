@@ -37,7 +37,7 @@ COMMANDS                                                     *s2t-commands*
 :S2TConfig            Open credentials.json for editing.
 
                                                         *:S2TTarget*
-:S2TTarget            Bind a Claude Code/Codex cmux target for the current tabpage.
+:S2TTarget            Bind a Claude Code/Pi/OMP cmux target for the current tabpage (Codex support dropped).
                       Requires output.cmux.enabled = true. Shows workspace,
                       terminal name and short id; hidden targets are marked.
                       Each tabpage has an independent binding.
@@ -60,6 +60,24 @@ COMMANDS                                                     *s2t-commands*
 :S2TClaudeInstall     One-time explicit user-scope Claude Code receiver plugin
                       install (local marketplace; affects all projects). Existing
                       Claude sessions need a restart to load the plugin.
+
+                                                        *:S2TPiInstall*
+:S2TPiInstall         Install the Pi receiver extension into the user-scope Pi
+                      extension directory (requires Go hub and a verified Pi
+                      CLI). Files are private 0700/0600 and contain only that
+                      agent's install secret.
+
+                                                        *:S2TPiUninstall*
+:S2TPiUninstall       Disable/revoke Pi deliveries and remove the Pi receiver
+                      extension and its install secret.
+
+                                                        *:S2TOmpInstall*
+:S2TOmpInstall        Install the OMP receiver extension into the user-scope OMP
+                      extension directory (requires Go hub and verified OMP).
+
+                                                        *:S2TOmpUninstall*
+:S2TOmpUninstall      Disable/revoke OMP deliveries and remove the OMP receiver
+                      extension and its install secret.
 
                                                         *:S2TClaudeUpdate*
 :S2TClaudeUpdate      Refresh the installed Claude receiver plugin copy using
@@ -162,18 +180,21 @@ cmux target integration (default off):
         --                      go_binary = "...", fallback_to_python = true,
         --                      auto_start = true, compatibility = "strict",
         --                      timeout_ms = 4400 },
+        -- agent_extensions = { pi_cli = "pi", omp_cli = "omp" },
       },
     },
   })
 
   - Commands :S2TTarget, :S2TTargetInfo, :S2TTargetClear, :S2TDoctor,
-    :S2TClaudeInstall, :S2TClaudeUpdate, :S2TClaudeRotate, :S2TClaudeUninstall.
+    :S2TClaudeInstall, :S2TClaudeUpdate, :S2TClaudeRotate, :S2TClaudeUninstall,
+    :S2TPiInstall, :S2TPiUninstall, :S2TOmpInstall, :S2TOmpUninstall.
   - Per-tabpage bindings store workspace/surface UUID, session identity and
     display labels; closing a tabpage clears its binding and pending auth.
   - Only structured `tree` reads and `trigger-flash` are issued; focus/workspace
     selection commands are never used.
   - Version limits: verified on cmux 0.62.2, Claude Code 2.1.352 (user-scope
-    install hook registration) / 2.1.348 (live matrix) and Codex CLI 0.177.4.
+    install hook registration) / 2.1.348 (live matrix), Pi 0.73.1 and OMP
+   19.7.0. Codex support is dropped (Codex is not a supported delivery target).
     Claude Code uses an official in-session plugin with function hooks and a
     per-user on-demand loopback hub (protocol v2: signed HMAC requests,
     challenge proof, same-connection server proof, long polling/backoff,
@@ -184,8 +205,17 @@ cmux target integration (default off):
     and claude --plugin-dir <rendered-plugin-dir> still work. Optional Go
     backend: scripts/build-receiver-hub.sh, then backend = "go". See
     docs/claude-receiver-protocol.md and docs/claude-receiver-performance.md.
-    Codex CLI 0.177.4 remains blocked (no in-session composer draft/fill/submit
-    API; see docs/cmux-compatibility.md); the Codex adapter is disabled.
+    Pi 0.73.1 and OMP 19.7.0 use the Go hub's multi_agent_v1 capability and
+    user-scope extensions (:S2TPiInstall / :S2TOmpInstall; uninstall commands
+    revoke and remove each agent independently). If PI_CODING_AGENT_DIR is set,
+    configure distinct agent_extensions.pi_dir / omp_dir directories; Python
+    fallback disables multi-agent targets while keeping Claude working.
+    Codex support is dropped (Codex CLI 0.179.0 evidence: no composer
+    draft/fill/guard API; shared turn/start and queue add start a turn with an
+    existing draft; codex queue --message leaks text via argv and has no
+    matched completion receipt; see tests/e2e/codex.md and
+    docs/cmux-compatibility.md); the Codex adapter stays disabled and
+    send-only mode is not planned.
   - Offline tests: nvim --headless -u tests/minimal_init.lua -l tests/run.lua
 
 Notification configuration (Lua only):

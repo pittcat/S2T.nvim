@@ -58,6 +58,7 @@ support.eq(state2.instance_id, state.instance_id, "instance id preserved")
 local CONTROL_TOKEN = "ctrl-secret-token"
 local fake = {
   mode = "ok",
+  request_events = 0,
   last_request = nil,
   proof_leak_body = false,
   proof_headers = nil,
@@ -88,6 +89,7 @@ local function send_http(client, status, body_table)
 end
 
 local function handle_request_body(client, headers, raw)
+  fake.request_events = fake.request_events + 1
   local ok_json, body = pcall(vim.json.decode, raw)
   fake.last_request = {
     headers = headers,
@@ -314,6 +316,46 @@ support.eq(fake.proof_leak_body, false, "replacement received no body bytes")
 support.truthy(fake.last_request == nil, "replacement never parsed body")
 local seen_head = vim.json.encode(fake.proof_headers)
 support.truthy(seen_head:find(CONTROL_TOKEN, 1, true) == nil, "replacement saw no control token")
+
+-- 6b) Clearing/rebinding a tab while ensure_ready is pending must not send text.
+local receiver_manager = require("s2t.output.receiver_manager")
+local orig_ensure_ready = receiver_manager.ensure_ready
+local pending_ready_cb = nil
+receiver_manager.ensure_ready = function(opts, cb)
+  local callback = type(opts) == "function" and opts or cb
+  pending_ready_cb = callback
+end
+dispatch.reset()
+target_mod.reset()
+local auth_tab = vim.api.nvim_get_current_tabpage()
+assert(target_mod.bind(auth_tab, {
+  workspace_id = "ws-1",
+  surface_id = "surf-revoke",
+  agent = "claude",
+}))
+local auth_snap = assert(target_mod.snapshot(auth_tab))
+local revoke_done, revoke_res = false, nil
+dispatch.request({
+  target = auth_snap,
+  action = "fill",
+  text = "must not be sent after clear",
+  tabpage = auth_tab,
+  timeout_ms = 1200,
+}, function(r)
+  revoke_done, revoke_res = true, r
+end)
+support.wait(function() return pending_ready_cb ~= nil end, 1000)
+local sends_before_clear = fake.request_events
+target_mod.clear(auth_tab)
+support.wait(function() return revoke_done end, 1000)
+support.eq(revoke_res.ok, false, "revoked during ensure_ready not success")
+support.eq(revoke_res.status, "unknown", "revoked during ensure_ready unknown status")
+support.eq(revoke_res.code, "authorization_revoked", "revoked during ensure_ready code")
+pending_ready_cb({ ok = true })
+vim.wait(120)
+support.eq(fake.request_events, sends_before_clear,
+  "no /request sent after tab authorization was revoked during ensure_ready")
+receiver_manager.ensure_ready = orig_ensure_ready
 
 -- 7) Connection refused when hub is stopped: definite failure, no write.
 server:close()

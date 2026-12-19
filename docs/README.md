@@ -31,8 +31,10 @@ This project maintains separate Chinese and English documentation sets.
 
 - `claude-receiver-protocol.md` — protocol v2 wire contract, auth, lifecycle, errors
 - `acceptance/claude-receiver-performance.md` — receiver lifecycle/performance measurement report
-- `cmux-compatibility.md` — U1 live capability results, Claude in-session receiver, Codex gaps
-- `acceptance/20261217-011917/report.md` — latest run report (Claude V1–V10 live verified; Codex blocked)
+- `acceptance/multi-agent-receiver.md` — U1–U6 multi-agent receiver rollout, real Pi/OMP evidence, stress and red-team results
+- `cmux-compatibility.md` — U1 live capability results, Claude in-session receiver, Codex support dropped
+- `acceptance/20261217-011917/report.md` — latest run report (Claude V1–V10 live verified; Codex blocked in that round)
 - `acceptance/20261216-225749/report.md` — earlier U1/UI/offline run report
 - `../tests/e2e/voice.md` — live voice acceptance protocol
+- `../tests/e2e/codex.md` — Codex 0.179.0 U1 real capability/negative evidence
 - `../tests/e2e/report-template.md` — per-run acceptance record template

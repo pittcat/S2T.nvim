@@ -43,6 +43,10 @@ function M.get()
           fallback_to_python = true,
           auto_start = true,
         },
+        agent_extensions = {
+          pi_cli = "pi",
+          omp_cli = "omp",
+        },
       },
     },
     audio = {

@@ -1,8 +1,10 @@
-# S2T Claude 接收端协议（Protocol v2）
+# S2T 接收端协议（Protocol v2；Claude + Go 多端扩展）
 
-本文件冻结 Lua 控制端、Claude Code 会话接收插件与本地 Hub（Python / Go 两种后端）之间的
-线协议、认证、生命周期和错误语义。行为回归以 `tests/integration/hub_contract.py`（同一组黑盒
-向量分别运行 Python 与 Go 后端）和 `tests/integration/plugin_js.py` 为准。
+本文件冻结 Lua 控制端、Claude Code 会话接收插件、Pi/OMP 接收扩展与本地 Hub（Python / Go
+两种后端）之间的线协议、认证、生命周期和错误语义。行为回归以
+`tests/integration/hub_contract.py`（Python 与 Go 共用 Claude 样本；Go 额外跑多端向量）和
+`tests/integration/plugin_js.py` 为准。Python 后端保持 Claude-only；多端能力仅由 Go Hub
+通过 `multi_agent_v1` 能力声明开放（见第 6 节）。
 
 ## 1. 范围与身份
 
@@ -27,6 +29,7 @@
 | `credential_ttl_ms` | 短期会话凭据有效期（默认 `300000`） |
 | `auth_skew_ms` | 请求时间戳允许偏差（默认 `30000`） |
 | `cleanup_interval_ms` | 后台清理周期（默认 `1000`） |
+| `agent_secrets` | 仅 Go 多端：按 agent 名（`pi`/`omp`）隔离的扩展安装密钥；不出现在健康、状态、日志或进度输出中。由 `s2t-receiver-hub setup-agent --state-file … --agent pi|omp --json` 生成/轮换/移除（`--remove`），保留 Claude 的 bootstrap/control 凭据不变。|
 
 - 运行元数据写入 `<state>.runtime.json`（`0600`），只含 `pid/port/protocol/version/backend/
   instance_id/managed/started_at`，不含凭据。
@@ -71,6 +74,10 @@ s2t-receiver-v2
 - 错误码：`auth_required`、`invalid_role`、`invalid_auth`、`auth_expired`、`replay_detected`、
   `control_auth_failed`、`bootstrap_auth_failed`、`session_auth_failed`、`unknown_session`、
   `session_expired`、`session_closed`（HTTP 401）。
+- 角色 `agent`（仅 Go `/agents/register`）：请求头额外带 `X-S2T-Agent: pi|omp`，签名密钥取
+  `agent_secrets[agent]`；错误码 `invalid_agent`、`agent_not_configured`、`agent_auth_failed`、
+  `agent_disabled`。Claude 的 `bootstrap_token` 不能用于该角色，Pi/OMP 的密钥也不能用于
+  Claude `/register` 或 control 角色；nonce 重放缓存按 `agent:<name>` 分域。
 
 ### 2.1 服务身份证明
 
@@ -91,6 +98,9 @@ s2t-receiver-v2
 
 - 200：`ok, service="s2t-claude-receiver", protocol, version, backend, instance_id, pid, port,
   managed, draining, capabilities`；带 challenge 时附加 `challenge, proof`。
+- `capabilities`：Python 与旧 Hub 为 `signed_auth, long_poll, drain, challenge`；Go 额外声明
+  `multi_agent_v1`。缺少该声明的 Hub 只开放 Claude 原功能，Lua 不合并多端目标。`/status`
+  顶层同样返回 Go 的 `capabilities`。
 - 400 `invalid_challenge`。
 
 ### POST /register（bootstrap）
@@ -102,6 +112,40 @@ s2t-receiver-v2
   注册视为短期凭据刷新：保留在途 pending，追加新的 key 别名；身份变化或旧记录失效则旧记录
   移除，其在途请求按未知结果结算。
 - 错误：403 `not_in_cmux`、403 `identity_unavailable`。
+- Claude 会话增加 `generation`（注册代次，替换/重注册时递增；同身份刷新保留）、
+  `actions`（默认 `fill, submit`）和进程启动标识绑定（连接进程的 `ps -o lstart=`；PID 复用
+  会因启动标识不同而被视为新会话并移除旧记录）。
+
+### POST /agents/register（Go；角色 `agent`）
+
+- 请求头：签名头 + `X-S2T-Role: agent` + `X-S2T-Agent: pi|omp`；只用该 agent 的
+  `agent_secrets` 校验。HTTP 400 `invalid_agent`；403 `agent_not_configured`/`agent_disabled`/
+  `not_in_cmux`/`identity_unavailable`；401 `agent_auth_failed`/`invalid_role`/`auth_expired`/
+  `replay_detected`。
+- 请求体：`session_id`（扩展在当前原生上下文读到的会话 ID）、`instance_id`（每次扩展加载
+  实例随机值；重载/切换变化）、`client_version`、`extension_version`、`capabilities`
+  （`{fill?, submit?}` 声明），以及可选的 `surface_id` / `workspace_id`（扩展从自身环境读取的
+  `CMUX_SURFACE_ID` / `CMUX_WORKSPACE_ID`）。字段缺失/空返回 400 `invalid_request`；身份字段
+  含空白/控制字符或超过 128 字节返回 400 `invalid_request`。
+- 身份：连接客户端 PID 用 `lsof` 定位并沿进程祖先匹配 `pi`/`omp` 进程命令名，校验当前 UID、
+  进程启动标识 `lstart`。服务端优先用 `ps` 观测进程环境中的 `CMUX_SURFACE_ID` /
+  `CMUX_WORKSPACE_ID`；Pi/OMP 改写进程标题后原环境可能不可见，此时接受经签名通道上报的
+  `surface_id`/`workspace_id`（两者都必须非空，若 `ps` 观测到环境则必须一致，否则 403
+  `identity_mismatch`；缺失返回 403 `not_in_cmux`）。服务端把连接 PID、启动标识、UID、
+  cmux 工作区/Surface、agent 名、客户端声明的原生会话 ID、`instance_id` 与注册代次绑定到新凭据；
+  全量复核时若注册时曾观测到环境，后续必须仍可观测且一致。扩展属于同用户可信代码；进程检查
+  不能隔离同进程恶意代码，因此扩展在写入前还会复核当前会话上下文。
+- 能力交集（KTD5）：仅当 `extension_version` 等于当前扩展模板版本且 `client_version` 在已验证
+  客户端表中时，`actions` 才取“服务端已验证动作 ∩ 注册声明动作”。未验证版本仍可注册为诊断会话，
+  但 `actions=[]` 且带 `capability_reason`（`extension_version_unverified` /
+  `client_version_unverified` / `no_verified_declared_action`）；Hub 与 Lua 双方拒绝禁用动作。
+- 相同 PID、相同 agent、相同 `instance_id`、相同原生会话 ID、Surface/Workspace/启动标识且存活
+  的重注册视为短期凭据刷新：保留 `generation` 与在途 pending，追加 key 别名，更新密钥/能力声明。
+  `instance_id`、`session_id`、Surface/Workspace 或启动标识任一变化（切换、重载、退出后复用 PID）
+  都会使旧记录失效、移除旧 key、旧代次请求按 R6 结算（未投递 `session_replaced` 明确失败；已投递
+  `receipt_lost` 结果未知），并分配新的单调递增 `generation`。
+- 成功 200：`ok, protocol, agent, generation, instance_id, actions, capability_reason, key_id,
+  session_secret, credential_expires_at_ms, server_wait_max_ms, session_expires_ms`。
 
 ### POST /poll（session）
 
@@ -109,7 +153,11 @@ s2t-receiver-v2
   `server_wait_max_ms`。
 - 每会话至多一个等待请求；等待中的会话再次 `/poll` 返回 409 `poll_in_progress`。
 - 有未投递 pending 时立即交付一次：`{"ok":true,"next":{"request_id","target_version","action",
-  "text"}}`，随后清除服务端保存的正文；重复轮询返回 `next:null`。
+  "text","session_id","generation"}}`，随后清除服务端保存的正文；重复轮询返回 `next:null`。
+  `session_id`/`generation` 供 Pi/OMP 扩展在写入前核对当前上下文与注册代次；旧 Claude 插件忽略
+  这两个新增字段。
+- 长轮询等待期间会话被注销、被新 `instance_id`/会话 ID 替换或 PID 启动标识变化时，等待者被唤醒并
+  收到 401（旧 key 已删除），不会得到正文。
 - `wait_ms > 0` 且无 pending 时在会话条件变量上等待（释放共享锁），任务到达立即唤醒被选中的
   会话；等待超时返回 `{"ok":true,"next":null}`；会话关闭/过期/身份失效返回 401；
   断开/停止时释放等待状态。等待期间销毁会话记录会通知等待者并清理其 pending。
@@ -130,24 +178,41 @@ s2t-receiver-v2
 ### POST /request（control；支持同连接 100 Continue 证明）
 
 - 请求体：`request_id, target_version(任意 JSON 标量), action("fill"|"submit"), text,
-  target{session_id, surface_id, workspace_id}, timeout_ms?`。
+  target{session_id, surface_id, workspace_id, agent?, generation?}, timeout_ms?`。
 - 校验：缺少必填字段/空文本/非法动作 -> 400 `invalid_request`。
 - 路由匹配：`session_id` + `surface_id`（不匹配返回 `target_mismatch`）+ `workspace_id`；
-  无存活匹配返回 200 `target_unavailable`（失败且 `definite=true`）。
-- 同目标已有 pending 返回 `in_flight`（`definite=false`）；Hub 正在 drain 返回 `hub_draining`
-  （`definite=true`）；目标已有存活等待者时只唤醒该会话。
+  `agent`（存在时必须匹配会话 agent）与 `generation`（存在时必须等于会话注册代次）；
+  非 Claude 会话必须提供 `generation`，缺失/过期/类型不匹配均返回 `target_mismatch`
+  （失败且 `definite=true`）。无存活匹配返回 200 `target_unavailable`。
+- 动作权限：`action` 不在会话 `actions` 交集内 -> 200 `failed, definite=true,
+  code="unsupported_action"`，不排队、不投递；Lua 在发送前也做同样检查。
+- 幂等：以 `request_id` 记录请求指纹（target 字段、target_version、action、text 的 SHA-256）；
+  重复请求若指纹相同，等待同一 pending 或直接返回原始终态结果（成功/失败/受理/未知/超时），
+  绝不重新排队或再次投递；相同 `request_id` 不同指纹返回 400 `request_id_conflict`；文本不保存在
+  记录中。记录在 pending 清理后保留至少 10 分钟，janitor 回收过期记录。
+- 同目标已有 pending（不同 `request_id`）返回 `in_flight`（`definite=false`）；Hub 正在 drain
+  返回 `hub_draining`（`definite=true`）；目标已有存活等待者时只唤醒该会话。
 - 等待回执至多 `timeout_ms`（钳制 100..60000，默认 4000）：
   - 正文未投递即超时：`status="failed", definite=true, code="target_timeout"`；
   - 已投递后超时/丢回执：`status="unknown", definite=false, code="receipt_lost"`。
-- 控制连接在正文未投递前断开会取消待投递项；切换/停止期间禁止新投递。
+- 控制连接在正文未投递前断开会取消待投递项；切换/停止期间禁止新投递。drain 关闭前等待在途
+  控制响应写完再退出，避免客户端收到无响应断连。
 
 ### POST /status（control）
 
 - 返回 `ok, service, protocol, version, backend, instance_id, managed, draining, pid, port,
   server_wait_max_ms, session_expiry_ms, sessions[]`。
-- 每会话字段：`pid, session_id, surface_id, workspace_id, name, live, registered_at,
-  updated_at, last_poll_age_ms, waiting, pending_request_id, pending_action,
-  pending_delivered`。不包含凭据或正文。
+- 每会话字段：`pid, session_id, surface_id, workspace_id, name, agent, generation, actions,
+  client_version, extension_version, capability_reason, live, registered_at, updated_at,
+  last_poll_age_ms, waiting, pending_request_id, pending_action, pending_delivered`。
+  不包含凭据、启动标识或正文。旧客户端可忽略新增字段。
+- `POST /control/revoke_agent`（control）：`{"agent":"pi|omp","disable":true?}` 立即撤销该
+  agent 的全部存活会话：未投递 pending 明确失败 `code="agent_revoked"`，已投递 pending 结算为
+  `unknown/receipt_lost`，旧凭据失效；默认 `disable=true` 使其后续注册返回 403
+  `agent_disabled`。其他 agent 不受影响。
+- `POST /control/enable_agent`（control）：`{"agent":"pi|omp"}` 清除停用标记并从 0600 状态文件
+  重新读取 `agent_secrets`（用于 `setup-agent` 轮换/移除后不重启 Hub），返回 `configured`
+  表示该 agent 是否仍有安装密钥；不改动 Claude 凭据且不返回任何密钥。
 
 ### POST /control/shutdown（control）
 
@@ -159,8 +224,13 @@ s2t-receiver-v2
 
 失败码默认消息表：`busy, draft_present, composer_unavailable, fill_failed, fill_unverified,
 submit_error, submit_unverified, unsupported_action, receipt_lost, target_timeout, in_flight,
-hub_draining, identity_invalid`。`ok=true` 时 `status` 归并为 `filled`（fill）或 `submitted`
-（submit）、`definite=true`、无 `code`；`definite=false` 且非 unknown 时归一为 `unknown`。
+hub_draining, identity_invalid, accepted, agent_revoked, request_id_conflict`。
+`ok=true` 时 `status` 归并为 `filled`（fill）或 `submitted`（submit）、`definite=true`、
+无 `code`；`definite=false` 且非 unknown 时归一为 `unknown`。
+**受理单独处理**：会话 `/result` 上报 `status="accepted"`（即使 `ok=true`）时，Hub 归一为
+`ok=false, status="accepted", definite=false, code="accepted"`（或保留明确 code）与人工核对提示，
+不会变成 `filled`/`submitted` 成功；Lua `dispatch.lua` 将 `accepted` 作为“已受理待核对”状态，
+保留正文与目标、不自动重发。
 
 ## 4. 生命周期与后端
 
@@ -182,7 +252,23 @@ hub_draining, identity_invalid`。`ok=true` 时 `status` 归并为 `filled`（fi
   不触发自动降级。静态校验（`claude plugin validate`）与真实 Claude Code 2.1.352 用户级安装
   hook 注册测试见 `tests/e2e/claude_install.py`。
 
-## 5. 错误分类速查
+## 5. 多端扩展与兼容（Go）
+
+- Lua 仅当健康检查/`/status` 的 `capabilities` 含 `multi_agent_v1` 时才合并 Hub 注册的 Pi/OMP
+  目标并展示其动作；Python 后端、旧 Go 二进制或回退到 Python 时保持 Claude-only 行为，相关
+  能力明确停用并给出原因。
+- 注册密钥隔离：状态文件只把 `agent_secrets.omp` 渲染进 OMP 扩展副本，把 `agent_secrets.pi`
+  渲染进 Pi 扩展副本；两者都拿不到 `control_token` 或 Claude 的 `bootstrap_token`。扩展副本与
+  安装目录权限收紧为目录 `0700`/文件 `0600`，卸载或不符时拒绝覆盖。
+- 服务端已验证动作表（当前版本；变更需附真机证据并更新测试）：
+  - `omp` 客户端 `19.7.0` + 扩展模板 `1.0.0`：`fill`、`submit`（按扩展声明交集）。
+  - `pi` 客户端 `0.73.1` + 扩展模板 `1.0.0`：`fill`、`submit`（按扩展声明交集）。
+  - Claude 旧入口：维持 `fill`、`submit` 与既有协议样本。
+ - Codex：支持已放弃，无合格通道；不注册、不开放动作，仅诊断与负例拒绝（见 `tests/e2e/codex.md`）。
+- 回退到 Python：停止 Go 自管实例并启动 Python 后，新能力停用，Claude 插件旧入口继续工作；
+  `agent_secrets` 留在状态文件中但 Python 忽略，明确诊断多端不可用。
+
+## 6. 错误分类速查
 
 | 场景 | 阶段 | 结果 |
 |---|---|---|

@@ -30,20 +30,21 @@ const (
 )
 
 type StateConfig struct {
-	Protocol          int    `json:"protocol"`
-	HubVersion        string `json:"hub_version"`
-	TemplateVersion   string `json:"plugin_template_version"`
-	InstanceID        string `json:"instance_id"`
-	Port              int    `json:"port"`
-	URL               string `json:"url"`
-	BootstrapToken    string `json:"bootstrap_token"`
-	ControlToken      string `json:"control_token"`
-	ClaudeSessionsDir string `json:"claude_sessions_dir"`
-	ServerWaitMaxMs   int    `json:"server_wait_max_ms"`
-	SessionExpiryMs   int    `json:"session_expiry_ms"`
-	CredentialTTLMs   int    `json:"credential_ttl_ms"`
-	AuthSkewMs        int    `json:"auth_skew_ms"`
-	CleanupIntervalMs int    `json:"cleanup_interval_ms"`
+	Protocol          int               `json:"protocol"`
+	HubVersion        string            `json:"hub_version"`
+	TemplateVersion   string            `json:"plugin_template_version"`
+	InstanceID        string            `json:"instance_id"`
+	Port              int               `json:"port"`
+	URL               string            `json:"url"`
+	BootstrapToken    string            `json:"bootstrap_token"`
+	ControlToken      string            `json:"control_token"`
+	ClaudeSessionsDir string            `json:"claude_sessions_dir"`
+	ServerWaitMaxMs   int               `json:"server_wait_max_ms"`
+	SessionExpiryMs   int               `json:"session_expiry_ms"`
+	CredentialTTLMs   int               `json:"credential_ttl_ms"`
+	AuthSkewMs        int               `json:"auth_skew_ms"`
+	CleanupIntervalMs int               `json:"cleanup_interval_ms"`
+	AgentSecrets      map[string]string `json:"agent_secrets,omitempty"`
 }
 
 func normalizeStatePath(p string) (string, error) {
@@ -251,18 +252,109 @@ type runtimeInfo struct {
 
 func cmdVersion() int {
 	info := map[string]any{
-		"ok":               true,
-		"service":          serviceName,
-		"protocol":         protocolVersion,
-		"version":          hubVersion,
-		"backend":          "go",
-		"template_version": templateVersion,
-		"platform":         runtime.GOOS,
-		"machine":          runtime.GOARCH,
+		"ok":                      true,
+		"service":                 serviceName,
+		"protocol":                protocolVersion,
+		"version":                 hubVersion,
+		"backend":                 "go",
+		"template_version":        templateVersion,
+		"agent_extension_version": agentExtensionVersion,
+		"capabilities":            hubCapabilities(),
+		"platform":                runtime.GOOS,
+		"machine":                 runtime.GOARCH,
 	}
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetEscapeHTML(false)
 	_ = enc.Encode(info)
+	return 0
+}
+
+// cmdSetupAgent adds, rotates or removes one agent extension's install secret in
+// an existing private state file. It never touches the Claude bootstrap or control
+// secrets and never prints them. The generated secret is echoed once to the caller
+// (rendered into that agent's extension copy); it never enters argv or logs.
+func cmdSetupAgent(args []string) int {
+	fs := flag.NewFlagSet("setup-agent", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	stateArg := fs.String("state-file", "", "state file path")
+	agent := fs.String("agent", "", "agent name (pi|omp)")
+	remove := fs.Bool("remove", false, "remove the agent secret and disable the extension")
+	_ = fs.Bool("json", false, "emit machine-readable JSON (default)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	name := strings.TrimSpace(*agent)
+	if name != "pi" && name != "omp" {
+		return fail("invalid_agent", "agent must be pi or omp")
+	}
+	statePath, err := normalizeStatePath(*stateArg)
+	if err != nil {
+		return fail("state_unreadable", err.Error())
+	}
+	initLock := &fileLock{path: lockPath(statePath, ".init.lock")}
+	lockDeadline := time.Now().Add(10 * time.Second)
+	for !initLock.tryAcquire() {
+		if time.Now().After(lockDeadline) {
+			return failWithCode("lock_held", "another process is updating the state file", 3)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	defer initLock.release()
+	if _, reason, detail := readState(statePath); reason != "" {
+		return fail(reason, detail)
+	}
+	raw, err := os.ReadFile(statePath)
+	if err != nil {
+		return fail("state_unreadable", err.Error())
+	}
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return fail("state_corrupt", "invalid_json")
+	}
+	secrets := map[string]string{}
+	if existing, ok := doc["agent_secrets"]; ok && len(existing) > 0 {
+		_ = json.Unmarshal(existing, &secrets)
+	}
+	secret := ""
+	if *remove {
+		delete(secrets, name)
+	} else {
+		secret = randomHex(24)
+		secrets[name] = secret
+	}
+	encodedSecrets, err := json.Marshal(secrets)
+	if err != nil {
+		return fail("state_corrupt", err.Error())
+	}
+	doc["agent_secrets"] = encodedSecrets
+	out, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return fail("state_corrupt", err.Error())
+	}
+	if err := writePrivate(statePath, append(out, '\n')); err != nil {
+		return fail("state_write_failed", err.Error())
+	}
+	reply := map[string]any{
+		"ok":         true,
+		"agent":      name,
+		"state_file": statePath,
+		"configured": !*remove,
+		"removed":    *remove,
+	}
+	if secret != "" {
+		reply["secret"] = secret
+	}
+	var url string
+	var cfg StateConfig
+	if json.Unmarshal(raw, &cfg) == nil {
+		url = cfg.URL
+	}
+	if url != "" {
+		reply["url"] = url
+	}
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(reply)
 	return 0
 }
 
@@ -277,12 +369,15 @@ func fail(reason, detail string) int {
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: s2t-receiver-hub <serve|version> [flags]")
+		fmt.Fprintln(os.Stderr, "usage: s2t-receiver-hub <serve|setup-agent|version> [flags]")
 		os.Exit(2)
 	}
 	sub := os.Args[1]
 	if sub == "version" || sub == "--version" {
 		os.Exit(cmdVersion())
+	}
+	if sub == "setup-agent" {
+		os.Exit(cmdSetupAgent(os.Args[2:]))
 	}
 	if sub != "serve" {
 		fmt.Fprintf(os.Stderr, "unknown subcommand: %s\n", sub)

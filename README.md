@@ -70,6 +70,8 @@ require("s2t").setup({
       --   compatibility = "strict",        -- explicit "legacy" only for old manual v1 hub
       --   timeout_ms = 4400,
       -- },
+      -- Optional Pi/OMP extension CLI paths (multi-agent requires backend = "go"):
+      -- agent_extensions = { pi_cli = "pi", omp_cli = "omp" },
     },
   },
 })
@@ -78,8 +80,9 @@ require("s2t").setup({
 Commands available when enabled:
 
 - `:S2TClaudeInstall` / `:S2TClaudeUpdate` / `:S2TClaudeRotate` / `:S2TClaudeUninstall`: explicit one-time user-scope Claude Code plugin install, refresh, credential rotation (restart affected sessions), and uninstall. Installation is never automatic; unrelated plugins/settings and manual `--plugin-dir` copies are preserved.
+- `:S2TPiInstall` / `:S2TPiUninstall` / `:S2TOmpInstall` / `:S2TOmpUninstall`: explicitly install or disable/remove the Pi 0.73.1 / OMP 19.7.0 receiver extension. Requires a Go hub (`output.cmux.claude_receiver.backend = "go"`); install renders a private `0700/0600` copy with only that agent's install secret, and uninstall revokes pending deliveries for that agent without affecting the other clients.
 - `:S2TDoctor`: read-only diagnostics (receiver state, blocking reason, next step, hub instance and registered sessions; never starts a service or prints secrets; visible even when `ui.notify=false`)
-- `:S2TTarget`: choose and bind a Claude Code / Codex terminal target for the current tabpage (shows workspace, terminal name, short id, and receiver readiness; hidden/unregistered/stale targets keep their row for troubleshooting and are blocked from mis-delivery; bindings are per tabpage and cleaned up when a tab closes)
+- `:S2TTarget`: choose and bind a Claude Code / Pi / OMP terminal target for the current tabpage (shows workspace, terminal name, short id, and receiver readiness; Codex support is dropped, so Codex rows are diagnostic-only and refuse delivery; hidden/unregistered/stale targets keep their row for troubleshooting and are blocked from mis-delivery; bindings are per tabpage and cleaned up when a tab closes)
 - `:S2TTargetInfo`: show the current tabpage target, visibility, receiver status, blocking reason, and next step
 - `:S2TTargetClear`: clear the current tabpage binding and revoke unsubmitted remote authorization for that page
 
@@ -91,7 +94,7 @@ A bound confirmation popup shows target and state in the popup border (never in 
 - While sending, duplicate confirmation and target changes are blocked; explicit failure unlocks and keeps text and target; unknown results ask you to verify the receiver first, forbid automatic retry, and allow re-confirmation after editing
 - History replay (`Ctrl-r`) and standalone selection/history polish stay local
 
-**Version limits and receiver status**: topology, target selection, visible flashing, and focus preservation are verified on cmux 0.62.2, Claude Code 2.1.348, and Codex CLI 0.177.4.
+**Version limits and receiver status**: topology, target selection, visible flashing, and focus preservation are verified on cmux 0.62.2, Claude Code 2.1.352/2.1.348, Pi 0.73.1, and OMP 19.7.0. **Codex support is dropped**: Codex is not a supported delivery target.
 
 - **Claude Code (2.1.352 user-scope install verified; 2.1.348 live matrix verified)** uses the official in-session plugin function hooks plus a local loopback receiver hub. One-time user-scope install (explicit command, affects all projects; existing Claude sessions need a restart to load the plugin):
 
@@ -102,9 +105,10 @@ A bound confirmation popup shows target and state in the popup border (never in 
   Or from shell: `python3 lua/s2t/output/claude_receiver_hub.py install`. After enabling `output.cmux.enabled`, ordinary `claude` launches register automatically; S2T starts one shared per-user hub on demand and stops it when idle/disabled. The protocol v2 hub uses signed HMAC-SHA256 requests without sending long-term secrets, challenge-proof instance verification, same-connection server proof before prompt text is written, long polling with exponential backoff, per-session draft/busy guards, matched receipts, and unknown-result semantics without automatic retry. Backends: optimized Python (default) and optional Go built with `scripts/build-receiver-hub.sh` (`backend = "go"`, same wire protocol, automatic fallback reports reason and recovers Python). State `0600`/dir `0700`, installed copy `0700/0600`; tokens and prompt text are never logged or placed in process arguments.
 
   Manual `--plugin-dir` compatibility remains available: `claude_receiver_hub.py setup` renders a plugin directory and `serve --state-file …` runs a manual hub; launch `claude --plugin-dir <rendered-plugin-dir>`. Explicit `compatibility="legacy"` is required for old v1 wire auth.
-- **Codex CLI 0.177.4 remains blocked**: no in-session composer read/fill/submit API was found; `codex queue` starts a new turn even while a draft is present and has no fill-only or matched action receipt. The Codex adapter stays explicitly disabled.
+- **Pi 0.73.1 / OMP 19.7.0**: require the Go hub (`backend = "go"` and a trusted Go binary built via `scripts/build-receiver-hub.sh`). Run `:S2TPiInstall` / `:S2TOmpInstall` explicitly; the extension is rendered into the agent's user-scope extension directory (`~/.pi/agent/extensions/s2t-receiver` / `~/.omp/agent/extensions/s2t-receiver`) and auto-discovered on ordinary launches. In-session fill and submit are supported with draft/busy/queue/dialog/attachment guards, readback and correlated receipts; `:S2TDoctor` reports installed extension state and live Hub sessions. If `PI_CODING_AGENT_DIR` is set (both clients honor it), configure distinct `output.cmux.agent_extensions.pi_dir` / `omp_dir`; installation refuses an ambiguous shared directory. Switching back to Python disables multi-agent targets while keeping Claude working.
+- **Codex: support dropped.** Codex CLI is explicitly unsupported and will not be delivered to. Isolated TUI + shared app-server experiments show `turn/start` and `thread/queue/add` start a new turn while an existing composer draft remains, `codex queue --message` puts body text in process argv and returns only a queued id without a matched completion receipt, no composer/draft API exists in the schema, and thread identity is not continuously bound to the cmux surface (same-PID thread switch can deliver to a hidden old thread). The adapter stays disabled and send-only mode is not planned. Evidence: `tests/e2e/codex.md`.
 
-See `docs/claude-receiver-protocol.md`, `docs/cmux-compatibility.md`, `docs/acceptance/claude-receiver-performance.md`, and the latest live matrix report `docs/acceptance/20261217-011917/report.md`. The offline suite never touches real cmux or cloud services:
+See `docs/claude-receiver-protocol.md`, `docs/cmux-compatibility.md`, `docs/acceptance/claude-receiver-performance.md`, `docs/acceptance/multi-agent-receiver.md`, `tests/e2e/codex.md`, `tests/e2e/voice_agents.py`, and the latest live matrix report `docs/acceptance/20261217-011917/report.md`. The offline suite never touches real cmux or cloud services:
 
 ```sh
 nvim --headless -u tests/minimal_init.lua -l tests/run.lua

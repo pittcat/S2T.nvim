@@ -61,7 +61,7 @@ S2T.nvim is a Neovim plugin for speech-to-text transcription and text polishing.
 - **lua/s2t/core/target.lua** - Per-tabpage cmux target binding and validation
 - **lua/s2t/core/doctor.lua** - Read-only receiver/cmux diagnostics (`:S2TDoctor`)
 - **lua/s2t/core/claude_install.lua** - User-scope Claude receiver plugin install/update/rotate/uninstall
-- **lua/s2t/output/** - Output dispatch, cmux/Claude/Codex adapters, receiver manager and Python hub
+- **lua/s2t/output/** - Output dispatch, cmux/Claude/Pi/OMP adapters, receiver manager and Python hub (Codex support dropped; diagnostics/refusal only)
 - **lua/s2t/output/claude_plugin/** - Claude Code function-hook receiver plugin (hooks.json + receiver.js)
 - **receiver/** - Optional Go backend for the receiver hub (`hub.go`, `main.go`)
 - **tests/** - Offline test suite (`nvim --headless -u tests/minimal_init.lua -l tests/run.lua`)
@@ -92,13 +92,13 @@ S2T.nvim is a Neovim plugin for speech-to-text transcription and text polishing.
 - Note: there is no `:S2TDictionary` command; term correction is built into `text/terms.lua`
 
 ### cmux Target Routing (disabled by default, `output.cmux.enabled = false`)
-- `:S2TTarget` - Bind a Claude Code / Codex cmux terminal target for the current tabpage (fzf-lua)
+- `:S2TTarget` - Bind a Claude Code / Pi / OMP cmux terminal target for the current tabpage (fzf-lua)
 - `:S2TTargetInfo` - Show current tabpage target, visibility and receiver status
 - `:S2TTargetClear` - Clear binding and revoke unsubmitted remote authorization
 - `:S2TDoctor` - Read-only diagnostics (receiver state, blocking reason, hub instance, sessions)
 - `:S2TClaudeInstall` / `:S2TClaudeUpdate` / `:S2TClaudeRotate` / `:S2TClaudeUninstall` - Manage user-scope Claude receiver plugin
 - Confirm popup in target mode: `Tab` temporarily switches target, `f` re-flashes, `Enter` submits once, `Ctrl-S` fills only, insert-mode `Enter` inserts newline, `p` polishes, `y` copies, `q`/`Esc` cancels
-- Codex adapter is explicitly disabled (no in-session composer draft/fill/submit API)
+- Codex support is dropped; the adapter stays disabled for diagnostics/refusal only (no in-session composer draft/fill/submit API)
 
 ### Debugging
 - `:S2TDebugOn` / `:S2TDebugOff` - Enable/disable debug logging (`/tmp/speech-to-text-debug.flag`)

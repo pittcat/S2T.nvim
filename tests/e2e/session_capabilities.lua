@@ -50,6 +50,23 @@ for _, action in ipairs({ "fill", "submit" }) do
   print("PASS simulated " .. action .. " + 6 state changes")
 end
 
+-- U1/U5: every verified Codex version is blocked for delivery; unknown versions
+-- and missing thread mapping are refused separately. This is a negative check,
+-- not a simulated pass.
+local codex = require("s2t.output.codex")
+assert(codex.probed_version == "0.179.0", "Codex evidence version")
+assert(codex.supported == false and codex.fill_supported == false and codex.submit_supported == false,
+  "Codex actions must stay disabled")
+assert(codex.send_only_supported == false, "Codex send-only stays default-off/unimplemented")
+local cap179 = codex.version_capabilities("0.179.0", { thread_mapping = true })
+assert(cap179.code == "unsupported_channel" and cap179.fill == false and cap179.submit == false,
+  "Codex 0.179.0 decision table")
+assert(codex.version_capabilities("9.9.9", { thread_mapping = true }).code == "version_unverified",
+  "unknown Codex version refused")
+assert(codex.version_capabilities("0.179.0", { thread_mapping = false }).code == "missing_thread_mapping",
+  "missing Codex thread mapping refused")
+print("PASS Codex 0.179.0 blocked decision table and refusals")
+
 if vim.env.S2T_CMUX_PROBE == "1" then
   local function query(args)
     local result = vim.system(args):wait(5000)

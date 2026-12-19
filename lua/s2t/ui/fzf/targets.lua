@@ -26,12 +26,65 @@ local function parse_line(line)
   return line:match("^(%S+)\t")
 end
 
+local function normalize_actions(raw)
+  if type(raw) ~= "table" then
+    return nil
+  end
+  local out = { fill = false, submit = false }
+  for k, v in pairs(raw) do
+    if type(k) == "number" and type(v) == "string" then
+      if v == "fill" or v == "submit" then
+        out[v] = true
+      end
+    elseif (k == "fill" or k == "submit") and v == true then
+      out[k] = true
+    end
+  end
+  return out
+end
+
+local function actions_text(actions, capability_reason)
+  local norm = normalize_actions(actions)
+  if norm then
+    local names = {}
+    if norm.fill then
+      names[#names + 1] = "填入(Ctrl-S)"
+    end
+    if norm.submit then
+      names[#names + 1] = "提交(Enter)"
+    end
+    if #names > 0 then
+      return table.concat(names, ", ")
+    end
+    return "无（" .. tostring(capability_reason or "no_verified_action") .. "）"
+  end
+  return "无（未提供动作证据）"
+end
+
+local function session_short(value)
+  if type(value) ~= "string" or value == "" then
+    return "-"
+  end
+  local compact = value:gsub("[^%w]", "")
+  return compact:sub(1, 8)
+end
+
 local function receiver_suffix(candidate)
   if candidate.delivery_status_text then
     return " · 接收: " .. candidate.delivery_status_text
   end
   if candidate.receiver_status_text then
     return " · 接收: " .. candidate.receiver_status_text
+  end
+  return ""
+end
+
+local function actions_suffix(candidate)
+  if candidate.receiver_status == "connected" then
+    return " · 动作: " .. actions_text(candidate.actions, candidate.capability_reason)
+  end
+  if candidate.capability_reason then
+    return " · 阻塞: " .. tostring(candidate.capability_reason)
   end
   return ""
 end
@@ -44,22 +97,33 @@ local function candidate_line(candidate)
   local agent = candidate.agent and candidate.agent ~= "unknown" and (" · " .. candidate.agent) or ""
   local status = candidate.session_status and candidate.session_status ~= "unknown"
       and (" · " .. candidate.session_status) or ""
-  return string.format("%s\t%s%s%s%s", candidate.surface_id, label, agent, status,
-    receiver_suffix(candidate))
+  return string.format("%s\t%s%s%s%s%s", candidate.surface_id, label, agent, status,
+    actions_suffix(candidate), receiver_suffix(candidate))
 end
 
 local function candidate_preview(candidate)
   local lines = {
+    "客户端: " .. tostring(candidate.agent or "unknown"),
     "工作区: " .. tostring(candidate.workspace_title or ""),
     "终端: " .. tostring(candidate.surface_title or ""),
     "短标识: " .. tostring(candidate.short_id or ""),
     "类型: " .. tostring(candidate.agent or "unknown"),
+    "会话短标识: " .. session_short(candidate.session_id),
   }
   if candidate.session_id then
     lines[#lines + 1] = "会话标识: " .. tostring(candidate.session_id)
   end
+  if candidate.generation ~= nil then
+    lines[#lines + 1] = "注册代次: " .. tostring(candidate.generation)
+  end
   if candidate.session_status then
     lines[#lines + 1] = "会话状态: " .. tostring(candidate.session_status)
+  end
+  if candidate.receiver_status == "connected" or candidate.actions ~= nil then
+    lines[#lines + 1] = "可用动作: " .. actions_text(candidate.actions, candidate.capability_reason)
+  end
+  if candidate.capability_reason then
+    lines[#lines + 1] = "动作阻塞原因: " .. tostring(candidate.capability_reason)
   end
   if candidate.visible then
     lines[#lines + 1] = "可见性: 可见"
@@ -112,7 +176,7 @@ function M.show()
       end
       local candidates = res.candidates or {}
       if #candidates == 0 then
-        local msg = "No Claude Code / Codex cmux targets found"
+        local msg = "No Claude Code / Pi / OMP cmux targets found"
         echo_lines({ msg })
         notify.warn(msg)
         return
@@ -124,7 +188,7 @@ function M.show()
         lines[#lines + 1] = candidate_line(candidate)
       end
       if #lines == 0 then
-        local msg = "No Claude Code / Codex cmux targets found"
+        local msg = "No Claude Code / Pi / OMP cmux targets found"
         echo_lines({ msg })
         notify.warn(msg)
         return
@@ -157,6 +221,19 @@ function M.show()
               tostring(candidate.delivery_status_text or candidate.receiver_status_text or candidate.receiver_status),
               tostring(candidate.delivery_reason or candidate.receiver_reason or candidate.receiver_status),
               tostring(candidate.delivery_next_step or candidate.receiver_next_step or "-")
+            )
+            echo_lines({ msg })
+            notify.error(msg)
+            return
+          end
+          local action_names = actions_text(candidate.actions, candidate.capability_reason)
+          local action_norm = normalize_actions(candidate.actions)
+          if action_norm and not action_norm.fill and not action_norm.submit then
+            local msg = string.format(
+              "接收端动作已禁用：%s。阻塞原因：%s。下一步：%s",
+              action_names,
+              tostring(candidate.capability_reason or candidate.receiver_reason or "-"),
+              tostring(candidate.receiver_next_step or "-")
             )
             echo_lines({ msg })
             notify.error(msg)
@@ -231,7 +308,11 @@ local function info_report(binding, refreshed, inspect)
   local lines = {
     "S2T 目标信息",
     "标签: " .. tostring((refreshed and refreshed.label) or (binding and binding.label) or "-"),
+    "客户端: " .. tostring((binding and (binding.agent or binding.kind)) or "unknown"),
     "Surface 短标识: " .. tostring((binding and binding.short_id) or "-"),
+    "会话短标识: " .. session_short(binding and binding.session_id),
+    "注册代次: " .. tostring((binding and binding.generation) or "-"),
+    "可用动作: " .. actions_text(binding and binding.actions, binding and binding.capability_reason),
     "可见性: " .. (visible == true and "可见" or (visible == false and ("隐藏（" .. cmux.hidden_reason_text(hidden_reason or "hidden") .. "）") or "未刷新")),
     "接收状态: " .. tostring(display.status_text) .. " [" .. tostring(display.status) .. "]",
   }

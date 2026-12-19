@@ -70,6 +70,8 @@ require("s2t").setup({
       --   compatibility = "strict",        -- 仅旧版手动 v1 Hub 才显式设置 "legacy"
       --   timeout_ms = 4400,
       -- },
+      -- Pi/OMP 接收扩展 CLI 路径（多端能力要求 backend = "go"）：
+      -- agent_extensions = { pi_cli = "pi", omp_cli = "omp" },
     },
   },
 })
@@ -78,8 +80,9 @@ require("s2t").setup({
 开启后可用的命令：
 
 - `:S2TClaudeInstall` / `:S2TClaudeUpdate` / `:S2TClaudeRotate` / `:S2TClaudeUninstall`：显式一次性用户级 Claude Code 插件安装、刷新、轮换凭据（提示重启受影响会话）与卸载。安装不会自动触发；保留无关插件/设置与手动 `--plugin-dir` 副本。
+- `:S2TPiInstall` / `:S2TPiUninstall` / `:S2TOmpInstall` / `:S2TOmpUninstall`：显式安装或停用/移除 Pi 0.73.1 / OMP 19.7.0 接收扩展。需要 Go Hub（`output.cmux.claude_receiver.backend = "go"`）；安装副本权限为目录 `0700`/文件 `0600`，只含该 agent 的安装密钥；卸载会立即撤销该 agent 未发出的投递，且不影响另一端。
 - `:S2TDoctor`：只读诊断（接收状态、阻断原因、下一步、Hub 实例与已登记会话；不启动服务、不输出密钥；`ui.notify=false` 时也可见）
-- `:S2TTarget`：在当前 Tabpage 选择并绑定 Claude Code / Codex 终端目标（显示工作区、终端名、短标识与接收就绪状态；隐藏/未注册/身份失效行保留供排错并阻止误发；每个 Tabpage 独立绑定，关页自动清理）
+- `:S2TTarget`：在当前 Tabpage 选择并绑定 Claude Code / Pi / OMP 终端目标（显示工作区、终端名、短标识与接收就绪状态；Codex 支持已放弃，Codex 行仅供诊断并拒绝投递；隐藏/未注册/身份失效行保留供排错并阻止误发；每个 Tabpage 独立绑定，关页自动清理）
 - `:S2TTargetInfo`：查看当前 Tabpage 的目标、可见性、接收状态、阻断原因与下一步
 - `:S2TTargetClear`：清除当前 Tabpage 绑定，同时撤销该页尚未提交的远端授权
 
@@ -91,7 +94,7 @@ require("s2t").setup({
 - 发送中屏蔽重复确认并禁用改投；明确拒绝/失败会解锁并保留正文与目标；结果未知时提示先核对接收端，禁止自动重试，修改正文后可重新确认
 - 历史回放（`Ctrl-r`）与独立的选区/历史润色保持本地行为
 
-**版本限制与接收端状态**：已在 cmux 0.62.2、Claude Code 2.1.348、Codex CLI 0.177.4 上验证拓扑、目标选择、可见闪烁与焦点不变。
+**版本限制与接收端状态**：已在 cmux 0.62.2、Claude Code 2.1.352/2.1.348、Pi 0.73.1、OMP 19.7.0 上验证。**Codex 支持已放弃**：Codex 不是受支持的投递目标。
 
 - **Claude Code（2.1.352 用户级安装实测；2.1.348 真机矩阵已验证）** 通过官方会话内插件 function hooks + 本机 loopback 接收端 hub 支持。一次性用户级安装由显式命令触发（对所有项目生效；已有 Claude 会话需重启加载插件）：
 
@@ -102,9 +105,10 @@ require("s2t").setup({
   或命令行 `python3 lua/s2t/output/claude_receiver_hub.py install`。启用 `output.cmux.enabled` 后，普通 `claude` 启动即自动注册；S2T 按需拉起同一用户共享的单个 Hub，关闭/禁用时不拉起服务。协议 v2 使用不传长期密钥的 HMAC-SHA256 请求签名、挑战证明实例身份、写入正文前的同连接服务端证明、长轮询与指数退避、逐会话草稿/忙碌保护、匹配回执与未知结果禁止自动重试。后端支持优化 Python（默认）和可选 Go（`scripts/build-receiver-hub.sh`，`backend="go"`，同协议，失败时报告原因并恢复经验证 Python）。状态文件 `0600`/目录 `0700`，安装副本 `0700/0600`；凭据与正文不进入日志或进程参数。
 
   仍保留手动 `--plugin-dir` 兼容：`claude_receiver_hub.py setup` 渲染插件目录，`serve --state-file …` 手动启动 Hub，随后 `claude --plugin-dir <rendered-plugin-dir>`。旧版 v1 线协议需显式设置 `compatibility="legacy"`。
-- **Codex CLI 0.177.4 仍阻塞**：未找到既有 TUI 会话内读取草稿/仅填入/提交的官方接口；`codex queue` 在已有草稿时仍开启新轮次且无动作回执，Codex 适配器保持显式禁用。
+- **Pi 0.73.1 / OMP 19.7.0**：需要 Go Hub（`backend = "go"`，Go 二进制通过 `scripts/build-receiver-hub.sh` 构建并置于可信路径）。显式执行 `:S2TPiInstall` / `:S2TOmpInstall` 将扩展渲染到该客户端用户级扩展目录（`~/.pi/agent/extensions/s2t-receiver` / `~/.omp/agent/extensions/s2t-receiver`），普通启动即自动发现。真实会话内支持填入与提交，具备草稿/忙碌/排队/弹窗/附件保护、回读校验与匹配回执；`:S2TDoctor` 显示扩展安装状态与在线 Hub 会话。若设置了 `PI_CODING_AGENT_DIR`（两端都遵循该变量），请显式配置不同的 `output.cmux.agent_extensions.pi_dir` / `omp_dir`，否则安装在共享目录时会拒绝。回退 Python 后多端目标停用，Claude 旧路径继续工作。
+- **Codex：支持已放弃。** Codex CLI 明确不受支持，不会向它投递。隔离真实 TUI + 共享 app-server 实验显示 `turn/start` 与 `thread/queue/add` 在已有 composer 草稿时仍开启新轮次；`codex queue --message` 正文进入进程参数且只返回排队 id、无匹配完成回执；schema 无 composer/草稿接口，线程身份也未持续绑定到 cmux surface（同 PID 切换线程可向隐藏旧线程投递）。Codex 适配器保持禁用，也不计划提供仅发送模式。证据见 `tests/e2e/codex.md`。
 
-详见 `docs/claude-receiver-protocol.md`、`docs/cmux-compatibility.md`、`docs/acceptance/claude-receiver-performance.md` 与真机矩阵报告 `docs/acceptance/20261217-011917/report.md`。离线测试不访问真实 cmux 或云端：
+详见 `docs/claude-receiver-protocol.md`、`docs/cmux-compatibility.md`、`docs/acceptance/claude-receiver-performance.md`、`docs/acceptance/multi-agent-receiver.md`、`tests/e2e/codex.md`、`tests/e2e/voice_agents.py` 与真机矩阵报告 `docs/acceptance/20261217-011917/report.md`。离线测试不访问真实 cmux 或云端：
 
 ```sh
 nvim --headless -u tests/minimal_init.lua -l tests/run.lua

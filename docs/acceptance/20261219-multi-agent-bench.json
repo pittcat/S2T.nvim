@@ -1,0 +1,1396 @@
+{
+  "note": "Primary benchmark: 0/1/10 sessions, warmup 5s, duration 20s, 100 deliveries/action, 3 rounds, Go hub, Python control client (measured before the final re-review hardening; protocol and workload unchanged). Post-hardening smoke (final code): warmup 2s, duration 10s, 100 deliveries/action, 1 round, pure and mixed 0/1/10 sessions. Verification contract full 60s warmup / 600s duration / 3 rounds and 1-hour churn were NOT run; default backend remains Python.",
+  "environment": {
+    "date": "2026-12-19",
+    "platform": "macOS Darwin 24.6.0 arm64",
+    "neovim": "0.13.0",
+    "go": "1.26.1",
+    "python": "3.14.7",
+    "node": "24.22.1",
+    "bun": "1.3.10",
+    "cmux": "0.62.2 (77)",
+    "claude": "2.1.352 (live rerun skipped in this round: ANTHROPIC env missing)",
+    "pi": "0.73.1",
+    "omp": "19.7.0",
+    "codex": "0.179.0 (historical 0.177.4 / schema 0.160.0)",
+    "commit": "9651fcc + working tree"
+  },
+  "primary": {
+    "pure_claude": {
+      "parameters": {
+        "backend": "go",
+        "protocol": "v2",
+        "original": false,
+        "hub_script": null,
+        "go_binary": "/tmp/s2t-receiver-hub-bench",
+        "warmup_s": 5.0,
+        "duration_s": 20.0,
+        "deliveries_per_action": 100,
+        "poll_wait_ms": 12000,
+        "rounds": 3,
+        "churn_s": 0.0,
+        "mixed": false
+      },
+      "runs": [
+        {
+          "round": 1,
+          "sessions": 0,
+          "mixed": null,
+          "startup": {
+            "hub_ready_ms": 386.938,
+            "agents_registered_ms": 0.007
+          },
+          "idle": {
+            "wall_s": 20.705,
+            "rss_median_bytes": 9568256,
+            "rss_max_bytes": 9568256,
+            "rss_min_bytes": 9568256,
+            "cpu_percent": 0.0,
+            "requests": 0,
+            "requests_per_s": 0.0,
+            "polls_per_session_per_s": 0.0
+          },
+          "delivery": {
+            "fill": {
+              "n": 0
+            },
+            "submit": {
+              "n": 0
+            },
+            "losses": null,
+            "by_agent": {}
+          }
+        },
+        {
+          "round": 1,
+          "sessions": 1,
+          "mixed": null,
+          "startup": {
+            "hub_ready_ms": 29.813,
+            "agents_registered_ms": 573.854
+          },
+          "idle": {
+            "wall_s": 20.748,
+            "rss_median_bytes": 10715136,
+            "rss_max_bytes": 10846208,
+            "rss_min_bytes": 10600448,
+            "cpu_percent": 0.0964,
+            "requests": 2,
+            "requests_per_s": 0.0964,
+            "polls_per_session_per_s": 0.0964
+          },
+          "delivery": {
+            "fill": {
+              "n": 100,
+              "first_ms": 9.197,
+              "p50_ms": 8.655,
+              "p95_ms": 9.665,
+              "max_ms": 10.154,
+              "min_ms": 0.708
+            },
+            "submit": {
+              "n": 100,
+              "first_ms": 9.194,
+              "p50_ms": 8.948,
+              "p95_ms": 10.043,
+              "max_ms": 10.363,
+              "min_ms": 0.695
+            },
+            "losses": 0,
+            "by_agent": {
+              "fill": {
+                "claude": {
+                  "n": 100,
+                  "p50_ms": 8.655,
+                  "p95_ms": 9.665,
+                  "max_ms": 10.154
+                }
+              },
+              "submit": {
+                "claude": {
+                  "n": 100,
+                  "p50_ms": 8.948,
+                  "p95_ms": 10.043,
+                  "max_ms": 10.363
+                }
+              }
+            }
+          }
+        },
+        {
+          "round": 1,
+          "sessions": 10,
+          "mixed": null,
+          "startup": {
+            "hub_ready_ms": 28.942,
+            "agents_registered_ms": 665.563
+          },
+          "idle": {
+            "wall_s": 20.766,
+            "rss_median_bytes": 15663104,
+            "rss_max_bytes": 15761408,
+            "rss_min_bytes": 15368192,
+            "cpu_percent": 0.3852,
+            "requests": 20,
+            "requests_per_s": 0.9631,
+            "polls_per_session_per_s": 0.0963
+          },
+          "delivery": {
+            "fill": {
+              "n": 100,
+              "first_ms": 9.878,
+              "p50_ms": 9.757,
+              "p95_ms": 10.656,
+              "max_ms": 11.244,
+              "min_ms": 8.246
+            },
+            "submit": {
+              "n": 100,
+              "first_ms": 10.045,
+              "p50_ms": 9.37,
+              "p95_ms": 10.388,
+              "max_ms": 10.821,
+              "min_ms": 8.296
+            },
+            "losses": 0,
+            "by_agent": {
+              "fill": {
+                "claude": {
+                  "n": 100,
+                  "p50_ms": 9.757,
+                  "p95_ms": 10.656,
+                  "max_ms": 11.244
+                }
+              },
+              "submit": {
+                "claude": {
+                  "n": 100,
+                  "p50_ms": 9.37,
+                  "p95_ms": 10.388,
+                  "max_ms": 10.821
+                }
+              }
+            }
+          }
+        },
+        {
+          "round": 2,
+          "sessions": 0,
+          "mixed": null,
+          "startup": {
+            "hub_ready_ms": 22.995,
+            "agents_registered_ms": 0.007
+          },
+          "idle": {
+            "wall_s": 20.744,
+            "rss_median_bytes": 9388032,
+            "rss_max_bytes": 9388032,
+            "rss_min_bytes": 9388032,
+            "cpu_percent": 0.0,
+            "requests": 0,
+            "requests_per_s": 0.0,
+            "polls_per_session_per_s": 0.0
+          },
+          "delivery": {
+            "fill": {
+              "n": 0
+            },
+            "submit": {
+              "n": 0
+            },
+            "losses": null,
+            "by_agent": {}
+          }
+        },
+        {
+          "round": 2,
+          "sessions": 1,
+          "mixed": null,
+          "startup": {
+            "hub_ready_ms": 30.158,
+            "agents_registered_ms": 616.715
+          },
+          "idle": {
+            "wall_s": 20.703,
+            "rss_median_bytes": 10665984,
+            "rss_max_bytes": 10698752,
+            "rss_min_bytes": 10518528,
+            "cpu_percent": 0.0483,
+            "requests": 2,
+            "requests_per_s": 0.0966,
+            "polls_per_session_per_s": 0.0966
+          },
+          "delivery": {
+            "fill": {
+              "n": 100,
+              "first_ms": 9.811,
+              "p50_ms": 9.325,
+              "p95_ms": 11.032,
+              "max_ms": 13.342,
+              "min_ms": 0.805
+            },
+            "submit": {
+              "n": 100,
+              "first_ms": 9.442,
+              "p50_ms": 9.527,
+              "p95_ms": 10.701,
+              "max_ms": 24.066,
+              "min_ms": 0.683
+            },
+            "losses": 0,
+            "by_agent": {
+              "fill": {
+                "claude": {
+                  "n": 100,
+                  "p50_ms": 9.325,
+                  "p95_ms": 11.032,
+                  "max_ms": 13.342
+                }
+              },
+              "submit": {
+                "claude": {
+                  "n": 100,
+                  "p50_ms": 9.527,
+                  "p95_ms": 10.701,
+                  "max_ms": 24.066
+                }
+              }
+            }
+          }
+        },
+        {
+          "round": 2,
+          "sessions": 10,
+          "mixed": null,
+          "startup": {
+            "hub_ready_ms": 25.383,
+            "agents_registered_ms": 736.316
+          },
+          "idle": {
+            "wall_s": 20.708,
+            "rss_median_bytes": 15499264,
+            "rss_max_bytes": 15581184,
+            "rss_min_bytes": 15499264,
+            "cpu_percent": 0.4829,
+            "requests": 20,
+            "requests_per_s": 0.9658,
+            "polls_per_session_per_s": 0.0966
+          },
+          "delivery": {
+            "fill": {
+              "n": 100,
+              "first_ms": 10.467,
+              "p50_ms": 9.449,
+              "p95_ms": 10.925,
+              "max_ms": 12.153,
+              "min_ms": 8.247
+            },
+            "submit": {
+              "n": 100,
+              "first_ms": 8.913,
+              "p50_ms": 9.602,
+              "p95_ms": 10.949,
+              "max_ms": 12.071,
+              "min_ms": 8.351
+            },
+            "losses": 0,
+            "by_agent": {
+              "fill": {
+                "claude": {
+                  "n": 100,
+                  "p50_ms": 9.449,
+                  "p95_ms": 10.925,
+                  "max_ms": 12.153
+                }
+              },
+              "submit": {
+                "claude": {
+                  "n": 100,
+                  "p50_ms": 9.602,
+                  "p95_ms": 10.949,
+                  "max_ms": 12.071
+                }
+              }
+            }
+          }
+        },
+        {
+          "round": 3,
+          "sessions": 0,
+          "mixed": null,
+          "startup": {
+            "hub_ready_ms": 30.124,
+            "agents_registered_ms": 0.004
+          },
+          "idle": {
+            "wall_s": 20.647,
+            "rss_median_bytes": 9437184,
+            "rss_max_bytes": 9437184,
+            "rss_min_bytes": 9437184,
+            "cpu_percent": 0.0,
+            "requests": 0,
+            "requests_per_s": 0.0,
+            "polls_per_session_per_s": 0.0
+          },
+          "delivery": {
+            "fill": {
+              "n": 0
+            },
+            "submit": {
+              "n": 0
+            },
+            "losses": null,
+            "by_agent": {}
+          }
+        },
+        {
+          "round": 3,
+          "sessions": 1,
+          "mixed": null,
+          "startup": {
+            "hub_ready_ms": 30.633,
+            "agents_registered_ms": 619.444
+          },
+          "idle": {
+            "wall_s": 20.69,
+            "rss_median_bytes": 10584064,
+            "rss_max_bytes": 10633216,
+            "rss_min_bytes": 10436608,
+            "cpu_percent": 0.0967,
+            "requests": 2,
+            "requests_per_s": 0.0967,
+            "polls_per_session_per_s": 0.0967
+          },
+          "delivery": {
+            "fill": {
+              "n": 100,
+              "first_ms": 9.408,
+              "p50_ms": 8.51,
+              "p95_ms": 9.709,
+              "max_ms": 10.976,
+              "min_ms": 0.75
+            },
+            "submit": {
+              "n": 100,
+              "first_ms": 0.808,
+              "p50_ms": 8.489,
+              "p95_ms": 9.711,
+              "max_ms": 10.983,
+              "min_ms": 0.762
+            },
+            "losses": 0,
+            "by_agent": {
+              "fill": {
+                "claude": {
+                  "n": 100,
+                  "p50_ms": 8.51,
+                  "p95_ms": 9.709,
+                  "max_ms": 10.976
+                }
+              },
+              "submit": {
+                "claude": {
+                  "n": 100,
+                  "p50_ms": 8.489,
+                  "p95_ms": 9.711,
+                  "max_ms": 10.983
+                }
+              }
+            }
+          }
+        },
+        {
+          "round": 3,
+          "sessions": 10,
+          "mixed": null,
+          "startup": {
+            "hub_ready_ms": 23.755,
+            "agents_registered_ms": 658.634
+          },
+          "idle": {
+            "wall_s": 20.624,
+            "rss_median_bytes": 15663104,
+            "rss_max_bytes": 15679488,
+            "rss_min_bytes": 15548416,
+            "cpu_percent": 0.4364,
+            "requests": 20,
+            "requests_per_s": 0.9698,
+            "polls_per_session_per_s": 0.097
+          },
+          "delivery": {
+            "fill": {
+              "n": 100,
+              "first_ms": 9.793,
+              "p50_ms": 9.255,
+              "p95_ms": 10.154,
+              "max_ms": 10.757,
+              "min_ms": 8.099
+            },
+            "submit": {
+              "n": 100,
+              "first_ms": 9.773,
+              "p50_ms": 9.551,
+              "p95_ms": 10.348,
+              "max_ms": 11.098,
+              "min_ms": 8.135
+            },
+            "losses": 0,
+            "by_agent": {
+              "fill": {
+                "claude": {
+                  "n": 100,
+                  "p50_ms": 9.255,
+                  "p95_ms": 10.154,
+                  "max_ms": 10.757
+                }
+              },
+              "submit": {
+                "claude": {
+                  "n": 100,
+                  "p50_ms": 9.551,
+                  "p95_ms": 10.348,
+                  "max_ms": 11.098
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "mixed_6claude_2pi_2omp": {
+      "parameters": {
+        "backend": "go",
+        "protocol": "v2",
+        "original": false,
+        "hub_script": null,
+        "go_binary": "/tmp/s2t-receiver-hub-bench",
+        "warmup_s": 5.0,
+        "duration_s": 20.0,
+        "deliveries_per_action": 100,
+        "poll_wait_ms": 12000,
+        "rounds": 3,
+        "churn_s": 0.0,
+        "mixed": true
+      },
+      "runs": [
+        {
+          "round": 1,
+          "sessions": 0,
+          "mixed": null,
+          "startup": {
+            "hub_ready_ms": 32.167,
+            "agents_registered_ms": 0.005
+          },
+          "idle": {
+            "wall_s": 20.618,
+            "rss_median_bytes": 9437184,
+            "rss_max_bytes": 9437184,
+            "rss_min_bytes": 9437184,
+            "cpu_percent": 0.0,
+            "requests": 0,
+            "requests_per_s": 0.0,
+            "polls_per_session_per_s": 0.0
+          },
+          "delivery": {
+            "fill": {
+              "n": 0
+            },
+            "submit": {
+              "n": 0
+            },
+            "losses": null,
+            "by_agent": {}
+          }
+        },
+        {
+          "round": 1,
+          "sessions": 1,
+          "mixed": null,
+          "startup": {
+            "hub_ready_ms": 22.622,
+            "agents_registered_ms": 628.439
+          },
+          "idle": {
+            "wall_s": 20.618,
+            "rss_median_bytes": 10559488,
+            "rss_max_bytes": 10633216,
+            "rss_min_bytes": 10403840,
+            "cpu_percent": 0.0485,
+            "requests": 2,
+            "requests_per_s": 0.097,
+            "polls_per_session_per_s": 0.097
+          },
+          "delivery": {
+            "fill": {
+              "n": 100,
+              "first_ms": 10.191,
+              "p50_ms": 9.08,
+              "p95_ms": 10.284,
+              "max_ms": 11.571,
+              "min_ms": 0.75
+            },
+            "submit": {
+              "n": 100,
+              "first_ms": 9.109,
+              "p50_ms": 9.167,
+              "p95_ms": 10.868,
+              "max_ms": 13.086,
+              "min_ms": 0.641
+            },
+            "losses": 0,
+            "by_agent": {
+              "fill": {
+                "claude": {
+                  "n": 100,
+                  "p50_ms": 9.08,
+                  "p95_ms": 10.284,
+                  "max_ms": 11.571
+                }
+              },
+              "submit": {
+                "claude": {
+                  "n": 100,
+                  "p50_ms": 9.167,
+                  "p95_ms": 10.868,
+                  "max_ms": 13.086
+                }
+              }
+            }
+          }
+        },
+        {
+          "round": 1,
+          "sessions": 10,
+          "mixed": null,
+          "startup": {
+            "hub_ready_ms": 26.678,
+            "agents_registered_ms": 1031.7
+          },
+          "idle": {
+            "wall_s": 20.669,
+            "rss_median_bytes": 15319040,
+            "rss_max_bytes": 15417344,
+            "rss_min_bytes": 15302656,
+            "cpu_percent": 0.3387,
+            "requests": 20,
+            "requests_per_s": 0.9676,
+            "polls_per_session_per_s": 0.0968
+          },
+          "delivery": {
+            "fill": {
+              "n": 100,
+              "first_ms": 9.665,
+              "p50_ms": 9.664,
+              "p95_ms": 12.811,
+              "max_ms": 16.137,
+              "min_ms": 7.974
+            },
+            "submit": {
+              "n": 100,
+              "first_ms": 8.972,
+              "p50_ms": 10.028,
+              "p95_ms": 13.025,
+              "max_ms": 15.856,
+              "min_ms": 8.337
+            },
+            "losses": 0,
+            "by_agent": {
+              "fill": {
+                "claude": {
+                  "n": 60,
+                  "p50_ms": 9.141,
+                  "p95_ms": 9.948,
+                  "max_ms": 10.6
+                },
+                "omp": {
+                  "n": 20,
+                  "p50_ms": 12.04,
+                  "p95_ms": 12.632,
+                  "max_ms": 12.811
+                },
+                "pi": {
+                  "n": 20,
+                  "p50_ms": 12.309,
+                  "p95_ms": 14.881,
+                  "max_ms": 16.137
+                }
+              },
+              "submit": {
+                "claude": {
+                  "n": 60,
+                  "p50_ms": 9.437,
+                  "p95_ms": 10.408,
+                  "max_ms": 11.3
+                },
+                "omp": {
+                  "n": 20,
+                  "p50_ms": 11.957,
+                  "p95_ms": 12.872,
+                  "max_ms": 14.389
+                },
+                "pi": {
+                  "n": 20,
+                  "p50_ms": 12.364,
+                  "p95_ms": 14.734,
+                  "max_ms": 15.856
+                }
+              }
+            }
+          }
+        },
+        {
+          "round": 2,
+          "sessions": 0,
+          "mixed": null,
+          "startup": {
+            "hub_ready_ms": 27.419,
+            "agents_registered_ms": 0.004
+          },
+          "idle": {
+            "wall_s": 20.654,
+            "rss_median_bytes": 9437184,
+            "rss_max_bytes": 9437184,
+            "rss_min_bytes": 9437184,
+            "cpu_percent": 0.0,
+            "requests": 0,
+            "requests_per_s": 0.0,
+            "polls_per_session_per_s": 0.0
+          },
+          "delivery": {
+            "fill": {
+              "n": 0
+            },
+            "submit": {
+              "n": 0
+            },
+            "losses": null,
+            "by_agent": {}
+          }
+        },
+        {
+          "round": 2,
+          "sessions": 1,
+          "mixed": null,
+          "startup": {
+            "hub_ready_ms": 30.917,
+            "agents_registered_ms": 574.45
+          },
+          "idle": {
+            "wall_s": 20.624,
+            "rss_median_bytes": 10829824,
+            "rss_max_bytes": 10895360,
+            "rss_min_bytes": 10649600,
+            "cpu_percent": 0.0485,
+            "requests": 2,
+            "requests_per_s": 0.097,
+            "polls_per_session_per_s": 0.097
+          },
+          "delivery": {
+            "fill": {
+              "n": 100,
+              "first_ms": 10.128,
+              "p50_ms": 9.164,
+              "p95_ms": 9.956,
+              "max_ms": 10.488,
+              "min_ms": 0.694
+            },
+            "submit": {
+              "n": 100,
+              "first_ms": 9.909,
+              "p50_ms": 9.219,
+              "p95_ms": 10.256,
+              "max_ms": 11.412,
+              "min_ms": 0.794
+            },
+            "losses": 0,
+            "by_agent": {
+              "fill": {
+                "claude": {
+                  "n": 100,
+                  "p50_ms": 9.164,
+                  "p95_ms": 9.956,
+                  "max_ms": 10.488
+                }
+              },
+              "submit": {
+                "claude": {
+                  "n": 100,
+                  "p50_ms": 9.219,
+                  "p95_ms": 10.256,
+                  "max_ms": 11.412
+                }
+              }
+            }
+          }
+        },
+        {
+          "round": 2,
+          "sessions": 10,
+          "mixed": null,
+          "startup": {
+            "hub_ready_ms": 30.46,
+            "agents_registered_ms": 1083.1
+          },
+          "idle": {
+            "wall_s": 20.639,
+            "rss_median_bytes": 15253504,
+            "rss_max_bytes": 15286272,
+            "rss_min_bytes": 15106048,
+            "cpu_percent": 0.3876,
+            "requests": 20,
+            "requests_per_s": 0.969,
+            "polls_per_session_per_s": 0.0969
+          },
+          "delivery": {
+            "fill": {
+              "n": 100,
+              "first_ms": 9.925,
+              "p50_ms": 9.521,
+              "p95_ms": 12.528,
+              "max_ms": 13.789,
+              "min_ms": 7.901
+            },
+            "submit": {
+              "n": 100,
+              "first_ms": 9.418,
+              "p50_ms": 9.782,
+              "p95_ms": 12.84,
+              "max_ms": 13.66,
+              "min_ms": 8.309
+            },
+            "losses": 0,
+            "by_agent": {
+              "fill": {
+                "claude": {
+                  "n": 60,
+                  "p50_ms": 8.924,
+                  "p95_ms": 9.647,
+                  "max_ms": 9.925
+                },
+                "omp": {
+                  "n": 20,
+                  "p50_ms": 11.762,
+                  "p95_ms": 13.461,
+                  "max_ms": 13.789
+                },
+                "pi": {
+                  "n": 20,
+                  "p50_ms": 11.451,
+                  "p95_ms": 12.211,
+                  "max_ms": 12.528
+                }
+              },
+              "submit": {
+                "claude": {
+                  "n": 60,
+                  "p50_ms": 9.315,
+                  "p95_ms": 10.572,
+                  "max_ms": 11.199
+                },
+                "omp": {
+                  "n": 20,
+                  "p50_ms": 11.829,
+                  "p95_ms": 12.928,
+                  "max_ms": 13.411
+                },
+                "pi": {
+                  "n": 20,
+                  "p50_ms": 11.965,
+                  "p95_ms": 13.052,
+                  "max_ms": 13.66
+                }
+              }
+            }
+          }
+        },
+        {
+          "round": 3,
+          "sessions": 0,
+          "mixed": null,
+          "startup": {
+            "hub_ready_ms": 22.382,
+            "agents_registered_ms": 0.004
+          },
+          "idle": {
+            "wall_s": 20.669,
+            "rss_median_bytes": 9699328,
+            "rss_max_bytes": 9699328,
+            "rss_min_bytes": 9699328,
+            "cpu_percent": 0.0,
+            "requests": 0,
+            "requests_per_s": 0.0,
+            "polls_per_session_per_s": 0.0
+          },
+          "delivery": {
+            "fill": {
+              "n": 0
+            },
+            "submit": {
+              "n": 0
+            },
+            "losses": null,
+            "by_agent": {}
+          }
+        },
+        {
+          "round": 3,
+          "sessions": 1,
+          "mixed": null,
+          "startup": {
+            "hub_ready_ms": 129.243,
+            "agents_registered_ms": 630.586
+          },
+          "idle": {
+            "wall_s": 20.713,
+            "rss_median_bytes": 11337728,
+            "rss_max_bytes": 11370496,
+            "rss_min_bytes": 11190272,
+            "cpu_percent": 0.0483,
+            "requests": 2,
+            "requests_per_s": 0.0966,
+            "polls_per_session_per_s": 0.0966
+          },
+          "delivery": {
+            "fill": {
+              "n": 100,
+              "first_ms": 9.779,
+              "p50_ms": 8.643,
+              "p95_ms": 9.73,
+              "max_ms": 10.437,
+              "min_ms": 0.743
+            },
+            "submit": {
+              "n": 100,
+              "first_ms": 9.418,
+              "p50_ms": 8.693,
+              "p95_ms": 10.25,
+              "max_ms": 10.901,
+              "min_ms": 0.709
+            },
+            "losses": 0,
+            "by_agent": {
+              "fill": {
+                "claude": {
+                  "n": 100,
+                  "p50_ms": 8.643,
+                  "p95_ms": 9.73,
+                  "max_ms": 10.437
+                }
+              },
+              "submit": {
+                "claude": {
+                  "n": 100,
+                  "p50_ms": 8.693,
+                  "p95_ms": 10.25,
+                  "max_ms": 10.901
+                }
+              }
+            }
+          }
+        },
+        {
+          "round": 3,
+          "sessions": 10,
+          "mixed": null,
+          "startup": {
+            "hub_ready_ms": 21.793,
+            "agents_registered_ms": 890.754
+          },
+          "idle": {
+            "wall_s": 20.719,
+            "rss_median_bytes": 16056320,
+            "rss_max_bytes": 16072704,
+            "rss_min_bytes": 16056320,
+            "cpu_percent": 0.3861,
+            "requests": 20,
+            "requests_per_s": 0.9653,
+            "polls_per_session_per_s": 0.0965
+          },
+          "delivery": {
+            "fill": {
+              "n": 100,
+              "first_ms": 10.057,
+              "p50_ms": 9.753,
+              "p95_ms": 12.927,
+              "max_ms": 14.637,
+              "min_ms": 8.118
+            },
+            "submit": {
+              "n": 100,
+              "first_ms": 9.529,
+              "p50_ms": 9.568,
+              "p95_ms": 12.536,
+              "max_ms": 13.563,
+              "min_ms": 8.11
+            },
+            "losses": 0,
+            "by_agent": {
+              "fill": {
+                "claude": {
+                  "n": 60,
+                  "p50_ms": 9.057,
+                  "p95_ms": 9.948,
+                  "max_ms": 11.012
+                },
+                "omp": {
+                  "n": 20,
+                  "p50_ms": 11.776,
+                  "p95_ms": 13.702,
+                  "max_ms": 14.637
+                },
+                "pi": {
+                  "n": 20,
+                  "p50_ms": 12.225,
+                  "p95_ms": 13.31,
+                  "max_ms": 13.489
+                }
+              },
+              "submit": {
+                "claude": {
+                  "n": 60,
+                  "p50_ms": 8.929,
+                  "p95_ms": 10.04,
+                  "max_ms": 10.956
+                },
+                "omp": {
+                  "n": 20,
+                  "p50_ms": 11.64,
+                  "p95_ms": 13.011,
+                  "max_ms": 13.563
+                },
+                "pi": {
+                  "n": 20,
+                  "p50_ms": 12.081,
+                  "p95_ms": 12.745,
+                  "max_ms": 13.024
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "postfix_smoke": {
+    "note": "final code after final re-review hardening; warmup 2s, duration 10s, deliveries 100, rounds 1",
+    "pure_claude": {
+      "parameters": {
+        "backend": "go",
+        "protocol": "v2",
+        "original": false,
+        "hub_script": null,
+        "go_binary": "/tmp/s2t-bench-final/hub",
+        "warmup_s": 2.0,
+        "duration_s": 10.0,
+        "deliveries_per_action": 100,
+        "poll_wait_ms": 12000,
+        "rounds": 1,
+        "churn_s": 0.0,
+        "mixed": false
+      },
+      "runs": [
+        {
+          "round": 1,
+          "sessions": 0,
+          "mixed": null,
+          "startup": {
+            "hub_ready_ms": 243.642,
+            "agents_registered_ms": 0.01
+          },
+          "idle": {
+            "wall_s": 10.354,
+            "rss_median_bytes": 9568256,
+            "rss_max_bytes": 9568256,
+            "rss_min_bytes": 9568256,
+            "cpu_percent": 0.0,
+            "requests": 0,
+            "requests_per_s": 0.0,
+            "polls_per_session_per_s": 0.0
+          },
+          "delivery": {
+            "fill": {
+              "n": 0
+            },
+            "submit": {
+              "n": 0
+            },
+            "losses": null,
+            "by_agent": {}
+          }
+        },
+        {
+          "round": 1,
+          "sessions": 1,
+          "mixed": null,
+          "startup": {
+            "hub_ready_ms": 27.652,
+            "agents_registered_ms": 624.588
+          },
+          "idle": {
+            "wall_s": 10.368,
+            "rss_median_bytes": 10878976,
+            "rss_max_bytes": 10878976,
+            "rss_min_bytes": 10862592,
+            "cpu_percent": 0.0965,
+            "requests": 1,
+            "requests_per_s": 0.0965,
+            "polls_per_session_per_s": 0.0965
+          },
+          "delivery": {
+            "fill": {
+              "n": 100,
+              "first_ms": 9.984,
+              "p50_ms": 8.615,
+              "p95_ms": 9.475,
+              "max_ms": 10.023,
+              "min_ms": 7.71
+            },
+            "submit": {
+              "n": 100,
+              "first_ms": 0.82,
+              "p50_ms": 8.382,
+              "p95_ms": 9.8,
+              "max_ms": 10.842,
+              "min_ms": 0.783
+            },
+            "losses": 0,
+            "by_agent": {
+              "fill": {
+                "claude": {
+                  "n": 100,
+                  "p50_ms": 8.615,
+                  "p95_ms": 9.475,
+                  "max_ms": 10.023
+                }
+              },
+              "submit": {
+                "claude": {
+                  "n": 100,
+                  "p50_ms": 8.382,
+                  "p95_ms": 9.8,
+                  "max_ms": 10.842
+                }
+              }
+            }
+          }
+        },
+        {
+          "round": 1,
+          "sessions": 10,
+          "mixed": null,
+          "startup": {
+            "hub_ready_ms": 31.05,
+            "agents_registered_ms": 724.991
+          },
+          "idle": {
+            "wall_s": 10.381,
+            "rss_median_bytes": 16089088,
+            "rss_max_bytes": 16089088,
+            "rss_min_bytes": 15974400,
+            "cpu_percent": 0.3853,
+            "requests": 10,
+            "requests_per_s": 0.9633,
+            "polls_per_session_per_s": 0.0963
+          },
+          "delivery": {
+            "fill": {
+              "n": 100,
+              "first_ms": 10.631,
+              "p50_ms": 9.529,
+              "p95_ms": 10.554,
+              "max_ms": 11.335,
+              "min_ms": 8.231
+            },
+            "submit": {
+              "n": 100,
+              "first_ms": 10.062,
+              "p50_ms": 9.602,
+              "p95_ms": 10.702,
+              "max_ms": 12.096,
+              "min_ms": 8.076
+            },
+            "losses": 0,
+            "by_agent": {
+              "fill": {
+                "claude": {
+                  "n": 100,
+                  "p50_ms": 9.529,
+                  "p95_ms": 10.554,
+                  "max_ms": 11.335
+                }
+              },
+              "submit": {
+                "claude": {
+                  "n": 100,
+                  "p50_ms": 9.602,
+                  "p95_ms": 10.702,
+                  "max_ms": 12.096
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "mixed": {
+      "parameters": {
+        "backend": "go",
+        "protocol": "v2",
+        "original": false,
+        "hub_script": null,
+        "go_binary": "/tmp/s2t-bench-final/hub",
+        "warmup_s": 2.0,
+        "duration_s": 10.0,
+        "deliveries_per_action": 100,
+        "poll_wait_ms": 12000,
+        "rounds": 1,
+        "churn_s": 0.0,
+        "mixed": true
+      },
+      "runs": [
+        {
+          "round": 1,
+          "sessions": 0,
+          "mixed": null,
+          "startup": {
+            "hub_ready_ms": 28.986,
+            "agents_registered_ms": 0.005
+          },
+          "idle": {
+            "wall_s": 10.362,
+            "rss_median_bytes": 9404416,
+            "rss_max_bytes": 9404416,
+            "rss_min_bytes": 9404416,
+            "cpu_percent": 0.0,
+            "requests": 0,
+            "requests_per_s": 0.0,
+            "polls_per_session_per_s": 0.0
+          },
+          "delivery": {
+            "fill": {
+              "n": 0
+            },
+            "submit": {
+              "n": 0
+            },
+            "losses": null,
+            "by_agent": {}
+          }
+        },
+        {
+          "round": 1,
+          "sessions": 1,
+          "mixed": null,
+          "startup": {
+            "hub_ready_ms": 25.702,
+            "agents_registered_ms": 574.402
+          },
+          "idle": {
+            "wall_s": 10.361,
+            "rss_median_bytes": 10682368,
+            "rss_max_bytes": 10715136,
+            "rss_min_bytes": 10665984,
+            "cpu_percent": 0.0965,
+            "requests": 1,
+            "requests_per_s": 0.0965,
+            "polls_per_session_per_s": 0.0965
+          },
+          "delivery": {
+            "fill": {
+              "n": 100,
+              "first_ms": 10.621,
+              "p50_ms": 8.946,
+              "p95_ms": 10.265,
+              "max_ms": 11.528,
+              "min_ms": 0.769
+            },
+            "submit": {
+              "n": 100,
+              "first_ms": 8.514,
+              "p50_ms": 8.52,
+              "p95_ms": 9.558,
+              "max_ms": 10.042,
+              "min_ms": 0.774
+            },
+            "losses": 0,
+            "by_agent": {
+              "fill": {
+                "claude": {
+                  "n": 100,
+                  "p50_ms": 8.946,
+                  "p95_ms": 10.265,
+                  "max_ms": 11.528
+                }
+              },
+              "submit": {
+                "claude": {
+                  "n": 100,
+                  "p50_ms": 8.52,
+                  "p95_ms": 9.558,
+                  "max_ms": 10.042
+                }
+              }
+            }
+          }
+        },
+        {
+          "round": 1,
+          "sessions": 10,
+          "mixed": null,
+          "startup": {
+            "hub_ready_ms": 23.004,
+            "agents_registered_ms": 1294.172
+          },
+          "idle": {
+            "wall_s": 10.374,
+            "rss_median_bytes": 15286272,
+            "rss_max_bytes": 15286272,
+            "rss_min_bytes": 15269888,
+            "cpu_percent": 0.2892,
+            "requests": 10,
+            "requests_per_s": 0.9639,
+            "polls_per_session_per_s": 0.0964
+          },
+          "delivery": {
+            "fill": {
+              "n": 100,
+              "first_ms": 8.906,
+              "p50_ms": 9.295,
+              "p95_ms": 12.251,
+              "max_ms": 12.871,
+              "min_ms": 7.923
+            },
+            "submit": {
+              "n": 100,
+              "first_ms": 9.801,
+              "p50_ms": 9.067,
+              "p95_ms": 12.01,
+              "max_ms": 12.96,
+              "min_ms": 7.923
+            },
+            "losses": 0,
+            "by_agent": {
+              "fill": {
+                "claude": {
+                  "n": 60,
+                  "p50_ms": 8.6,
+                  "p95_ms": 9.583,
+                  "max_ms": 10.014
+                },
+                "omp": {
+                  "n": 20,
+                  "p50_ms": 11.208,
+                  "p95_ms": 12.251,
+                  "max_ms": 12.504
+                },
+                "pi": {
+                  "n": 20,
+                  "p50_ms": 11.539,
+                  "p95_ms": 12.519,
+                  "max_ms": 12.871
+                }
+              },
+              "submit": {
+                "claude": {
+                  "n": 60,
+                  "p50_ms": 8.547,
+                  "p95_ms": 9.731,
+                  "max_ms": 10.194
+                },
+                "omp": {
+                  "n": 20,
+                  "p50_ms": 11.137,
+                  "p95_ms": 12.069,
+                  "max_ms": 12.195
+                },
+                "pi": {
+                  "n": 20,
+                  "p50_ms": 11.349,
+                  "p95_ms": 12.878,
+                  "max_ms": 12.96
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "churn_scaled_60s": {
+    "parameters": {
+      "backend": "go",
+      "protocol": "v2",
+      "original": false,
+      "hub_script": null,
+      "go_binary": "/tmp/s2t-receiver-hub-bench",
+      "warmup_s": 0.0,
+      "duration_s": 0.2,
+      "deliveries_per_action": 0,
+      "poll_wait_ms": 12000,
+      "rounds": 1,
+      "churn_s": 60.0,
+      "mixed": false
+    },
+    "runs": [
+      {
+        "round": 1,
+        "sessions": 10,
+        "mixed": null,
+        "startup": {
+          "hub_ready_ms": 30.637,
+          "agents_registered_ms": 766.849
+        },
+        "idle": {
+          "wall_s": 1.037,
+          "rss_median_bytes": 15532032,
+          "rss_max_bytes": 15532032,
+          "rss_min_bytes": 15532032,
+          "cpu_percent": 0.9645,
+          "requests": 0,
+          "requests_per_s": 0.0,
+          "polls_per_session_per_s": 0.0
+        },
+        "delivery": {
+          "fill": {
+            "n": 0
+          },
+          "submit": {
+            "n": 0
+          },
+          "losses": null,
+          "by_agent": {}
+        },
+        "churn": {
+          "duration_s": 60.0,
+          "spawned": 113,
+          "sessions_after_settle": 10,
+          "rss_start_bytes": 16252928,
+          "rss_end_bytes": 16564224,
+          "fd_end": 21,
+          "thread_end": 19,
+          "rss_series_bytes": [
+            16252928,
+            16433152,
+            16482304,
+            16531456,
+            16564224
+          ],
+          "fd_series": [
+            21,
+            21,
+            21,
+            21,
+            21
+          ],
+          "thread_series": [
+            19,
+            19,
+            19,
+            19,
+            19
+          ]
+        }
+      }
+    ]
+  }
+}

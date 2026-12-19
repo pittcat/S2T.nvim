@@ -37,6 +37,7 @@ local STATUS_TEXT = {
   identity_stale = "会话身份失效",
   hidden = "目标隐藏",
   hub_switching = "服务正在切换后端",
+  capability_blocked = "版本或能力未验证，动作已禁用",
 }
 
 local NEXT_STEPS = {
@@ -53,6 +54,7 @@ local NEXT_STEPS = {
   unregistered = "确认运行 :S2TClaudeInstall 后重启 Claude 会话，再重新 :S2TTarget",
   identity_stale = "目标会话已退出或被替换；重新 :S2TTarget 选择新会话，原文不会自动重发",
   hidden = "切换到目标所在工作区/窗口并重新预览确认",
+  capability_blocked = "匹配已验证的客户端与扩展版本，或仅复制/重选目标",
 }
 
 local function schedule(cb, result)
@@ -433,6 +435,7 @@ local function get_status_sessions(settings, timeout_ms, cb)
       draining = data.draining == true,
       managed = data.managed == true,
       backend = data.backend,
+      capabilities = type(data.capabilities) == "table" and data.capabilities or nil,
       instance_id = data.instance_id,
       pid = data.pid,
       port = data.port,
@@ -468,6 +471,7 @@ function M.inspect(opts, cb)
       reason = extra.reason or status,
       next_step = M.next_step(status),
       sessions = {},
+      capabilities = nil,
       health = nil,
       instance = nil,
     }, extra)
@@ -525,6 +529,7 @@ function M.inspect(opts, cb)
       instance = health,
       managed = health.managed == true,
       backend = health.backend or settings.backend,
+      capabilities = type(health.capabilities) == "table" and health.capabilities or nil,
       draining = health.draining == true,
       reason = health.draining and "draining" or "ok",
     })
@@ -538,6 +543,9 @@ function M.inspect(opts, cb)
         res.sessions = status_info.sessions or {}
         res.managed = status_info.managed == true
         res.backend = status_info.backend or res.backend
+        if type(status_info.capabilities) == "table" then
+          res.capabilities = status_info.capabilities
+        end
         if status_info.draining then
           res.status = "draining"
           res.status_text = M.status_text("draining")
@@ -553,8 +561,68 @@ function M.inspect(opts, cb)
   end)
 end
 
+local function normalize_actions(raw)
+  if type(raw) ~= "table" then
+    return nil
+  end
+  local out = { fill = false, submit = false }
+  for k, v in pairs(raw) do
+    if type(k) == "number" and type(v) == "string" then
+      if v == "fill" or v == "submit" then
+        out[v] = true
+      end
+    elseif (k == "fill" or k == "submit") and v == true then
+      out[k] = true
+    end
+  end
+  return out
+end
+
+M.normalize_actions = normalize_actions
+
+local function has_capability(inspect_result, capability)
+  local caps = inspect_result and inspect_result.capabilities
+  if type(caps) ~= "table" and inspect_result and type(inspect_result.health) == "table" then
+    caps = inspect_result.health.capabilities
+  end
+  if type(caps) ~= "table" then
+    return false
+  end
+  for _, name in ipairs(caps) do
+    if name == capability then
+      return true
+    end
+  end
+  return false
+end
+
+local function session_actions(session, inspect_result)
+  local agent = session.agent
+  if agent == nil or agent == "" then
+    agent = "claude"
+  end
+  if agent ~= "claude" and not has_capability(inspect_result, "multi_agent_v1") then
+    return { fill = false, submit = false }, "hub_multi_agent_unsupported"
+  end
+  if type(session.actions) == "table" then
+    local normalized = normalize_actions(session.actions)
+    if normalized and (normalized.fill or normalized.submit) then
+      return normalized, nil
+    end
+    return { fill = false, submit = false }, session.capability_reason or "no_verified_action"
+  end
+  if agent == "claude" then
+    -- Old/Claude-only hub sessions do not carry an actions field; the verified
+    -- plugin supports fill and submit. Non-Claude agents require an explicit
+    -- registered capability list from the Go hub.
+    return { fill = true, submit = true }, nil
+  end
+  return { fill = false, submit = false }, session.capability_reason or "no_verified_action"
+end
+
 local function find_matching_session(sessions, target)
   local best = nil
+  local target_agent = target.agent
   for _, s in ipairs(sessions or {}) do
     if type(s) == "table" then
       local session_match = target.session_id ~= nil and s.session_id == target.session_id
@@ -562,7 +630,10 @@ local function find_matching_session(sessions, target)
       local workspace_match = target.workspace_id == nil
         or s.workspace_id == nil
         or s.workspace_id == target.workspace_id
-      if session_match and surface_match and workspace_match then
+      local agent_match = target_agent == nil or target_agent == ""
+        or s.agent == nil or s.agent == ""
+        or s.agent == target_agent
+      if session_match and surface_match and workspace_match and agent_match then
         if s.live == true then
           return s, "matched_live"
         end
@@ -579,8 +650,39 @@ end
 local function classify_target_against_sessions(inspect_result, target)
   local sessions = inspect_result.sessions or {}
   local match, how = find_matching_session(sessions, target)
+  if match and target.generation ~= nil and target.generation ~= ""
+    and match.generation ~= nil and tostring(match.generation) ~= tostring(target.generation) then
+    return {
+      status = "identity_stale",
+      reason = "generation_changed",
+      next_step = M.next_step("identity_stale"),
+    }
+  end
   if match and how == "matched_live" then
-    return { status = "connected", reason = "ok", next_step = "可发送 Ctrl-S 填入 / Enter 提交" }
+    local actions, action_reason = session_actions(match, inspect_result)
+    local generation = match.generation
+    local capability_reason = match.capability_reason
+    if not actions.fill and not actions.submit then
+      local blocked_reason = action_reason or capability_reason or "no_verified_action"
+      return {
+        status = "capability_blocked",
+        reason = blocked_reason,
+        next_step = M.next_step("capability_blocked"),
+        actions = actions,
+        generation = generation,
+        capability_reason = capability_reason or blocked_reason,
+        session = match,
+      }
+    end
+    return {
+      status = "connected",
+      reason = "ok",
+      next_step = "可发送 Ctrl+S 填入 / Enter 提交",
+      actions = actions,
+      generation = generation,
+      capability_reason = capability_reason,
+      session = match,
+    }
   end
   if match and how == "matched_stale" then
     return {
@@ -668,6 +770,9 @@ function M.display_readiness(readiness, target)
     next_step = next_step,
     receiver_status = readiness.status,
     receiver_ready = readiness.receiver_ready == true,
+    actions = readiness.actions,
+    generation = readiness.generation,
+    capability_reason = readiness.capability_reason,
   }
 end
 

@@ -49,6 +49,18 @@ function M.validate_config(cfg)
       and (type(cmux.dispatch_timeout_ms) ~= "number" or cmux.dispatch_timeout_ms <= 0) then
       table.insert(errors, "output.cmux.dispatch_timeout_ms must be a positive number")
     end
+    if cmux.agent_extensions ~= nil then
+      if type(cmux.agent_extensions) ~= "table" then
+        table.insert(errors, "output.cmux.agent_extensions must be a table")
+      else
+        local ae = cmux.agent_extensions
+        for _, key in ipairs({ "pi_cli", "omp_cli", "pi_dir", "omp_dir" }) do
+          if ae[key] ~= nil and (type(ae[key]) ~= "string" or ae[key] == "") then
+            table.insert(errors, "output.cmux.agent_extensions." .. key .. " must be a non-empty string")
+          end
+        end
+      end
+    end
     if cmux.claude_receiver ~= nil then
       if type(cmux.claude_receiver) ~= "table" then
         table.insert(errors, "output.cmux.claude_receiver must be a table")

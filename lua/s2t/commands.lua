@@ -67,7 +67,7 @@ function M.register()
 
   vim.api.nvim_create_user_command("S2TTarget", function()
     require("s2t.ui.fzf.targets").show()
-  end, { desc = "S2T: bind a Claude Code/Codex cmux target for this tab" })
+  end, { desc = "S2T: bind a Claude Code/Pi/OMP cmux target for this tab" })
 
   vim.api.nvim_create_user_command("S2TTargetInfo", function()
     require("s2t.ui.fzf.targets").info()
@@ -96,6 +96,22 @@ function M.register()
   vim.api.nvim_create_user_command("S2TClaudeUninstall", function()
     require("s2t.core.claude_install").uninstall()
   end, { desc = "S2T: uninstall user-scope Claude receiver plugin" })
+
+  vim.api.nvim_create_user_command("S2TPiInstall", function()
+    require("s2t.core.agent_extensions").command("pi", "install")
+  end, { desc = "S2T: install Pi receiver extension (requires Go hub)" })
+
+  vim.api.nvim_create_user_command("S2TPiUninstall", function()
+    require("s2t.core.agent_extensions").command("pi", "uninstall")
+  end, { desc = "S2T: disable and remove Pi receiver extension" })
+
+  vim.api.nvim_create_user_command("S2TOmpInstall", function()
+    require("s2t.core.agent_extensions").command("omp", "install")
+  end, { desc = "S2T: install OMP receiver extension (requires Go hub)" })
+
+  vim.api.nvim_create_user_command("S2TOmpUninstall", function()
+    require("s2t.core.agent_extensions").command("omp", "uninstall")
+  end, { desc = "S2T: disable and remove OMP receiver extension" })
 
   vim.api.nvim_create_user_command("S2TDebugOn", function()
     log.enable_debug()

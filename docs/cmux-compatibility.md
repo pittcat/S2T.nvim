@@ -7,7 +7,8 @@
 
 环境参考：macOS（Darwin 24.6.0，arm64），Neovim 0.13.0，cmux 0.62.2 (77)，Claude Code
 2.1.352（用户级安装 hook 实测）/ 2.1.348（历史真机矩阵），Python 3.14.7，Go 1.26.1，
-Node 24.22.1，Codex CLI 0.177.4（仍阻塞）。
+Node 24.22.1，Codex CLI 0.179.0（本轮 U1 真机实测，支持已放弃）/ 0.177.4（历史记录）/
+0.160.0（命令与协议 schema 核对）。
 
 ## 当前状态
 
@@ -17,9 +18,13 @@ Node 24.22.1，Codex CLI 0.177.4（仍阻塞）。
   的 Neovim 按需拉起同一用户共享的单个 Hub。`tests/e2e/claude_install.py` 在隔离
   `CLAUDE_CONFIG_DIR` 下实测了用户级安装副本的 function hook 注册、Hub 未启动后的自动恢复、
   跨两个项目普通启动、未加载插件会话保持未注册并在诊断中显示“未注册/下一步”、TUI 草稿填入。
-- **Codex CLI 0.177.4：阻塞。** 未找到既有交互 TUI 会话内读取草稿/仅填入/提交的官方接口；
-  `codex queue` 在已有草稿时直接开启新轮次且无动作完成回执（见下文“Codex 阻塞项”）。适配器
-  保持显式禁用，不折算通过。
+- **Codex：支持已放弃。** 插件不提供 Codex 投递；仅保留诊断与明确拒绝。0.179.0 隔离
+  `CODEX_HOME` 真实 TUI + 专用 `codex app-server` 复测：`turn/start` 与 `thread/queue/add`
+  能把外部轮次带到原窗口显示，但不检查 composer 草稿（草稿保留的同时直接开始新轮次）；
+  `codex queue --message` 仍把正文放进进程 argv、仅返回排队编号且无匹配完成回执；
+  app-server 协议没有 composer/draft 方法，同 PID 切换线程后旧线程仍可被外部投递而当前窗口
+  不显示。0.160.0 的 schema 同样无 composer 方法。详见 `tests/e2e/codex.md`。适配器保持显式
+  禁用（填入/完整提交/仅发送均不开放），也不计划提供仅发送模式。
 - **旧协议兼容：** 手动 `claude_receiver_hub.py setup` + `serve --state-file …` +
   `claude --plugin-dir <rendered-plugin-dir>` 仍可用；旧 v1 线协议仅在显式配置
   `output.cmux.claude_receiver.compatibility = "legacy"` 且手动 Hub 带 `--legacy-compat`
@@ -164,16 +169,19 @@ python3 tests/bench/receiver.py --backend python --protocol v2 \
 进程/Node 夹具只提供负载与协议验证，不能替代 hook 加载、进程归属与实际输入框变化（真实
 Claude TUI 的 hook 注册与草稿填入由 `claude_install.py` 单独实测）。
 
-## Codex CLI 0.177.4 阻塞项
+## Codex 不受支持 / 已放弃（0.179.0 真机复测，附历史版本）
+
+证据文件：`tests/e2e/codex.md`（隔离环境、复现步骤、原始观测与按版本结论）。
 
 | 核对项 | 证据与结论 |
 |---|---|
-| 身份 | 隔离 `CODEX_HOME` 启动真实 TUI；线程 id 只在本地 session/queue 存储与 rollout；协议层无 Surface UUID 绑定；本插件以实时进程 identity `pid:<pid>` + 进程环境 `CMUX_SURFACE_ID` 映射候选。 |
-| `codex queue` | 只返回 queued 文案，无动作完成回执；真实测试在 composer 保留草稿时仍直接开启并完成新用户轮次，违反 R5/R6。 |
-| 插件/扩展 | 仅市场/生命周期 hooks，没有 composer 读取/填入/提交接口。 |
+| 身份 | 隔离 `CODEX_HOME` 真实 TUI 通过共享 app-server 加载线程；`thread/loaded/list` 只有线程 ID，无 Surface/TUI 当前视图映射；TUI 退出后仍返回已加载 ID。本插件仍以实时进程 `pid:<pid>` + 进程启动标识 + `CMUX_SURFACE_ID` 映射候选，线程切换不会改变 PID。 |
+| `codex queue`（CLI / app-server） | 0.179.0：`codex queue --message` 正文出现在 `ps` argv（违反 R7）；只返回 `Queued message <id>` 无完成回执；composer 有草稿时新轮次仍自动开始并完成（0.177.4 历史记录为同一行为）。`thread/queue/add` 在草稿保留时 1 秒内自动开新轮次。 |
+| 共享 app-server / `--remote` | 真实 TUI（`--remote unix://...`）能收到并显示外部 `turn/start` 与 `thread/queue/add` 触发的轮次，证明同一服务共享线程事件；但外部请求不检查草稿/忙碌且无法回读 composer。同 PID 切换线程后向旧线程投递仅在旧线程执行，当前 TUI 视图不显示（错投风险）。 |
+| 插件/扩展与 hooks | hooks 有 `SessionStart`（仅启动一次）、`UserPromptSubmit`（含正文，按 R7 不得写日志）、`Stop`；新建/切换线程无 `SessionStart`，不能证明当前线程持续绑定。无 composer 读取/填入/提交接口。 |
+| app-server 协议面 | 0.179.0 schema 的 `ClientRequest` 无任何 draft/composer 读写方法（0.160.0 共 167 方法，同样为零）；只有 `turn/*`、`thread/queue/*`、`thread/inject_items` 等线程级操作。 |
 | statusline provider | 只读 MCP statusline，不能读写 composer 或注入消息。 |
-| app-server / `--remote` | 无 composer/draft 字段；只能启动新会话。 |
-| 当前判定 | 填入和提交均阻塞；未找到安全接收通道。 |
+| 当前判定 | 支持已放弃：填入、完整提交、仅发送全部不实现、不开放；只交付诊断与明确拒绝原因，保持原有拒绝行为。 |
 
 ## 定位与预览边界
 
@@ -191,4 +199,5 @@ Claude TUI 的 hook 注册与草稿填入由 `claude_install.py` 单独实测）
 `docs/acceptance/20261217-011917/report.md` 记录 Claude Code 2.1.348 下 V1–V10 通过（V1 音频为
 合成 TTS 回环，非人工口述）、Codex 0.177.4 全阻塞，以及清理与限制；`docs/acceptance/20261216-225749/`
 为首轮 U1/离线验证证据。本轮新增的协议/生命周期/性能证据见
-`docs/acceptance/claude-receiver-performance.md` 与测试目录。
+`docs/acceptance/claude-receiver-performance.md` 与测试目录；多端接收端 Hub 的逐端证据见
+`docs/acceptance/multi-agent-receiver.md`，Codex 0.179.0 U1 真机复测见 `tests/e2e/codex.md`（支持已放弃）。

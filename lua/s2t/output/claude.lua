@@ -21,8 +21,15 @@ local ENV_KEYS = {
   CMUX_TAB_ID = true,
 }
 
+local function ps_env_command(pid)
+  if vim.fn.has("mac") == 1 then
+    return { "ps", "-E", "-ww", "-p", tostring(pid) }
+  end
+  return { "ps", "eww", "-p", tostring(pid) }
+end
+
 local function read_env_tokens(pid)
-  local ok, obj = pcall(vim.system, { "ps", "eww", "-p", tostring(pid) }, { text = true, timeout = 1000 })
+  local ok, obj = pcall(vim.system, ps_env_command(pid), { text = true, timeout = 1000 })
   if not ok or not obj then
     return nil
   end
@@ -223,12 +230,40 @@ local function map_response(req, res, settings, on_done)
   on_done(data)
 end
 
+local function request_revoked(req)
+  if type(req) ~= "table" then
+    return true
+  end
+  if req.managed_by_dispatch == true then
+    local ok_d, dispatch_mod = pcall(require, "s2t.output.dispatch")
+    if not ok_d or type(dispatch_mod) ~= "table"
+      or type(dispatch_mod.is_request_active) ~= "function"
+      or dispatch_mod.is_request_active(req.request_id) ~= true then
+      return true
+    end
+  end
+  local target = req.target or {}
+  if target.auth_id ~= nil then
+    local ok_t, target_mod = pcall(require, "s2t.core.target")
+    if not ok_t or type(target_mod) ~= "table"
+      or type(target_mod.is_authorized) ~= "function"
+      or target_mod.is_authorized(req.tabpage, target.auth_id) ~= true then
+      return true
+    end
+  end
+  return false
+end
+
 --- Send a guarded fill/submit request to the local Claude receiver hub.
 --- The hub routes it to the live in-session plugin bound to the target session.
 --- @param req table
 --- @param cb fun(result: table)
 function M.request(req, cb)
   cb = cb or function() end
+  if req and req.managed_by_dispatch == true and request_revoked(req) then
+    schedule_reject(cb, req, "authorization_revoked", "目标授权已撤销，未发送", true)
+    return
+  end
   local settings = receiver_manager.settings()
   if not settings.enabled then
     schedule_reject(cb, req, "cmux_disabled",
@@ -252,6 +287,8 @@ function M.request(req, cb)
         session_id = target.session_id,
         surface_id = target.surface_id,
         workspace_id = target.workspace_id,
+        agent = target.agent,
+        generation = target.generation,
       },
       timeout_ms = settings.hub_timeout_ms,
     }
@@ -284,6 +321,10 @@ function M.request(req, cb)
       schedule_reject(cb, req, code, message, true)
       return
     end
+    if request_revoked(req) then
+      schedule_reject(cb, req, "authorization_revoked", "目标授权已撤销，未发送", true)
+      return
+    end
     local active = ready.settings or settings
     local target = (req and req.target) or {}
     local payload = {
@@ -295,6 +336,8 @@ function M.request(req, cb)
         session_id = target.session_id,
         surface_id = target.surface_id,
         workspace_id = target.workspace_id,
+        agent = target.agent,
+        generation = target.generation,
       },
       timeout_ms = active.hub_timeout_ms,
     }

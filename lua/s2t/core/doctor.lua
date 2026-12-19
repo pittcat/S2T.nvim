@@ -46,6 +46,90 @@ local function build_lines(settings, inspect, inst_meta)
       tostring(h.port), tostring(h.managed), tostring(h.draining)
     ))
   end
+  do
+    local ok_ae, ae = pcall(require, "s2t.core.agent_extensions")
+    if ok_ae and type(ae) == "table" then
+      local caps = inspect.capabilities
+      if type(caps) ~= "table" and inspect.health and type(inspect.health.capabilities) == "table" then
+        caps = inspect.health.capabilities
+      end
+      local multi = false
+      if type(caps) == "table" then
+        for _, name in ipairs(caps) do
+          if name == "multi_agent_v1" then
+            multi = true
+            break
+          end
+        end
+      end
+      table.insert(lines, "多端接收能力: "
+        .. (multi and "已启用（Go Hub multi_agent_v1；Pi/OMP 可注册）"
+          or "未启用（当前 Hub 无 multi_agent_v1 或为 Python/旧 Hub；Pi/OMP 仅诊断）"))
+      for _, agent in ipairs({ "pi", "omp" }) do
+        local ok_st, st = pcall(ae.status, agent)
+        if not ok_st or type(st) ~= "table" then
+          table.insert(lines, tostring(agent) .. " 接收扩展: 状态读取失败")
+        else
+          if st.installed then
+            table.insert(lines, string.format(
+              "%s 接收扩展: 已安装 client=%s template=%s path=%s 私密权限=%s",
+              tostring(st.label), tostring(st.client_version), tostring(st.template_version),
+              tostring(st.path), st.files_private and "是" or "否"))
+          else
+            local cmd = agent == "pi" and ":S2TPiInstall" or ":S2TOmpInstall"
+            table.insert(lines, string.format("%s 接收扩展: 未安装（%s；运行 %s）",
+              tostring(st.label), tostring(st.reason or "not_installed"), cmd))
+          end
+          local count, live = 0, 0
+          local action_set = {}
+          local no_action_sessions = 0
+          for _, s in ipairs(inspect.sessions or {}) do
+            if type(s) == "table" and tostring(s.agent or "claude") == agent then
+              count = count + 1
+              if s.live == true then
+                live = live + 1
+              end
+              local has_action = false
+              if type(s.actions) == "table" then
+                for _, a in ipairs(s.actions) do
+                  local name = tostring(a)
+                  if name ~= "" then
+                    action_set[name] = true
+                    has_action = true
+                  end
+                end
+              end
+              if not has_action then
+                no_action_sessions = no_action_sessions + 1
+              end
+            end
+          end
+          if count > 0 then
+            local action_names = {}
+            for _, name in ipairs({ "fill", "submit" }) do
+              if action_set[name] then
+                action_names[#action_names + 1] = name
+                action_set[name] = nil
+              end
+            end
+            local extra = {}
+            for name in pairs(action_set) do
+              extra[#extra + 1] = name
+            end
+            table.sort(extra)
+            for _, name in ipairs(extra) do
+              action_names[#action_names + 1] = name
+            end
+            local note = no_action_sessions > 0
+              and ("；" .. tostring(no_action_sessions) .. " 个会话无可用动作") or ""
+            table.insert(lines, string.format("  %s Hub 会话: %d（在线 %d，动作 %s%s）",
+              tostring(st.label), count, live,
+              #action_names > 0 and table.concat(action_names, ",") or "无", note))
+          end
+        end
+      end
+    end
+  end
   if type(inspect.sessions) == "table" and #inspect.sessions > 0 then
     local live = 0
     local waiting = 0
@@ -96,10 +180,21 @@ local function build_lines(settings, inspect, inst_meta)
         visible = binding.visible ~= nil and binding.visible or (binding.preview_status == "ok"),
         hidden_reason = binding.preview_reason,
       })
+      local action_names = {}
+      if type(display.actions) == "table" then
+        for _, action in ipairs({ "fill", "submit" }) do
+          if display.actions[action] == true then
+            action_names[#action_names + 1] = action
+          end
+        end
+      end
       table.insert(lines, "当前 Tab 绑定: " .. tostring(binding.label or "-")
-        .. "（surface=" .. short_id(binding.surface_id) .. "）"
+        .. "（surface=" .. short_id(binding.surface_id)
+        .. "，client=" .. tostring(binding.agent or binding.kind or "unknown")
+        .. "，session=" .. short_id(binding.session_id) .. "）"
         .. " | 接收状态: " .. tostring(display.status_text)
-        .. " [" .. tostring(display.status) .. "]")
+        .. " [" .. tostring(display.status) .. "]"
+        .. " | 可用动作: " .. (#action_names > 0 and table.concat(action_names, ",") or "无"))
       if display.reason and display.reason ~= "ok" then
         table.insert(lines, "绑定阻断原因: " .. tostring(display.reason))
       end

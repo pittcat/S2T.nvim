@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -26,6 +29,7 @@ func testHub(t *testing.T) *Hub {
 		CredentialTTLMs:   defaultCredTTL,
 		AuthSkewMs:        defaultSkew,
 		CleanupIntervalMs: 1000,
+		AgentSecrets:      map[string]string{"pi": "pi-test-secret", "omp": "omp-test-secret"},
 	}
 	h := newHub(cfg, filepath.Join(dir, "state.json"), false, true, false)
 	h.testLiveHook = func(s *Session) bool { return !s.Closed }
@@ -36,10 +40,24 @@ func testHub(t *testing.T) *Hub {
 		}
 		return &Identity{
 			PID:         100000 + id,
+			PIDStart:    "start-" + strconv.Itoa(id),
 			SessionID:   "sess-" + strconv.Itoa(id),
 			SurfaceID:   "surf-" + strconv.Itoa(id),
 			WorkspaceID: "ws-" + strconv.Itoa(id),
 			Name:        "test",
+		}, ""
+	}
+	h.testAgentIdentityHook = func(port int, agent string) (*Identity, string) {
+		id := port % 100000
+		if id <= 0 {
+			id = 1
+		}
+		return &Identity{
+			PID:         200000 + id,
+			PIDStart:    "start-" + agent + "-" + strconv.Itoa(id),
+			SurfaceID:   "surf-" + strconv.Itoa(id),
+			WorkspaceID: "ws-" + strconv.Itoa(id),
+			Agent:       agent,
 		}, ""
 	}
 	return h
@@ -443,5 +461,545 @@ func TestStateFileValidation(t *testing.T) {
 	_ = writePrivate(state, []byte("{not json"))
 	if _, reason, _ := readState(state); reason != "state_corrupt" {
 		t.Fatalf("corrupt state not rejected: %s", reason)
+	}
+}
+
+func registerAgentForTest(t *testing.T, h *Hub, port int, agent, sessionID, instanceID, clientVersion, extensionVersion string, caps map[string]any) (map[string]any, *Session) {
+	t.Helper()
+	if caps == nil {
+		caps = map[string]any{"fill": true, "submit": true}
+	}
+	status, reply := h.registerAgent(agent, h.agentSecret(agent), map[string]any{
+		"session_id":        sessionID,
+		"instance_id":       instanceID,
+		"client_version":    clientVersion,
+		"extension_version": extensionVersion,
+		"capabilities":      caps,
+	}, port)
+	if status != 200 || !boolVal(reply["ok"]) {
+		t.Fatalf("registerAgent failed: %d %#v", status, reply)
+	}
+	keyID := strVal(reply["key_id"])
+	h.mu.Lock()
+	s := h.sessionsByKey[keyID]
+	h.mu.Unlock()
+	if s == nil {
+		t.Fatalf("agent session missing")
+	}
+	return reply, s
+}
+
+func TestAgentRegistrationCapabilitiesAndRouting(t *testing.T) {
+	h := testHub(t)
+	piReply, pi := registerAgentForTest(t, h, 8101, "pi", "shared-session", "pi-inst-1", "0.73.1", agentExtensionVersion,
+		map[string]any{"fill": true, "submit": false})
+	ompReply, omp := registerAgentForTest(t, h, 8102, "omp", "shared-session", "omp-inst-1", "19.7.0", agentExtensionVersion, nil)
+	if strVal(pi.Agent) != "pi" || pi.Generation <= 0 || len(actionList(pi.Actions)) != 1 || !pi.Actions["fill"] {
+		t.Fatalf("pi registration capabilities wrong: %#v actions=%v", pi, actionList(pi.Actions))
+	}
+	if omp.Generation == pi.Generation || !omp.Actions["fill"] || !omp.Actions["submit"] {
+		t.Fatalf("omp registration/generation wrong: %#v", omp)
+	}
+	if arr, ok := piReply["actions"].([]string); !ok || len(arr) != 1 || arr[0] != "fill" {
+		t.Fatalf("pi reply actions wrong: %#v", piReply)
+	}
+	// Unverified client/extension versions are diagnostic only: actions empty.
+	_, unverified := registerAgentForTest(t, h, 8103, "pi", "unverified-session", "pi-inst-2", "0.0.1", agentExtensionVersion, nil)
+	if len(actionList(unverified.Actions)) != 0 || unverified.CapabilityReason != "client_version_unverified" {
+		t.Fatalf("unverified client got actions: %#v", unverified)
+	}
+	_, unverifiedExt := registerAgentForTest(t, h, 8104, "omp", "unverified-ext", "omp-inst-2", "19.7.0", "0.0.0", nil)
+	if len(actionList(unverifiedExt.Actions)) != 0 || unverifiedExt.CapabilityReason != "extension_version_unverified" {
+		t.Fatalf("unverified extension got actions: %#v", unverifiedExt)
+	}
+
+	// Same native session id on two agents: agent/surface/generation route precisely.
+	// Missing generation or wrong agent must not deliver to either.
+	baseTarget := map[string]any{
+		"session_id":   "shared-session",
+		"surface_id":   pi.SurfaceID,
+		"workspace_id": pi.WorkspaceID,
+		"agent":        "pi",
+		"generation":   float64(pi.Generation),
+	}
+	for _, tc := range []struct {
+		mutate map[string]any
+		code   string
+	}{
+		{map[string]any{"agent": "omp"}, "target_mismatch"},
+		{map[string]any{"generation": float64(pi.Generation + 99)}, "target_mismatch"},
+		{map[string]any{"generation": nil}, "target_mismatch"},
+		{map[string]any{"surface_id": "wrong-surface"}, "target_mismatch"},
+		{map[string]any{"session_id": "missing"}, "target_unavailable"},
+	} {
+		target := map[string]any{}
+		for k, v := range baseTarget {
+			target[k] = v
+		}
+		for k, v := range tc.mutate {
+			target[k] = v
+		}
+		payload := map[string]any{
+			"request_id":     "routing-" + tc.code + "-" + strconv.Itoa(len(target)),
+			"target_version": float64(1),
+			"action":         "fill",
+			"text":           "must-not-deliver",
+			"target":         target,
+			"timeout_ms":     float64(120),
+		}
+		st, reply := h.controlRequest(payload, nil)
+		if st != 200 || boolVal(reply["ok"]) || strVal(reply["code"]) != tc.code {
+			t.Fatalf("routing %v: got %d %#v", tc.mutate, st, reply)
+		}
+	}
+	status, body := h.poll(strVal(piReply["key_id"]), 0, false, nil)
+	if status != 200 || body["next"] != nil {
+		t.Fatalf("pi got unexpected delivery: %d %#v", status, body)
+	}
+	status, body = h.poll(strVal(ompReply["key_id"]), 0, false, nil)
+	if status != 200 || body["next"] != nil {
+		t.Fatalf("omp got unexpected delivery: %d %#v", status, body)
+	}
+
+	// Submit is disabled for pi by declared capability intersection.
+	payload := map[string]any{
+		"request_id": "pi-submit-denied", "target_version": float64(1), "action": "submit",
+		"text": "blocked", "target": baseTarget, "timeout_ms": float64(120),
+	}
+	st, reply := h.controlRequest(payload, nil)
+	if st != 200 || boolVal(reply["ok"]) || strVal(reply["code"]) != "unsupported_action" || !boolVal(reply["definite"]) {
+		t.Fatalf("disabled action not rejected: %d %#v", st, reply)
+	}
+
+	// Accepted is a separate status, never success; text/item includes identity fields.
+	respCh := make(chan map[string]any, 1)
+	go func() {
+		_, r := h.controlRequest(map[string]any{
+			"request_id": "pi-fill-accepted", "target_version": float64(7), "action": "fill",
+			"text": "hello pi", "target": baseTarget, "timeout_ms": float64(1500),
+		}, nil)
+		respCh <- r
+	}()
+	var item map[string]any
+	waitUntil(t, 2*time.Second, func() bool {
+		st, b := h.poll(strVal(piReply["key_id"]), 150, false, nil)
+		if st == 200 && b["next"] != nil {
+			item = mapVal(b["next"])
+			return true
+		}
+		return false
+	}, "pi delivery")
+	if strVal(item["request_id"]) != "pi-fill-accepted" || strVal(item["session_id"]) != "shared-session" || intVal(item["generation"]) != int(pi.Generation) {
+		t.Fatalf("delivery item identity wrong: %#v", item)
+	}
+	status, resultReply := h.result(strVal(piReply["key_id"]), map[string]any{
+		"request_id": "pi-fill-accepted", "target_version": float64(7), "action": "fill",
+		"ok": true, "status": "accepted", "definite": true,
+	})
+	if status != 200 || !boolVal(resultReply["ok"]) {
+		t.Fatalf("accepted result rejected: %d %#v", status, resultReply)
+	}
+	acceptedReply := <-respCh
+	if strVal(acceptedReply["status"]) != "accepted" || boolVal(acceptedReply["ok"]) || boolVal(acceptedReply["definite"]) || strVal(acceptedReply["code"]) != "accepted" {
+		t.Fatalf("accepted was not separated from success: %#v", acceptedReply)
+	}
+}
+
+func TestRequestIdempotencyAndTimeoutNoReplay(t *testing.T) {
+	h := testHub(t)
+	reply, s := registerAgentForTest(t, h, 8201, "omp", "omp-session-1", "omp-inst-1", "19.7.0", agentExtensionVersion, nil)
+	creds := map[string]any{"key_id": reply["key_id"], "session_secret": reply["session_secret"]}
+	target := map[string]any{
+		"session_id": s.SessionID, "surface_id": s.SurfaceID, "workspace_id": s.WorkspaceID,
+		"agent": "omp", "generation": float64(s.Generation),
+	}
+	payload := map[string]any{
+		"request_id": "idem-1", "target_version": float64(1), "action": "fill",
+		"text": "exactly once", "target": target, "timeout_ms": float64(1500),
+	}
+	firstCh := make(chan map[string]any, 1)
+	secondCh := make(chan map[string]any, 1)
+	go func() { _, r := h.controlRequest(payload, nil); firstCh <- r }()
+	waitUntil(t, 2*time.Second, func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return s.Pending != nil
+	}, "pending attached")
+	// Duplicate identical request while pending joins the same pending, no second queue.
+	go func() { _, r := h.controlRequest(payload, nil); secondCh <- r }()
+	waitUntil(t, 2*time.Second, func() bool {
+		st, b := h.poll(strVal(creds["key_id"]), 100, false, nil)
+		return st == 200 && b["next"] != nil
+	}, "first delivery")
+	// A different request_id for the same target is in_flight, not delivered.
+	st, inFlight := h.controlRequest(map[string]any{
+		"request_id": "idem-other", "target_version": float64(2), "action": "fill",
+		"text": "second", "target": target, "timeout_ms": float64(120),
+	}, nil)
+	if st != 200 || strVal(inFlight["code"]) != "in_flight" || boolVal(inFlight["definite"]) {
+		t.Fatalf("different request id not blocked: %d %#v", st, inFlight)
+	}
+	// Same request_id with different text conflicts.
+	st, conflict := h.controlRequest(map[string]any{
+		"request_id": "idem-1", "target_version": float64(1), "action": "fill",
+		"text": "changed text", "target": target, "timeout_ms": float64(120),
+	}, nil)
+	if st != 400 || strVal(conflict["code"]) != "request_id_conflict" {
+		t.Fatalf("conflicting request id accepted: %d %#v", st, conflict)
+	}
+	// Send result once; both waiters get the same completion.
+	h.result(strVal(creds["key_id"]), map[string]any{
+		"request_id": "idem-1", "target_version": float64(1), "action": "fill",
+		"ok": true, "status": "filled", "definite": true,
+	})
+	r1, r2 := <-firstCh, <-secondCh
+	if strVal(r1["status"]) != "filled" || strVal(r2["status"]) != "filled" || r1["request_id"] != r2["request_id"] {
+		t.Fatalf("duplicate waiters got different replies: %#v %#v", r1, r2)
+	}
+	// Replay after completion returns original result; resend never enqueues.
+	st, replay := h.controlRequest(payload, nil)
+	if st != 200 || strVal(replay["status"]) != "filled" || strVal(replay["request_id"]) != "idem-1" {
+		t.Fatalf("completed replay mismatch: %d %#v", st, replay)
+	}
+	if st, b := h.poll(strVal(creds["key_id"]), 0, false, nil); st != 200 || b["next"] != nil {
+		t.Fatalf("replayed request was delivered again: %d %#v", st, b)
+	}
+
+	// Timeout before delivery: resending same request_id returns original outcome, no re-queue.
+	timeoutPayload := map[string]any{
+		"request_id": "timeout-idem", "target_version": float64(1), "action": "fill",
+		"text": "never delivered", "target": target, "timeout_ms": float64(120),
+	}
+	_, firstTimeout := h.controlRequest(timeoutPayload, nil)
+	if strVal(firstTimeout["code"]) != "target_timeout" {
+		t.Fatalf("unexpected timeout reply: %#v", firstTimeout)
+	}
+	st, replayTimeout := h.controlRequest(timeoutPayload, nil)
+	if st != 200 || strVal(replayTimeout["code"]) != "target_timeout" || strVal(replayTimeout["request_id"]) != "timeout-idem" {
+		t.Fatalf("timeout replay changed outcome: %d %#v", st, replayTimeout)
+	}
+	if st, b := h.poll(strVal(creds["key_id"]), 0, false, nil); st != 200 || b["next"] != nil {
+		t.Fatalf("timed-out replay was enqueued: %d %#v", st, b)
+	}
+}
+
+func TestAgentReplacementRevokeAndEnableReload(t *testing.T) {
+	h := testHub(t)
+	reply, s := registerAgentForTest(t, h, 8301, "omp", "thread-a", "inst-a", "19.7.0", agentExtensionVersion, nil)
+	oldKey := strVal(reply["key_id"])
+	// Credential refresh with same instance keeps generation.
+	refresh, _ := registerAgentForTest(t, h, 8301, "omp", "thread-a", "inst-a", "19.7.0", agentExtensionVersion, nil)
+	if intVal(refresh["generation"]) != int(s.Generation) {
+		t.Fatalf("same instance refresh changed generation: %v vs %d", refresh["generation"], s.Generation)
+	}
+	// Extension reload / session switch with new instance invalidates old keys and bumps generation.
+	replaced, s2 := registerAgentForTest(t, h, 8301, "omp", "thread-b", "inst-b", "19.7.0", agentExtensionVersion, nil)
+	if s2.Generation <= s.Generation {
+		t.Fatalf("replacement did not bump generation")
+	}
+	status, body := h.poll(oldKey, 0, false, nil)
+	if status != 401 || (strVal(body["error"]) != "session_closed" && strVal(body["error"]) != "unknown_session") {
+		t.Fatalf("old credential survived replacement: %d %#v", status, body)
+	}
+	if st, b := h.poll(strVal(refresh["key_id"]), 0, false, nil); st != 401 || (strVal(b["error"]) != "session_closed" && strVal(b["error"]) != "unknown_session") {
+		t.Fatalf("old alias survived replacement: %d %#v", st, b)
+	}
+
+	// Undelivered pending is cancelled definitively on revoke; other agent unaffected.
+	omic, omp := registerAgentForTest(t, h, 8302, "pi", "pi-session", "pi-inst", "0.73.1", agentExtensionVersion, nil)
+	_ = omic
+	_ = omp
+	piSpan := map[string]any{
+		"session_id": "pi-session", "surface_id": "surf-8302", "workspace_id": "ws-8302",
+		"agent": "pi", "generation": float64(1),
+	}
+	// Use actual pi session generation.
+	h.mu.Lock()
+	var piSession *Session
+	for _, cand := range h.sessionsByKey {
+		if cand.Agent == "pi" && cand.SurfaceID == "surf-8302" {
+			piSession = cand
+			break
+		}
+	}
+	h.mu.Unlock()
+	if piSession == nil {
+		t.Fatalf("pi session missing")
+	}
+	piSpan["generation"] = float64(piSession.Generation)
+	piCh := make(chan map[string]any, 1)
+	go func() {
+		_, r := h.controlRequest(map[string]any{
+			"request_id": "revoke-pending", "target_version": float64(1), "action": "fill",
+			"text": "cancel me", "target": piSpan, "timeout_ms": float64(2000),
+		}, nil)
+		piCh <- r
+	}()
+	waitUntil(t, 2*time.Second, func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return piSession.Pending != nil
+	}, "pi pending")
+	st, rev := h.revokeAgent("pi", true)
+	if st != 200 || !boolVal(rev["ok"]) || intVal(rev["revoked_sessions"]) != 1 {
+		t.Fatalf("revoke failed: %d %#v", st, rev)
+	}
+	revReply := <-piCh
+	if strVal(revReply["status"]) != "failed" || strVal(revReply["code"]) != "agent_revoked" || !boolVal(revReply["definite"]) {
+		t.Fatalf("revoked pending not cancelled definitely: %#v", revReply)
+	}
+	// Disabled agent cannot re-register; other agent still registers.
+	status, disabled := h.registerAgent("pi", h.agentSecret("pi"), map[string]any{
+		"session_id": "pi-session", "instance_id": "pi-inst", "client_version": "0.73.1",
+		"extension_version": agentExtensionVersion, "capabilities": map[string]any{"fill": true},
+	}, 8302)
+	if status != 403 || strVal(disabled["error"]) != "agent_disabled" {
+		t.Fatalf("disabled agent registered: %d %#v", status, disabled)
+	}
+	if _, ok := h.sessionsByPID[200000+(8302%100000)]; ok {
+		t.Fatalf("revoked pi session stayed indexed")
+	}
+	// enableAgent reloads rotated secret from private state file; old key rejected, new one accepted.
+	statePath := h.statePath
+	cfg := StateConfig{
+		Protocol: protocolVersion, InstanceID: "test-instance", Port: 39271,
+		BootstrapToken: "bootstrap-test-secret", ControlToken: "control-test-secret",
+		AgentSecrets: map[string]string{"pi": "rotated-pi-secret"},
+	}
+	raw, _ := json.Marshal(cfg)
+	if err := writePrivate(statePath, raw); err != nil {
+		t.Fatalf("write state: %v", err)
+	}
+	st, en := h.enableAgent("pi")
+	if st != 200 || !boolVal(en["ok"]) || !boolVal(en["configured"]) {
+		t.Fatalf("enable failed: %d %#v", st, en)
+	}
+	_, s3 := registerAgentForTest(t, h, 8302, "pi", "pi-session", "pi-inst", "0.73.1", agentExtensionVersion, nil)
+	if s3.Closed || s3.Actions["fill"] != true {
+		t.Fatalf("re-enabled registration failed")
+	}
+	h.mu.Lock()
+	_, alive := h.sessionsByPID[200000+(8302%100000)]
+	h.mu.Unlock()
+	if !alive {
+		t.Fatalf("expected re-enabled session")
+	}
+	_ = replaced
+}
+
+func TestPSEnvIdentityHelperProcess(t *testing.T) {
+	if os.Getenv("S2T_PS_ENV_HELPER") != "1" {
+		return
+	}
+	time.Sleep(30 * time.Second)
+}
+
+func TestPSEnvIdentityReadsCurrentProcess(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("ps environment lookup not supported on windows")
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestPSEnvIdentityHelperProcess$")
+	env := []string{}
+	for _, item := range os.Environ() {
+		if strings.HasPrefix(item, "CMUX_SURFACE_ID=") || strings.HasPrefix(item, "CMUX_WORKSPACE_ID=") {
+			continue
+		}
+		env = append(env, item)
+	}
+	env = append(env, "S2T_PS_ENV_HELPER=1", "CMUX_SURFACE_ID=s2t-test-surface", "CMUX_WORKSPACE_ID=s2t-test-workspace")
+	cmd.Env = env
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start helper: %v", err)
+	}
+	defer func() {
+		_ = cmd.Process.Kill()
+		_, _ = cmd.Process.Wait()
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		probe := psEnvIdentity(cmd.Process.Pid)
+		if probe["CMUX_SURFACE_ID"] == "s2t-test-surface" {
+			if probe["CMUX_WORKSPACE_ID"] != "s2t-test-workspace" {
+				t.Fatalf("CMUX_WORKSPACE_ID = %q, want test workspace", probe["CMUX_WORKSPACE_ID"])
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("CMUX_SURFACE_ID = %q, want test surface (env=%v)", probe["CMUX_SURFACE_ID"], probe)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func TestEnvMatchesIdentityHonorsObservedEnv(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("ps environment lookup not supported on windows")
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestPSEnvIdentityHelperProcess$")
+	env := []string{}
+	for _, item := range os.Environ() {
+		if strings.HasPrefix(item, "CMUX_SURFACE_ID=") || strings.HasPrefix(item, "CMUX_WORKSPACE_ID=") {
+			continue
+		}
+		env = append(env, item)
+	}
+	env = append(env, "S2T_PS_ENV_HELPER=1", "CMUX_SURFACE_ID=", "CMUX_WORKSPACE_ID=")
+	cmd.Env = env
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start helper: %v", err)
+	}
+	defer func() {
+		_ = cmd.Process.Kill()
+		_, _ = cmd.Process.Wait()
+	}()
+	time.Sleep(150 * time.Millisecond)
+	h := &Hub{}
+	hiddenSession := &Session{PID: cmd.Process.Pid, Agent: "pi", SurfaceID: "surf-hidden", WorkspaceID: "ws-hidden"}
+	if !h.envMatchesIdentity(hiddenSession) {
+		t.Fatal("hidden env with EnvObserved=false should accept signed extension identity")
+	}
+	observedSession := &Session{PID: cmd.Process.Pid, Agent: "pi", SurfaceID: "surf-hidden", WorkspaceID: "ws-hidden", EnvObserved: true}
+	if h.envMatchesIdentity(observedSession) {
+		t.Fatal("observed env that became hidden must fail full re-validation")
+	}
+	// With visible env, mismatch must be rejected even if EnvObserved was false.
+	visibleEnv := []string{}
+	for _, item := range os.Environ() {
+		if strings.HasPrefix(item, "CMUX_SURFACE_ID=") || strings.HasPrefix(item, "CMUX_WORKSPACE_ID=") || item == "S2T_PS_ENV_HELPER=1" {
+			continue
+		}
+		visibleEnv = append(visibleEnv, item)
+	}
+	visibleEnv = append(visibleEnv, "S2T_PS_ENV_HELPER=1", "CMUX_SURFACE_ID=real-surf", "CMUX_WORKSPACE_ID=real-ws")
+	cmd2 := exec.Command(os.Args[0], "-test.run=^TestPSEnvIdentityHelperProcess$")
+	cmd2.Env = visibleEnv
+	if err := cmd2.Start(); err != nil {
+		t.Fatalf("start visible helper: %v", err)
+	}
+	defer func() {
+		_ = cmd2.Process.Kill()
+		_, _ = cmd2.Process.Wait()
+	}()
+	time.Sleep(150 * time.Millisecond)
+	mismatch := &Session{PID: cmd2.Process.Pid, Agent: "omp", SurfaceID: "other-surf", WorkspaceID: "real-ws"}
+	if h.envMatchesIdentity(mismatch) {
+		t.Fatal("visible env mismatch must be rejected")
+	}
+	match := &Session{PID: cmd2.Process.Pid, Agent: "omp", SurfaceID: "real-surf", WorkspaceID: "real-ws"}
+	if !h.envMatchesIdentity(match) {
+		t.Fatal("visible env match should pass")
+	}
+}
+
+func TestDrainUndeliveredPendingCannotBeDeliveredLater(t *testing.T) {
+	h := testHub(t)
+	keyID, _, s := registerTestSession(t, h, 8410)
+	target := map[string]any{"session_id": s.SessionID, "surface_id": s.SurfaceID, "workspace_id": s.WorkspaceID}
+	replyCh := make(chan map[string]any, 1)
+	go func() {
+		_, reply := h.controlRequest(map[string]any{
+			"request_id": "drain-undelivered", "target_version": float64(1), "action": "fill",
+			"text": "must not be delivered", "timeout_ms": float64(3000), "target": target,
+		}, nil)
+		replyCh <- reply
+	}()
+	waitUntil(t, time.Second, func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return s.Pending != nil
+	}, "undelivered pending created")
+	h.beginDrain(25, 0)
+	select {
+	case reply := <-replyCh:
+		if boolVal(reply["ok"]) || strVal(reply["code"]) != "hub_draining" || !boolVal(reply["definite"]) {
+			t.Fatalf("unexpected drain reply: %#v", reply)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("drain did not settle pending request")
+	}
+	status, body := h.poll(keyID, 0, false, nil)
+	if status != 200 || body["ok"] != true {
+		t.Fatalf("poll after drain failed: %d %#v", status, body)
+	}
+	if body["next"] != nil {
+		t.Fatalf("undelivered request was delivered after definite hub_draining: %#v", body)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if s.Pending != nil {
+		t.Fatalf("drained session still holds pending: %#v", s.Pending)
+	}
+}
+
+func TestCanonicalResponseRejectsContradictoryReceipts(t *testing.T) {
+	p := &Pending{RequestID: "r1", TargetVersion: float64(1), Action: "fill"}
+	badFill := canonicalResponse(p, false, "filled", true, "draft_present", "")
+	if boolVal(badFill["ok"]) || strVal(badFill["status"]) == "filled" || strVal(badFill["status"]) != "failed" {
+		t.Fatalf("ok=false status=filled normalized as success: %#v", badFill)
+	}
+	if strVal(badFill["code"]) != "draft_present" {
+		t.Fatalf("rejection code lost: %#v", badFill)
+	}
+	badSubmit := canonicalResponse(p, false, "submitted", false, "", "")
+	if boolVal(badSubmit["ok"]) || strVal(badSubmit["status"]) != "unknown" {
+		t.Fatalf("ok=false status=submitted definite=false normalized incorrectly: %#v", badSubmit)
+	}
+	contradict := canonicalResponse(p, true, "failed", true, "busy", "")
+	if boolVal(contradict["ok"]) || strVal(contradict["status"]) != "failed" {
+		t.Fatalf("ok=true status=failed normalized as success: %#v", contradict)
+	}
+}
+
+func TestRegisterAgentRejectsSecretRotatedAfterAuth(t *testing.T) {
+	h := testHub(t)
+	oldSecret := h.agentSecret("pi")
+	// verifySigned binds the authenticated install secret into authInfo.
+	raw := []byte(`{}`)
+	nonce := "0123456789abcdef"
+	ts := strconv.FormatInt(time.Now().UnixMilli(), 10)
+	mac := authMAC(oldSecret, "POST", "/agents/register", "agent", nonce, ts, raw)
+	headers := http.Header{}
+	headers.Set("X-S2T-Protocol", "2")
+	headers.Set("X-S2T-Role", "agent")
+	headers.Set("X-S2T-Agent", "pi")
+	headers.Set("X-S2T-Nonce", nonce)
+	headers.Set("X-S2T-Ts", ts)
+	headers.Set("X-S2T-Mac", mac)
+	ok, info, code := h.verifySigned(headers, "POST", "/agents/register", raw, "agent")
+	if !ok || info == nil || info.agentSecret != oldSecret {
+		t.Fatalf("verifySigned did not bind agent secret: ok=%v info=%#v code=%s", ok, info, code)
+	}
+	paused := make(chan struct{})
+	resume := make(chan struct{})
+	h.testBeforeRegisterLock = func(agent string) {
+		close(paused)
+		<-resume
+	}
+	type result struct {
+		status int
+		reply  map[string]any
+	}
+	done := make(chan result, 1)
+	go func() {
+		status, reply := h.registerAgent("pi", oldSecret, map[string]any{
+			"session_id": "rotate-race", "instance_id": "rotate-inst",
+			"client_version": "0.73.1", "extension_version": agentExtensionVersion,
+			"capabilities": map[string]any{"fill": true, "submit": true},
+		}, 8450)
+		done <- result{status: status, reply: reply}
+	}()
+	<-paused
+	h.mu.Lock()
+	h.agentSecrets["pi"] = "rotated-pi-install-secret"
+	h.mu.Unlock()
+	close(resume)
+	res := <-done
+	if res.status != 403 || strVal(res.reply["error"]) != "agent_not_configured" {
+		t.Fatalf("old install secret created a session after rotation: %d %#v", res.status, res.reply)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.sessionsByPID) != 0 {
+		t.Fatalf("rotated registration left live sessions: %#v", h.sessionsByPID)
 	}
 }

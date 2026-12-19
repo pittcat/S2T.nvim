@@ -231,6 +231,192 @@ class Agent:
                 self.proc.wait(timeout=2)
 
 
+class AgentExt:
+    """Real OS process fixture for the Pi/OMP extension registration protocol.
+
+    The fixture script is copied to a temporary executable named exactly ``pi``
+    or ``omp`` so lsof + ps see the claimed agent process; it exposes manual
+    JSON-line commands to drive register/poll/result/replace/revoke scenarios.
+    """
+
+    def __init__(self, hub: "HubProc", agent: str, *, session_id: str,
+                 surface_id: str, workspace_id: str, client_version: str,
+                 extension_version: str, instance_id: str, secret: str | None,
+                 env_extra: dict | None):
+        self.hub = hub
+        self.agent = agent
+        self.session_id = session_id
+        self.surface_id = surface_id
+        self.workspace_id = workspace_id
+        self.client_version = client_version
+        self.extension_version = extension_version
+        self.instance_id = instance_id
+        self.secret = secret if secret is not None else hub.state.get("agent_secrets", {}).get(agent, "")
+        self._lock = threading.Lock()
+        self._cmd_id = 0
+        self._replies: dict[int, dict] = {}
+        self._cond = threading.Condition()
+        self._closed = False
+        fixture = ROOT / "tests" / "fixtures" / "agent_session.py"
+        bin_dir = hub.tmp / f"bin-{agent}-{uuid.uuid4().hex[:6]}"
+        bin_dir.mkdir(mode=0o700, parents=True)
+        self.exec_path = bin_dir / agent
+        shutil.copy2(fixture, self.exec_path)
+        os.chmod(self.exec_path, 0o755)
+        env = dict(os.environ)
+        env["CMUX_SURFACE_ID"] = surface_id
+        env["CMUX_WORKSPACE_ID"] = workspace_id
+        env["S2T_AGENT_SECRET"] = self.secret
+        env.update(env_extra or {})
+        self.proc = subprocess.Popen([
+            str(self.exec_path),
+            "--url", hub.url,
+            "--agent", agent,
+            "--client-version", client_version,
+            "--extension-version", extension_version,
+            "--instance-id", instance_id,
+        ], cwd=str(ROOT), env=env,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, bufsize=1)
+        self._reader = threading.Thread(target=self._read_loop, daemon=True)
+        self._reader.start()
+        ready = self._next_reply(timeout=5.0)
+        if not ready or not ready.get("ready"):
+            err = ""
+            if self.proc.poll() is not None:
+                err = self.proc.stderr.read() if self.proc.stderr else ""
+            raise AssertionError(f"agent fixture {agent} did not start: {ready!r} {err}")
+
+    def _read_loop(self) -> None:
+        assert self.proc.stdout is not None
+        for line in self.proc.stdout:
+            if not line.strip():
+                continue
+            try:
+                obj = json.loads(line)
+            except Exception:
+                continue
+            with self._cond:
+                cid = obj.get("cmd_id")
+                if cid is None:
+                    self._replies[0] = obj
+                else:
+                    self._replies[cid] = obj
+                self._cond.notify_all()
+
+    def _next_reply(self, timeout: float = 8.0) -> dict | None:
+        with self._cond:
+            deadline = time.monotonic() + timeout
+            while 0 not in self._replies:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    if self.proc.poll() is not None:
+                        return None
+                    raise AssertionError(f"agent fixture {self.agent} reply timeout")
+                self._cond.wait(remaining)
+            return self._replies.pop(0)
+
+    def command(self, cmd: str, timeout: float = 8.0, **fields) -> dict:
+        with self._lock:
+            self._cmd_id += 1
+            cid = self._cmd_id
+            payload = {"cmd": cmd, "cmd_id": cid, **fields}
+            assert self.proc.stdin is not None
+            self.proc.stdin.write(json.dumps(payload, ensure_ascii=False) + "\n")
+            self.proc.stdin.flush()
+        with self._cond:
+            deadline = time.monotonic() + timeout
+            while cid not in self._replies:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise AssertionError(f"agent fixture {self.agent} command {cmd} timeout")
+                self._cond.wait(remaining)
+            reply = self._replies.pop(cid)
+        return reply
+
+    def register(self, *, secret: str | None = None, agent: str | None = None,
+                 session_id: str | None = None, instance_id: str | None = None,
+                 client_version: str | None = None,
+                 extension_version: str | None = None,
+                 capabilities: dict | None = None,
+                 surface_id: str | None = None,
+                 workspace_id: str | None = None,
+                 timeout: float = 8.0) -> dict:
+        fields = {
+            "session_id": session_id if session_id is not None else self.session_id,
+            "instance_id": instance_id if instance_id is not None else self.instance_id,
+            "client_version": client_version if client_version is not None else self.client_version,
+            "extension_version": extension_version if extension_version is not None else self.extension_version,
+        }
+        if secret is not None:
+            fields["secret"] = secret
+        if agent is not None:
+            fields["agent"] = agent
+        if capabilities is not None:
+            fields["capabilities"] = capabilities
+        if surface_id is not None:
+            fields["surface_id"] = surface_id
+        if workspace_id is not None:
+            fields["workspace_id"] = workspace_id
+        reply = self.command("register", timeout=timeout, **fields)
+        if reply.get("status") == 200 and (reply.get("data") or {}).get("ok"):
+            if instance_id is not None:
+                self.instance_id = instance_id
+            if session_id is not None:
+                self.session_id = session_id
+        return reply
+
+    def poll(self, wait_ms: int = 0, *, creds: dict | None = None,
+             timeout: float | None = None) -> dict:
+        fields = {"wait_ms": wait_ms}
+        if creds is not None:
+            fields["creds"] = creds
+        return self.command("poll", timeout=timeout or (wait_ms / 1000.0 + 8.0), **fields)
+
+    def result(self, item: dict | None = None, **kwargs) -> dict:
+        fields = {"item": item or {}}
+        fields.update(kwargs)
+        return self.command("result", **fields)
+
+    def signed(self, path: str, body: dict, *, role: str, secret: str,
+               agent: str = "", key_id: str = "", nonce: str | None = None,
+               ts: str | None = None, timeout: float = 8.0) -> dict:
+        fields = {"path": path, "body": body, "role": role, "secret": secret,
+                  "agent": agent, "key_id": key_id}
+        if nonce is not None:
+            fields["nonce"] = nonce
+        if ts is not None:
+            fields["ts"] = ts
+        return self.command("signed", timeout=timeout, **fields)
+
+    def info(self) -> dict:
+        return self.command("info")
+
+    def stop(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            if self.proc.poll() is None:
+                self.proc.terminate()
+                try:
+                    self.proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    self.proc.kill()
+                    self.proc.wait(timeout=2)
+        except Exception:
+            try:
+                self.proc.kill()
+            except Exception:
+                pass
+        for stream in (self.proc.stdin, self.proc.stdout, self.proc.stderr):
+            try:
+                if stream:
+                    stream.close()
+            except Exception:
+                pass
+
+
 class HubProc:
     def __init__(self, backend: str = "python", binary: str | None = None, *,
                  overrides: dict | None = None,
@@ -251,6 +437,7 @@ class HubProc:
         self.test_faults = test_faults
         self.proc: subprocess.Popen | None = None
         self.agents: list[Agent] = []
+        self.agent_exts: list[AgentExt] = []
         self.out_path = self.tmp / "hub.out"
         self.err_path = self.tmp / "hub.err"
         self.state: dict = {}
@@ -271,6 +458,11 @@ class HubProc:
         state = read_json(self.state_file)
         if not state:
             raise RuntimeError("state missing")
+        if self.backend == "go" and "agent_secrets" not in overrides:
+            overrides = {**overrides, "agent_secrets": {
+                "pi": "pi-contract-secret-" + secrets.token_hex(8),
+                "omp": "omp-contract-secret-" + secrets.token_hex(8),
+            }}
         state.update(overrides)
         write_json_private(self.state_file, state)
         self.state = state
@@ -319,6 +511,29 @@ class HubProc:
         except Exception:
             return ""
 
+    def spawn_agent_ext(self, agent: str, *,
+                        session_id: str | None = None,
+                        surface_id: str | None = None,
+                        workspace_id: str | None = None,
+                        client_version: str | None = None,
+                        extension_version: str = "1.0.0",
+                        instance_id: str | None = None,
+                        secret: str | None = None,
+                        env_extra: dict | None = None) -> "AgentExt":
+        ext = AgentExt(
+            self, agent,
+            session_id=session_id or f"native-{uuid.uuid4().hex[:8]}",
+            surface_id=surface_id or f"surf-{uuid.uuid4().hex[:8]}",
+            workspace_id=workspace_id or f"ws-{uuid.uuid4().hex[:8]}",
+            client_version=client_version or ("0.73.1" if agent == "pi" else "19.7.0"),
+            extension_version=extension_version,
+            instance_id=instance_id or f"inst-{uuid.uuid4().hex[:8]}",
+            secret=secret,
+            env_extra=env_extra or {},
+        )
+        self.agent_exts.append(ext)
+        return ext
+
     def spawn_agent(self, session_id: str | None = None, surface_id: str | None = None,
                     workspace_id: str | None = None, **kwargs) -> Agent:
         sid = session_id or f"sess-{uuid.uuid4().hex[:8]}"
@@ -348,6 +563,12 @@ class HubProc:
                               self.state["control_token"])
 
     def stop(self, graceful: bool = True) -> None:
+        for ext in self.agent_exts:
+            try:
+                ext.stop()
+            except Exception:
+                pass
+        self.agent_exts = []
         for agent in self.agents:
             try:
                 agent.stop()
@@ -1144,6 +1365,400 @@ def test_legacy_compat(hub: HubProc) -> None:
     assert delivered_new[0]["text"] == "v2 payload"
 
 
+
+def _poll_until_item(ext: AgentExt, timeout: float = 4.0) -> dict:
+    deadline = time.monotonic() + timeout
+    last = None
+    while time.monotonic() < deadline:
+        reply = ext.poll(wait_ms=100)
+        last = reply
+        data = reply.get("data") or {}
+        if reply.get("status") == 200 and data.get("next"):
+            return data["next"]
+    raise AssertionError(f"agent {ext.agent} did not receive item: {last}")
+
+
+def test_multi_agent_capabilities_and_isolation(hub: HubProc, go_binary: str) -> None:
+    # Health advertises multi-agent only on the Go backend, without secret fields.
+    st, health, _ = send_health(hub.port)
+    assert st == 200 and health["ok"] is True
+    assert "multi_agent_v1" in health.get("capabilities", []), health
+    blob = json.dumps(health)
+    for secret in hub.state.get("agent_secrets", {}).values():
+        assert secret not in blob, "agent install secret leaked in /health"
+    assert hub.state["control_token"] not in blob and hub.state["bootstrap_token"] not in blob
+
+    # Fixture processes named pi/omp are identified through lsof + ps + env.
+    pi_secret = hub.state["agent_secrets"]["pi"]
+    omp_secret = hub.state["agent_secrets"]["omp"]
+    pi = hub.spawn_agent_ext("pi", session_id="shared-native", surface_id="surf-pi",
+                             workspace_id="shared-ws")
+    omp = hub.spawn_agent_ext("omp", session_id="shared-native", surface_id="surf-omp",
+                              workspace_id="shared-ws")
+    # Wrong secret / cross-agent secret / missing required fields never register.
+    bad = pi.register(secret="wrong-secret")
+    assert bad["status"] == 401 and bad["data"]["error"] == "agent_auth_failed", bad
+    cross = pi.register(agent="omp", secret=pi_secret)
+    assert cross["status"] == 401 and cross["data"]["error"] == "agent_auth_failed", cross
+    bad_body = pi.signed("/agents/register", {"session_id": "x"}, role="agent", secret=pi_secret, agent="pi")
+    assert bad_body["status"] == 400 and bad_body["data"]["error"] == "invalid_request", bad_body
+    invalid_agent = pi.signed("/agents/register", {}, role="agent", secret=pi_secret, agent="claude")
+    assert invalid_agent["status"] == 400 and invalid_agent["data"]["error"] == "invalid_agent", invalid_agent
+    # Replay of an agent-signed request is rejected after the first use.
+    nonce = secrets.token_hex(16)
+    ts = str(now_ms())
+    replay_body = {"session_id": "replay-session", "instance_id": "replay-inst",
+                   "client_version": "0.73.1", "extension_version": "1.0.0",
+                   "capabilities": {"fill": True}}
+    first = pi.signed("/agents/register", replay_body, role="agent", secret=pi_secret,
+                      agent="pi", nonce=nonce, ts=ts)
+    assert first["status"] == 200 and first["data"]["ok"] is True, first
+    second = pi.signed("/agents/register", replay_body, role="agent", secret=pi_secret,
+                       agent="pi", nonce=nonce, ts=ts)
+    assert second["status"] == 401 and second["data"]["error"] == "replay_detected", second
+    # Process-title-setting clients (Pi/OMP) hide their env from ps; the signed
+    # extension surface/workspace is accepted only when ps cannot observe env,
+    # and any mismatch against ps-observed env is rejected without replacing the
+    # live session.
+    mismatch = pi.register(surface_id="spoofed-surface", workspace_id="shared-ws")
+    assert mismatch["status"] == 403 and mismatch["data"]["error"] == "identity_mismatch", mismatch
+    hidden_env = hub.spawn_agent_ext(
+        "pi", session_id="hidden-env-session", surface_id="ignored",
+        workspace_id="ignored",
+        env_extra={"CMUX_SURFACE_ID": "", "CMUX_WORKSPACE_ID": ""})
+    no_identity = hidden_env.register()
+    assert no_identity["status"] == 403 and no_identity["data"]["error"] == "not_in_cmux", no_identity
+    bad_identity = hidden_env.register(surface_id="bad surface", workspace_id="ws-hidden")
+    assert bad_identity["status"] == 400 and bad_identity["data"]["error"] == "invalid_request", bad_identity
+    hidden_ok = hidden_env.register(surface_id="surf-hidden", workspace_id="ws-hidden")
+    assert hidden_ok["status"] == 200 and hidden_ok["data"]["ok"] is True, hidden_ok
+    hidden_generation = hidden_ok["data"]["generation"]
+    st_hidden, status_hidden = hub.status()
+    assert st_hidden == 200 and status_hidden["ok"] is True, (st_hidden, status_hidden)
+    hidden_rows = [s for s in status_hidden["sessions"] if s.get("session_id") == "hidden-env-session"]
+    assert len(hidden_rows) == 1 and hidden_rows[0]["surface_id"] == "surf-hidden" \
+        and hidden_rows[0]["workspace_id"] == "ws-hidden", hidden_rows
+    hidden_req_box = {}
+    def hidden_request():
+        hidden_req_box["reply"] = signed_request(hub.port, "/request", {
+            "request_id": "hidden-env-fill", "target_version": 1, "action": "fill",
+            "text": "hidden env identity route", "target": {
+                "session_id": "hidden-env-session", "surface_id": "surf-hidden",
+                "workspace_id": "ws-hidden", "agent": "pi",
+                "generation": hidden_generation,
+            }, "timeout_ms": 1500,
+        }, "control", hub.state["control_token"], timeout=5.0)
+    th_hidden = threading.Thread(target=hidden_request)
+    th_hidden.start()
+    hidden_item = _poll_until_item(hidden_env)
+    assert hidden_item["request_id"] == "hidden-env-fill" and hidden_item["text"] == "hidden env identity route", hidden_item
+    hidden_env.result(hidden_item, ok=True, status="filled", definite=True)
+    th_hidden.join(timeout=4.0)
+    assert hidden_req_box["reply"][1]["ok"] is True and hidden_req_box["reply"][1]["status"] == "filled", hidden_req_box
+
+    # Re-register pi with the intended instance so later steps use stable creds.
+    rpi = pi.register(instance_id="inst-pi-2", session_id="shared-native")
+    assert rpi["status"] == 200 and rpi["data"]["ok"] is True, rpi
+    pi_creds = rpi["data"]
+    romp = omp.register(instance_id="inst-omp-1", session_id="shared-native")
+    assert romp["status"] == 200 and romp["data"]["ok"] is True, romp
+    omp_creds = romp["data"]
+    assert pi_creds["generation"] != omp_creds["generation"]
+    assert sorted(pi_creds["actions"]) == ["fill", "submit"]
+    assert sorted(omp_creds["actions"]) == ["fill", "submit"]
+
+    # Same native session id on two agents: target without agent/generation or
+    # with the other agent's generation/surface never delivers to either.
+    base = {"session_id": "shared-native", "surface_id": "surf-omp",
+            "workspace_id": "shared-ws", "agent": "omp", "generation": omp_creds["generation"]}
+    variants = [
+        ({**base, "agent": "pi"}, "target_mismatch"),
+        ({**base, "generation": omp_creds["generation"] + 100}, "target_mismatch"),
+        ({k: v for k, v in base.items() if k != "generation"}, "target_mismatch"),
+        ({**base, "surface_id": "surf-pi"}, "target_mismatch"),
+    ]
+    for i, (target, code) in enumerate(variants):
+        st, reply = signed_request(hub.port, "/request", {
+            "request_id": f"wrong-route-{i}", "target_version": 1, "action": "fill",
+            "text": f"must-not-arrive-{i}", "target": target, "timeout_ms": 120,
+        }, "control", hub.state["control_token"], timeout=4.0)
+        assert st == 200 and reply["ok"] is False and reply["code"] == code and reply["definite"] is True, (target, st, reply)
+    for ext in (pi, omp):
+        r = ext.poll(wait_ms=0)
+        assert r["status"] == 200 and (r["data"] or {}).get("next") is None, r
+
+    # Incorrect session credential/key cannot poll or complete the other agent's request.
+    st, cross_poll = signed_request(
+        hub.port, "/poll", {}, "session", pi_creds["session_secret"],
+        key_id=omp_creds["key_id"], timeout=2.0)
+    assert st == 401, (st, cross_poll)
+
+    # Valid fill to omp only; accepted result is a separate status, not success.
+    box = {}
+
+    def send_valid():
+        box["reply"] = signed_request(hub.port, "/request", {
+            "request_id": "omp-fill-1", "target_version": 11, "action": "fill",
+            "text": "中文 shared-session payload", "target": base, "timeout_ms": 2500,
+        }, "control", hub.state["control_token"], timeout=6.0)
+    t = threading.Thread(target=send_valid)
+    t.start()
+    item = _poll_until_item(omp)
+    assert item["request_id"] == "omp-fill-1" and item["text"] == "中文 shared-session payload", item
+    assert item.get("session_id") == "shared-native" and int(item.get("generation")) == int(omp_creds["generation"]), item
+    assert pi.poll(wait_ms=0)["data"].get("next") is None
+    # Cross-agent result token cannot complete omp (key identifies pi's session).
+    st, cross_res = signed_request(
+        hub.port, "/result", {"request_id": "omp-fill-1", "target_version": 11,
+                              "action": "fill", "ok": True, "status": "filled", "definite": True},
+        "session", pi_creds["session_secret"], key_id=pi_creds["key_id"], timeout=2.0)
+    assert st == 200 and cross_res.get("ok") is False, (st, cross_res)
+    res_reply = omp.result(item, ok=True, status="accepted", definite=True)
+    assert res_reply["status"] == 200 and res_reply["data"]["ok"] is True, res_reply
+    t.join(timeout=4.0)
+    ctrl_status, ctrl_reply = box["reply"]
+    assert ctrl_status == 200 and ctrl_reply["ok"] is False, ctrl_reply
+    assert ctrl_reply["status"] == "accepted" and ctrl_reply["definite"] is False and ctrl_reply["code"] == "accepted", ctrl_reply
+    # Duplicate replay of a completed request returns the same result and no new delivery.
+    st, replay = signed_request(hub.port, "/request", {
+        "request_id": "omp-fill-1", "target_version": 11, "action": "fill",
+        "text": "中文 shared-session payload", "target": base, "timeout_ms": 800,
+    }, "control", hub.state["control_token"], timeout=4.0)
+    assert st == 200 and replay["status"] == "accepted" and replay["request_id"] == "omp-fill-1", replay
+    assert omp.poll(wait_ms=0)["data"].get("next") is None
+    # Same request_id with a different body is rejected, not replayed.
+    st, conflict = signed_request(hub.port, "/request", {
+        "request_id": "omp-fill-1", "target_version": 11, "action": "fill",
+        "text": "different body", "target": base, "timeout_ms": 500,
+    }, "control", hub.state["control_token"], timeout=4.0)
+    assert st == 400 and conflict["code"] == "request_id_conflict", (st, conflict)
+
+    # Declared action intersection: submit disabled for pi session that only declares fill.
+    pi_fill_only = hub.spawn_agent_ext("pi", session_id="fill-only", surface_id="surf-fill-only",
+                                       workspace_id="ws-fill-only")
+    rfo = pi_fill_only.register(capabilities={"fill": True, "submit": False})
+    assert rfo["status"] == 200 and rfo["data"]["actions"] == ["fill"], rfo
+    fo_target = {"session_id": "fill-only", "surface_id": "surf-fill-only",
+                 "workspace_id": "ws-fill-only", "agent": "pi",
+                 "generation": rfo["data"]["generation"]}
+    st, denied = signed_request(hub.port, "/request", {
+        "request_id": "pi-submit-denied", "target_version": 1, "action": "submit",
+        "text": "must be rejected", "target": fo_target, "timeout_ms": 150,
+    }, "control", hub.state["control_token"], timeout=4.0)
+    assert st == 200 and denied["ok"] is False and denied["code"] == "unsupported_action" and denied["definite"] is True, denied
+    assert pi_fill_only.poll(wait_ms=0)["data"].get("next") is None
+
+    # Timeout before delivery: resending identical request_id returns original timeout, no queue.
+    timeout_payload = {
+        "request_id": "timeout-replay", "target_version": 1, "action": "fill",
+        "text": "never delivered", "target": fo_target, "timeout_ms": 120,
+    }
+    _, out1 = signed_request(hub.port, "/request", timeout_payload, "control",
+                             hub.state["control_token"], timeout=4.0)
+    assert out1["code"] == "target_timeout", out1
+    _, out2 = signed_request(hub.port, "/request", timeout_payload, "control",
+                             hub.state["control_token"], timeout=4.0)
+    assert out2["code"] == "target_timeout" and out2["request_id"] == "timeout-replay", out2
+    assert pi_fill_only.poll(wait_ms=0)["data"].get("next") is None
+
+    # Long poll started before extension reload/switch returns 401 and gets no text.
+    old_omp_creds = {"key_id": omp_creds["key_id"], "session_secret": omp_creds["session_secret"]}
+    poll_box = {}
+
+    def old_long_poll():
+        poll_box["reply"] = omp.poll(wait_ms=2000, creds=old_omp_creds, timeout=5.0)
+    tp = threading.Thread(target=old_long_poll)
+    tp.start()
+    time.sleep(0.25)
+    rotated = omp.register(instance_id="inst-omp-reloaded", session_id="thread-omp-new")
+    assert rotated["status"] == 200 and rotated["data"]["ok"] is True, rotated
+    tp.join(timeout=4.0)
+    assert poll_box["reply"]["status"] == 401, poll_box
+    assert rotated["data"]["generation"] != omp_creds["generation"]
+    # A pending target request bound to the old generation is cancelled definitely on replacement.
+    old_req_box = {}
+    def old_request():
+        old_req_box["reply"] = signed_request(hub.port, "/request", {
+            "request_id": "old-gen-pending", "target_version": 1, "action": "fill",
+            "text": "stale generation", "target": fo_target, "timeout_ms": 1500,
+        }, "control", hub.state["control_token"], timeout=5.0)
+    tr = threading.Thread(target=old_request)
+    tr.start()
+    time.sleep(0.2)
+    replaced_fill_only = pi_fill_only.register(instance_id="inst-fill-only-2",
+                                              session_id="fill-only-new")
+    assert replaced_fill_only["status"] == 200 and replaced_fill_only["data"]["ok"] is True, replaced_fill_only
+    tr.join(timeout=4.0)
+    assert old_req_box["reply"][1]["ok"] is False and old_req_box["reply"][1]["definite"] is True, old_req_box
+    assert old_req_box["reply"][1]["code"] == "session_replaced", old_req_box
+    old_fo_creds = {"key_id": rfo["data"]["key_id"],
+                    "session_secret": rfo["data"]["session_secret"]}
+    assert pi_fill_only.poll(wait_ms=0, creds=old_fo_creds)["status"] == 401
+    # Old generation target is rejected; new thread target accepts one delivery.
+    st, stale = signed_request(hub.port, "/request", {
+        "request_id": "stale-gen-2", "target_version": 2, "action": "fill",
+        "text": "stale", "target": base, "timeout_ms": 120,
+    }, "control", hub.state["control_token"], timeout=4.0)
+    assert st == 200 and stale["ok"] is False and stale["code"] == "target_mismatch", stale
+    new_target = {"session_id": "thread-omp-new", "surface_id": "surf-omp",
+                  "workspace_id": "shared-ws", "agent": "omp",
+                  "generation": rotated["data"]["generation"]}
+    new_box = {}
+    def new_req():
+        new_box["reply"] = signed_request(hub.port, "/request", {
+            "request_id": "new-gen-1", "target_version": 3, "action": "fill",
+            "text": "new thread only", "target": new_target, "timeout_ms": 2000,
+        }, "control", hub.state["control_token"], timeout=5.0)
+    tn = threading.Thread(target=new_req)
+    tn.start()
+    item_new = _poll_until_item(omp)
+    assert item_new["request_id"] == "new-gen-1" and item_new["text"] == "new thread only", item_new
+    omp.result(item_new, ok=True, status="filled", definite=True)
+    tn.join(timeout=4.0)
+    assert new_box["reply"][1]["ok"] is True and new_box["reply"][1]["status"] == "filled", new_box
+
+    # Revoking one agent cancels its undelivered pending immediately and leaves the other intact.
+    pi_pending_box = {}
+    pi_target = {"session_id": "shared-native", "surface_id": "surf-pi",
+                 "workspace_id": "shared-ws", "agent": "pi",
+                 "generation": pi_creds["generation"]}
+    def pi_pending():
+        pi_pending_box["reply"] = signed_request(hub.port, "/request", {
+            "request_id": "pi-revoke-pending", "target_version": 1, "action": "fill",
+            "text": "cancel before deliver", "target": pi_target, "timeout_ms": 2500,
+        }, "control", hub.state["control_token"], timeout=5.0)
+    tpi = threading.Thread(target=pi_pending)
+    tpi.start()
+    time.sleep(0.2)
+    st, rev = signed_request(hub.port, "/control/revoke_agent", {"agent": "pi"}, "control",
+                             hub.state["control_token"], timeout=3.0)
+    assert st == 200 and rev["ok"] is True and rev["agent"] == "pi", rev
+    tpi.join(timeout=4.0)
+    assert pi_pending_box["reply"][1]["ok"] is False and pi_pending_box["reply"][1]["code"] == "agent_revoked", pi_pending_box
+    assert pi.poll(wait_ms=0)["status"] == 401
+    # Disabled pi cannot re-register; omp still registers/receives after revoke.
+    re_pi = pi.register(instance_id="inst-pi-after-revoke", session_id="shared-native")
+    assert re_pi["status"] == 403 and re_pi["data"]["error"] == "agent_disabled", re_pi
+    omp2 = hub.spawn_agent_ext("omp", session_id="omp-after-revoke", surface_id="surf-omp2",
+                               workspace_id="shared-ws")
+    r2 = omp2.register()
+    assert r2["status"] == 200 and r2["data"]["ok"] is True, r2
+    t2 = {"session_id": "omp-after-revoke", "surface_id": "surf-omp2",
+          "workspace_id": "shared-ws", "agent": "omp", "generation": r2["data"]["generation"]}
+    box2 = {}
+    def req2():
+        box2["reply"] = signed_request(hub.port, "/request", {
+            "request_id": "omp-after-revoke", "target_version": 1, "action": "fill",
+            "text": "omp still works", "target": t2, "timeout_ms": 1500,
+        }, "control", hub.state["control_token"], timeout=5.0)
+    th2 = threading.Thread(target=req2)
+    th2.start()
+    item2 = _poll_until_item(omp2)
+    omp2.result(item2, ok=True, status="filled", definite=True)
+    th2.join(timeout=4.0)
+    assert box2["reply"][1]["ok"] is True and box2["reply"][1]["status"] == "filled", box2
+
+    # A live session of the rotated agent is invalidated by enable_agent; an
+    # undelivered pending request settles definitely as agent_revoked.
+    old_omp2_pending = {}
+    def _old_omp2_pending():
+        old_omp2_pending["reply"] = signed_request(hub.port, "/request", {
+            "request_id": "omp-rotate-pending", "target_version": 2, "action": "fill",
+            "text": "cancel before rotation", "target": t2, "timeout_ms": 2500,
+        }, "control", hub.state["control_token"], timeout=6.0)
+    t_rot_pending = threading.Thread(target=_old_omp2_pending)
+    t_rot_pending.start()
+    time.sleep(0.2)
+
+    # setup-agent CLI rotates/removes only this agent's secret; enable_agent reloads it without restart.
+    proc = subprocess.run([go_binary, "setup-agent", "--state-file", str(hub.state_file),
+                           "--agent", "omp", "--json"], capture_output=True, text=True, timeout=10)
+    assert proc.returncode == 0, proc.stderr
+    setup = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert setup["ok"] is True and setup["agent"] == "omp" and setup["secret"], setup
+    rotated_secret = setup["secret"]
+    assert rotated_secret != omp_secret
+    assert hub.state["control_token"] not in proc.stdout and hub.state["bootstrap_token"] not in proc.stdout
+    state_now = read_json(hub.state_file)
+    assert state_now["control_token"] == hub.state["control_token"]
+    assert state_now["bootstrap_token"] == hub.state["bootstrap_token"]
+    assert state_now["agent_secrets"]["pi"] == pi_secret and state_now["agent_secrets"]["omp"] == rotated_secret
+    # Before enable_agent the hub still holds the old in-memory secret; after enable it accepts the new one.
+    omp3 = hub.spawn_agent_ext("omp", session_id="rotated-session", surface_id="surf-omp3",
+                               workspace_id="shared-ws", secret=rotated_secret)
+    before = omp3.register()
+    assert before["status"] == 401 and before["data"]["error"] == "agent_auth_failed", before
+    st, en = signed_request(hub.port, "/control/enable_agent", {"agent": "omp"}, "control",
+                            hub.state["control_token"], timeout=3.0)
+    assert st == 200 and en["ok"] is True and en["configured"] is True, en
+    t_rot_pending.join(timeout=4.0)
+    rot_reply = old_omp2_pending.get("reply")
+    assert rot_reply and rot_reply[0] == 200 and rot_reply[1]["ok"] is False \
+        and rot_reply[1]["definite"] is True \
+        and rot_reply[1]["code"] in ("agent_revoked", "session_closed"), rot_reply
+    old_omp2_poll = omp2.poll(wait_ms=0)
+    assert old_omp2_poll["status"] == 401, old_omp2_poll
+    st_after_rot, status_after_rot = hub.status()
+    assert st_after_rot == 200 and not any(
+        s.get("surface_id") == "surf-omp2" for s in status_after_rot.get("sessions", [])
+    ), status_after_rot
+    after = omp3.register()
+    assert after["status"] == 200 and after["data"]["ok"] is True, after
+    # Old secret no longer accepted by the reloaded hub.
+    old_after = pi.signed("/agents/register", {"session_id": "x", "instance_id": "i",
+                                               "client_version": "19.7.0",
+                                               "extension_version": "1.0.0"},
+                          role="agent", secret=omp_secret, agent="omp")
+    assert old_after["status"] == 401 and old_after["data"]["error"] == "agent_auth_failed", old_after
+    # Removing the secret makes the agent not configured after reload; Claude secrets stay intact.
+    rm = subprocess.run([go_binary, "setup-agent", "--state-file", str(hub.state_file),
+                         "--agent", "omp", "--remove", "--json"], capture_output=True, text=True, timeout=10)
+    assert rm.returncode == 0, rm.stderr
+    rm_data = json.loads(rm.stdout.strip().splitlines()[-1])
+    assert rm_data["removed"] is True and "secret" not in rm_data, rm_data
+    state_after_rm = read_json(hub.state_file)
+    assert "omp" not in (state_after_rm.get("agent_secrets") or {})
+    assert state_after_rm["control_token"] == hub.state["control_token"]
+    st, en2 = signed_request(hub.port, "/control/enable_agent", {"agent": "omp"}, "control",
+                             hub.state["control_token"], timeout=3.0)
+    assert st == 200 and en2["ok"] is True and en2["configured"] is False, en2
+    not_configured = omp3.register()
+    assert not_configured["status"] == 403 and not_configured["data"]["error"] == "agent_not_configured", not_configured
+
+    # Concurrent setup-agent updates must serialize read-modify-write; neither
+    # agent's freshly generated secret may be lost by the other process.
+    procs = []
+    for agent in ("pi", "omp"):
+        procs.append(subprocess.Popen(
+            [go_binary, "setup-agent", "--state-file", str(hub.state_file),
+             "--agent", agent, "--json"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        ))
+    secrets_issued = {}
+    for agent, p in zip(("pi", "omp"), procs):
+        out, err = p.communicate(timeout=15)
+        assert p.returncode == 0, (agent, err, out)
+        parsed = json.loads(out.strip().splitlines()[-1])
+        assert parsed.get("ok") is True and parsed.get("secret"), parsed
+        secrets_issued[agent] = parsed["secret"]
+    state_concurrent = read_json(hub.state_file)
+    assert state_concurrent["agent_secrets"]["pi"] == secrets_issued["pi"], state_concurrent
+    assert state_concurrent["agent_secrets"]["omp"] == secrets_issued["omp"], state_concurrent
+    assert state_concurrent["control_token"] == hub.state["control_token"]
+    assert state_concurrent["bootstrap_token"] == hub.state["bootstrap_token"]
+
+
+def test_python_hub_remains_claude_only(hub: HubProc) -> None:
+    st, health, _ = send_health(hub.port)
+    assert st == 200 and health["ok"] is True
+    assert "multi_agent_v1" not in health.get("capabilities", []), "python hub must not advertise multi-agent"
+    st, raw, _ = http_request(hub.port, "POST", "/agents/register", body=b"{}",
+                              headers={"Content-Type": "application/json"})
+    assert st in (401, 404), (st, raw)
+    st, data = signed_request(hub.port, "/control/revoke_agent", {"agent": "pi"}, "control",
+                              hub.state["control_token"], timeout=2.0)
+    assert st in (404, 401), (st, data)
+
 def run_backend(backend: str, binary: str | None) -> list[str]:
     passed = []
     hubs: list[HubProc] = []
@@ -1189,6 +1804,15 @@ def run_backend(backend: str, binary: str | None) -> list[str]:
         if backend == "go" and binary:
             test_go_binary_metadata(binary)
             passed.append("go_binary_metadata")
+            hub_agents = make()
+            test_multi_agent_capabilities_and_isolation(hub_agents, binary)
+            passed.append("multi_agent_protocol_and_isolation")
+            hub_agents.cleanup()
+        else:
+            hub_py = make()
+            test_python_hub_remains_claude_only(hub_py)
+            passed.append("claude_only_capabilities")
+            hub_py.stop()
 
         hub_legacy = make(legacy_compat=True)
         test_legacy_compat(hub_legacy)

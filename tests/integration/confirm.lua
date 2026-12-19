@@ -499,6 +499,140 @@ local function main()
     support.wait(function() return cancels == 1 end, 1000)
     support.eq(#accepts, 3, "local q cancels without accept")
 
+    -- Scenario E2: accepted result is a separate state: retains text/target, blocks
+    -- repeat Enter, and only dispatches after editing text with explicit ack.
+    local ft_acc = make_fake_target({ t1, t2 })
+    local fd_acc = make_fake_dispatch()
+    local h_acc, _, _, ev_acc = open_remote({
+      text = "accepted text", target = t1, dispatch = fd_acc, target_mod = ft_acc,
+    })
+    focus(h_acc)
+    support.wait(function() return #ft_acc.preview_calls >= 1 end, 1000)
+    complete_preview(ft_acc.preview_calls[1])
+    settle(30)
+    keys("<CR>")
+    support.wait(function() return #fd_acc.requests == 1 end, 1000)
+    fd_acc.respond(1, {
+      ok = false, status = "accepted", definite = false, code = "accepted",
+      message = "目标已受理但未确认完成，请先核对接收端；禁止自动重发",
+    })
+    support.wait(function() return h_acc.get_state() == "accepted" end, 1000)
+    support.eq(h_acc.get_buf_text(), "accepted text", "accepted retains text")
+    support.eq(h_acc.get_target().surface_id, t1.surface_id, "accepted retains target")
+    support.truthy(h_acc.is_alive(), "accepted popup stays open")
+    support.truthy(h_acc.get_border_text().top:find("已受理", 1, true), "border shows accepted")
+    support.truthy(h_acc.get_border_text().bottom:find("禁止自动重发", 1, true),
+      "accepted border warns no auto resend")
+    keys("<CR>")
+    settle(40)
+    support.eq(#fd_acc.requests, 1, "repeat Enter while accepted is blocked")
+    support.truthy(#notify_messages > 0, "notifications recorded for accepted")
+    keys("i!<Esc>")
+    vim.api.nvim_exec_autocmds("TextChangedI", { buffer = h_acc.bufnr })
+    support.wait(function() return h_acc.get_state() == "pending" end, 1000)
+    keys("<CR>")
+    support.wait(function() return #fd_acc.requests == 2 end, 1000)
+    support.eq(fd_acc.requests[2].opts.acknowledge_unknown, true,
+      "edited text after accepted requires explicit ack flag")
+    fd_acc.respond(2, { ok = true, status = "submitted" })
+    support.wait(function() return h_acc.get_state() == "submitted" end, 1000)
+    support.wait(function() return not h_acc.is_alive() end, 1000)
+    support.eq(ev_acc.results[1].result.status, "accepted", "on_result received accepted status")
+
+    -- Scenario E3: disabled action is refused in Lua before dispatch and shown in border.
+    local t_fill_only = make_candidate("ffff0004-0000-4000-8000-000000000014", "OMP", "omp")
+    t_fill_only.session_id = "native-omp-14"
+    t_fill_only.generation = 4
+    t_fill_only.actions = { fill = true, submit = false }
+    local ft_cap = make_fake_target({ t_fill_only })
+    local fd_cap = make_fake_dispatch()
+    local h_cap = open_remote({
+      text = "only fill", target = t_fill_only, dispatch = fd_cap, target_mod = ft_cap,
+    })
+    focus(h_cap)
+    support.wait(function() return #ft_cap.preview_calls >= 1 end, 1000)
+    complete_preview(ft_cap.preview_calls[1])
+    settle(30)
+    support.truthy(h_cap.get_border_text().top:find("omp", 1, true),
+      "confirm shows client identity")
+    support.truthy(h_cap.get_border_text().top:find("nativeom", 1, true)
+      or h_cap.get_border_text().top:find("native", 1, true), "confirm shows short session id")
+    support.truthy(h_cap.get_border_text().bottom:find("Enter 提交不可用", 1, true),
+      "confirm border shows disabled submit action")
+    keys("<CR>")
+    support.wait(function() return h_cap.get_state() == "failed" end, 1000)
+    settle(30)
+    support.eq(#fd_cap.requests, 0, "disabled submit never dispatched")
+    support.eq(h_cap.get_buf_text(), "only fill", "disabled action retains text")
+    support.truthy(h_cap.is_alive(), "disabled action keeps popup open")
+    close_if_alive(h_cap)
+    local ft_cap_fill = make_fake_target({ t_fill_only })
+    local fd_cap_fill = make_fake_dispatch()
+    local h_cap_fill = open_remote({
+      text = "fill allowed", target = t_fill_only, dispatch = fd_cap_fill, target_mod = ft_cap_fill,
+    })
+    focus(h_cap_fill)
+    support.wait(function() return #ft_cap_fill.preview_calls >= 1 end, 1000)
+    complete_preview(ft_cap_fill.preview_calls[1])
+    settle(30)
+    keys("i<C-s>")
+    support.wait(function() return #fd_cap_fill.requests == 1 end, 1000)
+    support.eq(fd_cap_fill.requests[1].opts.action, "fill", "allowed fill action dispatched")
+    fd_cap_fill.respond(1, { ok = true, status = "filled" })
+    support.wait(function() return h_cap_fill.get_state() == "filled" end, 1000)
+
+    -- Scenario E4: pre-send revalidation failure blocks delivery and retains text;
+    -- success allows the frozen target to proceed once.
+    local ft_rv = make_fake_target({ t1, t2 })
+    local rv_calls = {}
+    ft_rv.revalidate = function(snapshot, opts, cb)
+      table.insert(rv_calls, { snapshot = snapshot, opts = opts, cb = cb })
+    end
+    local fd_rv = make_fake_dispatch()
+    local h_rv = open_remote({
+      text = "revalidate me", target = t1, dispatch = fd_rv, target_mod = ft_rv,
+    })
+    focus(h_rv)
+    support.wait(function() return #ft_rv.preview_calls >= 1 end, 1000)
+    complete_preview(ft_rv.preview_calls[1])
+    settle(30)
+    keys("<CR>")
+    support.wait(function() return #rv_calls == 1 end, 1000)
+    support.eq(#fd_rv.requests, 0, "revalidation blocks dispatch until it returns")
+    rv_calls[1].cb({ ok = false, status = "identity_stale", reason = "generation_changed" })
+    support.wait(function() return h_rv.get_state() == "failed" end, 1000)
+    support.eq(#fd_rv.requests, 0, "failed revalidation never dispatches")
+    support.eq(h_rv.get_buf_text(), "revalidate me", "revalidation failure retains text")
+    support.eq(h_rv.get_target().surface_id, t1.surface_id, "revalidation failure retains target")
+    support.truthy(h_rv.get_border_text().top:find("失败", 1, true),
+      "revalidation failure shown in border")
+    support.truthy(tostring(h_rv.get_failure_reason()):find("目标已变化", 1, true) ~= nil,
+      "revalidation failure reason retained")
+    close_if_alive(h_rv)
+    local ft_rv_ok = make_fake_target({ t1, t2 })
+    local rv_ok_calls = {}
+    ft_rv_ok.revalidate = function(snapshot, opts, cb)
+      table.insert(rv_ok_calls, { snapshot = snapshot, opts = opts, cb = cb })
+    end
+    local fd_rv_ok = make_fake_dispatch()
+    local h_rv_ok = open_remote({
+      text = "revalidate ok", target = t1, dispatch = fd_rv_ok, target_mod = ft_rv_ok,
+    })
+    focus(h_rv_ok)
+    support.wait(function() return #ft_rv_ok.preview_calls >= 1 end, 1000)
+    complete_preview(ft_rv_ok.preview_calls[1])
+    settle(30)
+    keys("<CR>")
+    support.wait(function() return #rv_ok_calls == 1 end, 1000)
+    rv_ok_calls[1].cb({
+      ok = true, status = "ok", reason = "ok", target = vim.deepcopy(t1),
+      actions = { fill = true, submit = true }, generation = t1.generation,
+    })
+    support.wait(function() return #fd_rv_ok.requests == 1 end, 1000)
+    support.eq(fd_rv_ok.requests[1].opts.action, "submit", "revalidated submit dispatched")
+    fd_rv_ok.respond(1, { ok = true, status = "submitted" })
+    support.wait(function() return h_rv_ok.get_state() == "submitted" end, 1000)
+
     -- Scenario A (AE1): transcribe in tab A, switch away during pending, return and
     -- temporarily switch target, polish, and submit only the polished final text.
     local target_mod = require("s2t.core.target")
@@ -627,6 +761,16 @@ local function main()
     vim.api.nvim_buf_set_lines(origin_bufA, 0, -1, false, { "origin A line" })
     vim.api.nvim_win_set_cursor(0, { 1, 0 })
 
+    local orig_target_revalidate = target_mod.revalidate
+    target_mod.revalidate = function(snapshot, _opts, cb)
+      vim.schedule(function()
+        cb({
+          ok = true, status = "ok", reason = "ok", target = vim.deepcopy(snapshot),
+          actions = snapshot.actions or { fill = true, submit = true },
+          generation = snapshot.generation,
+        })
+      end)
+    end
     local bind_default = assert(target_mod.bind(tabA, cand_claude))
     assert(target_mod.bind(tabB, cand_codex))
     local default_version = bind_default.version
@@ -720,6 +864,7 @@ local function main()
     provider_mod.process_text = saved_provider.process_text
     doubao_mod.transcribe_wav = saved_doubao_transcribe
     package.loaded["s2t.output.dispatch"] = real_dispatch
+    target_mod.revalidate = orig_target_revalidate
     target_mod.reset()
     if vim.api.nvim_tabpage_is_valid(tabB) then
       pcall(vim.api.nvim_set_current_tabpage, tabB)
