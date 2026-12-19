@@ -367,4 +367,52 @@ support.eq(res_down.code, "hub_unavailable", "hub down code")
 support.eq(claude.supported, true, "claude supported")
 support.eq(claude.fill_supported, true, "claude fill supported")
 support.eq(claude.submit_supported, true, "claude submit supported")
+
+-- 8) Installed Claude plugin template version status detects stale copies;
+-- test-isolated auto refresh is a no-op unless explicitly forced.
+local claude_install = require("s2t.core.claude_install")
+local st_root = vim.fn.tempname()
+local install_path = st_root .. "/cache/s2t-claude-receiver/0.2.0"
+local cfg_dir = st_root .. "/claude-config"
+vim.fn.mkdir(install_path, "p")
+vim.fn.mkdir(cfg_dir .. "/plugins", "p")
+vim.fn.mkdir(st_root .. "/marketplace", "p")
+support.write_file(install_path .. "/.s2t-install.json", vim.json.encode({
+  owned_by = "s2t-claude-receiver",
+  template_version = "0.2.0",
+  protocol = 2,
+}) .. "\n")
+support.write_file(cfg_dir .. "/plugins/installed_plugins.json", vim.json.encode({
+  plugins = {
+    ["s2t-claude-receiver@s2t-local"] = {
+      { scope = "user", installPath = install_path, version = "0.2.0" },
+    },
+  },
+}) .. "\n")
+local st_settings = {
+  claude_config_dir = cfg_dir,
+  marketplace_dir = st_root .. "/marketplace",
+  state_file = st_root .. "/state.json",
+  enabled = true,
+}
+local claude_st = claude_install.status(st_settings)
+support.eq(claude_st.installed, true, "installed Claude plugin detected")
+support.eq(claude_st.version, "0.2.0", "installed Claude template version read")
+support.eq(claude_st.needs_update, true, "stale Claude plugin detected")
+support.eq(claude_st.reason, "plugin_version_stale", "stale Claude plugin reason")
+support.write_file(install_path .. "/.s2t-install.json", vim.json.encode({
+  owned_by = "s2t-claude-receiver",
+  template_version = claude_install.TEMPLATE_VERSION,
+  protocol = 2,
+}) .. "\n")
+local claude_fresh = claude_install.status(st_settings)
+support.eq(claude_fresh.needs_update, false, "current Claude plugin is up to date")
+local skipped_done, skipped_res = false, nil
+claude_install.auto_refresh({ settings = st_settings }, function(r)
+  skipped_res = r
+  skipped_done = true
+end)
+support.wait(function() return skipped_done end, 1000)
+support.eq(skipped_res.skipped, true, "auto refresh skipped in isolated tests")
+support.eq(skipped_res.reason, "test_isolated", "auto refresh isolation reason")
 print("PASS claude adapter integration suite")

@@ -9,7 +9,7 @@ each reply is printed as one JSON line (with cmd_id when provided).
 
 Commands:
   register  {session_id?, instance_id?, client_version?, extension_version?,
-             capabilities?, secret?, agent?}
+             protocol_version?, capabilities?, secret?, agent?}
   poll      {wait_ms?, creds?}
   result    {item? or request fields..., status?, ok?, definite?, code?, message?}
   signed    {role, secret, path, body, agent?, key_id?, nonce?, ts?}
@@ -121,6 +121,7 @@ class Worker:
                 instance_id = str(cmd.get("instance_id", self.args.instance_id or "inst-1"))
                 client_version = str(cmd.get("client_version", self.args.client_version))
                 extension_version = str(cmd.get("extension_version", self.args.extension_version))
+                protocol_version = str(cmd.get("protocol_version", self.args.protocol_version))
                 secret = str(cmd.get("secret", self.secret))
             agent_header = str(cmd.get("agent", self.args.agent))
             body = {
@@ -128,6 +129,7 @@ class Worker:
                 "instance_id": instance_id,
                 "client_version": client_version,
                 "extension_version": extension_version,
+                "protocol_version": protocol_version,
                 "capabilities": cmd.get("capabilities", {"fill": True, "submit": True}),
             }
             for identity_key in ("surface_id", "workspace_id"):
@@ -212,7 +214,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--url", required=True)
     parser.add_argument("--agent", choices=["pi", "omp"], required=True)
     parser.add_argument("--client-version", default="19.7.0")
-    parser.add_argument("--extension-version", default="1.0.0")
+    parser.add_argument("--extension-version", default="1.1.0")
+    parser.add_argument("--protocol-version", default="2")
     parser.add_argument("--instance-id", default="inst-1")
     parser.add_argument("--session-id", default="")
     args = parser.parse_args(argv)

@@ -20,8 +20,8 @@ import (
 const (
 	serviceName       = "s2t-claude-receiver"
 	protocolVersion   = 2
-	hubVersion        = "2.0.0"
-	templateVersion   = "0.2.0"
+	hubVersion        = "2.1.0"
+	templateVersion   = "0.3.0"
 	maxBodyBytes      = 2 * 1024 * 1024
 	defaultServerWait = 15000
 	defaultSessionExp = 30000

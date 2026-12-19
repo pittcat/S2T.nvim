@@ -205,7 +205,11 @@ class Client:
                 "POST", "/register", {"bootstrap_token": self.args.bootstrap_token}
             )
         else:
-            status, data = self.signed_request("bootstrap", "POST", "/register", {})
+            status, data = self.signed_request("bootstrap", "POST", "/register", {
+                "protocol_version": self.args.protocol_version,
+                "template_version": self.args.template_version,
+                "capabilities": {"fill": True, "submit": True},
+            })
         if status == 200 and data and data.get("ok"):
             if self.args.protocol == "legacy":
                 self.legacy_token = str(data.get("token"))
@@ -277,6 +281,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--protocol", choices=["auto", "legacy", "v2"], default="v2")
     parser.add_argument("--bootstrap-token", default="")
     parser.add_argument("--control-token", default="")
+    parser.add_argument("--template-version", default="0.3.0")
+    parser.add_argument("--protocol-version", default="2")
     parser.add_argument("--sessions-dir", required=True)
     parser.add_argument("--session-id", required=True)
     parser.add_argument("--surface-id", required=True)

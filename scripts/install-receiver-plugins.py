@@ -29,7 +29,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 HUB_SCRIPT = ROOT / "lua" / "s2t" / "output" / "claude_receiver_hub.py"
 EXT_SOURCE_DIR = ROOT / "receiver" / "extensions"
-EXTENSION_VERSION = "1.0.0"
+EXTENSION_VERSION = "1.1.0"
 PROTOCOL_VERSION = 2
 
 AGENT_SPECS = {
@@ -154,6 +154,13 @@ def validate_go_binary(path: Path) -> dict:
         raise DeployError("binary_version_incompatible", "unexpected_backend")
     if int(parsed.get("protocol") or 0) != PROTOCOL_VERSION:
         raise DeployError("binary_version_incompatible", f"protocol_{parsed.get('protocol')}")
+    if parsed.get("template_version") != str(HUB.TEMPLATE_VERSION):
+        raise DeployError("binary_version_incompatible", f"template_{parsed.get('template_version')}")
+    if parsed.get("agent_extension_version") != EXTENSION_VERSION:
+        raise DeployError(
+            "binary_version_incompatible",
+            f"agent_extension_{parsed.get('agent_extension_version')}",
+        )
     return parsed
 
 
@@ -581,8 +588,10 @@ def verify_agent(agent: str, ctx: dict) -> dict:
     marker = read_marker(install_dir, agent)
     if marker.get("template_version") != EXTENSION_VERSION:
         raise DeployError("template_version_mismatch", str(marker.get("template_version")))
-    if marker.get("client_version") != cli_version:
-        raise DeployError("client_version_mismatch", f"{marker.get('client_version')} != {cli_version}")
+    # Client versions are diagnostic metadata only. A client upgrade does not
+    # invalidate the install when the extension template is current; re-running
+    # install refreshes the recorded diagnostic value.
+    client_version_stale = marker.get("client_version") != cli_version
     for kind, path, mode in (
         ("dir", install_dir, 0o700),
         ("file", install_dir / "index.ts", 0o600),
@@ -603,6 +612,8 @@ def verify_agent(agent: str, ctx: dict) -> dict:
     secret_isolation_check(actual_entry, actual_shared, marker_text, state, agent)
 
     warnings = []
+    if client_version_stale:
+        warnings.append("client_version_stale")
     health, problem = hub_health(Path(state["state_file"]), state)
     if problem:
         raise DeployError(problem, "hub identity check failed")
@@ -613,6 +624,12 @@ def verify_agent(agent: str, ctx: dict) -> dict:
             raise DeployError("active_hub_not_go", str(health.get("backend")))
         if "multi_agent_v1" not in (health.get("capabilities") or []):
             raise DeployError("hub_multi_agent_unsupported")
+        hub_template = health.get("template_version")
+        if hub_template != str(HUB.TEMPLATE_VERSION):
+            raise DeployError("hub_template_version_mismatch", str(hub_template))
+        hub_extension = health.get("agent_extension_version")
+        if hub_extension != EXTENSION_VERSION:
+            raise DeployError("hub_extension_version_mismatch", str(hub_extension))
     return {
         "status": "ok",
         "agent": agent,

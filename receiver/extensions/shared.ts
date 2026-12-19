@@ -1,7 +1,7 @@
 // S2T.nvim Pi / OMP in-session receiver extension (protocol v2, agent role).
 //
 // The rendered entry files (pi.ts / omp.ts) inject the hub URL, that agent's own
-// install secret, and the client/extension versions. Control tokens and Claude
+// install secret, diagnostic client version, and extension version. Control tokens and Claude
 // bootstrap credentials are never present here. Every request is HMAC-SHA256
 // signed; prompt text only travels in loopback JSON and is cleared by the hub on
 // delivery. Actions execute in the client process after checking the current
@@ -112,7 +112,7 @@ function nonEmptyCollection(value: any): boolean {
 
 export function createAgentReceiverExtension(config: AgentExtensionConfig) {
   const agent = config.agent;
-  const extensionVersion = config.extensionVersion || "1.0.0";
+  const extensionVersion = config.extensionVersion || "1.1.0";
   const fetchFn = config.fetchImpl || ((...args: any[]) => (globalThis as any).fetch(...args));
   const randomHexFn = config.randomHex || defaultRandomHex;
   const nowFn = config.now || (() => Date.now());
@@ -174,10 +174,19 @@ export function createAgentReceiverExtension(config: AgentExtensionConfig) {
     }
 
     function declaredCapabilities(ctx: any): { fill: boolean; submit: boolean } {
-      const canFill = !!(ctx && ctx.hasUI === true && ctx.ui
+      // Capability gating is based on the live adapter surface, not on the
+      // client version string. preActionCheck also depends on these state
+      // probes, so declare an action only when its whole synchronous guard is
+      // available in this client build.
+      const interactive = isMainInteractiveContext(ctx);
+      const editor = !!(ctx && ctx.ui
         && typeof ctx.ui.getEditorText === "function"
         && typeof ctx.ui.setEditorText === "function");
-      const canSubmit = !!(ctx && ctx.hasUI === true && typeof pi.sendUserMessage === "function");
+      const stateProbes = !!(ctx
+        && typeof ctx.hasPendingMessages === "function"
+        && typeof ctx.isIdle === "function");
+      const canFill = interactive && editor && stateProbes;
+      const canSubmit = canFill && typeof pi.sendUserMessage === "function";
       return { fill: canFill, submit: canSubmit };
     }
 
@@ -679,6 +688,7 @@ export function createAgentReceiverExtension(config: AgentExtensionConfig) {
         instance_id: instanceId,
         client_version: config.clientVersion,
         extension_version: extensionVersion,
+        protocol_version: PROTOCOL_VERSION,
         capabilities: declaredCapabilities(ctx),
         // Pi/OMP set a process title, which hides their original environment
         // from ps. They report their cmux env here over the signed loopback

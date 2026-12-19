@@ -9,7 +9,7 @@ local uv = vim.uv or vim.loop
 
 local M = {}
 
-M.TEMPLATE_VERSION = "1.0.0"
+M.TEMPLATE_VERSION = "1.1.0"
 M.AGENTS = {
   pi = {
     label = "Pi",
@@ -64,8 +64,7 @@ end
 
 local function default_extensions_dir(agent)
   local spec = M.AGENTS[agent]
-  -- Both verified clients (Pi 0.73.1 and OMP 19.7.0) honor
-  -- PI_CODING_AGENT_DIR as their agent-directory override; explicit
+  -- Pi and OMP honor PI_CODING_AGENT_DIR as their agent-directory override; explicit
   -- output.cmux.agent_extensions.pi_dir/omp_dir keeps isolated installs apart.
   local env_dir = vim.env.PI_CODING_AGENT_DIR
   if type(env_dir) == "string" and env_dir ~= "" then
@@ -299,6 +298,23 @@ function M.status(agent, opts)
   result.template_version = marker.template_version or settings.extension_version
   result.files_private = is_private_dir(settings.install_dir)
     and is_private_file(index_path) and is_private_file(shared_path)
+  result.needs_update = false
+  result.update_reason = nil
+  if result.template_version ~= settings.extension_version then
+    result.needs_update = true
+    result.update_reason = "template_version_stale"
+  else
+    local source_shared = fs.read_file(fs.join(settings.source_dir, "shared.ts"))
+    local installed_shared = fs.read_file(shared_path)
+    if source_shared and installed_shared and source_shared ~= installed_shared then
+      result.needs_update = true
+      result.update_reason = "extension_source_changed"
+    end
+  end
+  if not result.files_private then
+    result.needs_update = true
+    result.update_reason = result.update_reason or "permissions_not_private"
+  end
   return result
 end
 
@@ -573,6 +589,79 @@ function M.install(agent, opts, cb)
     end
     cb(result)
   end)
+end
+
+local auto_refresh_running = false
+
+--- Refresh owned Pi/OMP extension copies when their template or shared source
+--- is stale. Never auto-installs a missing extension or touches non-owned dirs.
+function M.auto_refresh(opts, cb)
+  if type(opts) == "function" then
+    cb = opts
+    opts = {}
+  end
+  opts = opts or {}
+  cb = cb or function() end
+  if auto_refresh_running then
+    return cb({ ok = true, skipped = true, reason = "refresh_in_progress", updated = {}, results = {} })
+  end
+  auto_refresh_running = true
+  local agents = opts.agents or { "pi", "omp" }
+  local results = {}
+  local updated = {}
+  local index = 0
+
+  local function finish()
+    auto_refresh_running = false
+    cb({ ok = true, updated = updated, results = results })
+  end
+
+  local function step()
+    index = index + 1
+    local agent = agents[index]
+    if not agent then
+      return finish()
+    end
+    local ok_settings, settings = pcall(M.settings, agent, opts)
+    if not ok_settings or settings.backend ~= "go"
+      or not settings.receiver.configured then
+      results[#results + 1] = { agent = agent, skipped = true, reason = "receiver_unavailable" }
+      return step()
+    end
+    local st = M.status(agent, opts)
+    if not st.installed then
+      results[#results + 1] = { agent = agent, skipped = true, reason = st.reason or "not_installed" }
+      return step()
+    end
+    if not st.owned then
+      results[#results + 1] = { agent = agent, skipped = true, reason = st.reason or "not_owned" }
+      return step()
+    end
+    if not st.needs_update then
+      results[#results + 1] = { agent = agent, skipped = true, reason = "up_to_date" }
+      return step()
+    end
+    M.install(agent, opts, function(res)
+      if res and res.ok then
+        updated[#updated + 1] = {
+          agent = agent,
+          label = st.label or agent,
+          template_version = res.template_version,
+        }
+        results[#results + 1] = { agent = agent, updated = true, result = res }
+      else
+        results[#results + 1] = {
+          agent = agent,
+          updated = false,
+          error = (res and res.error) or "install_failed",
+          detail = res and res.detail or nil,
+        }
+      end
+      step()
+    end)
+  end
+
+  step()
 end
 
 function M.uninstall(agent, opts, cb)

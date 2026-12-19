@@ -5,6 +5,8 @@ local fs = require("s2t.util.fs")
 
 local M = {}
 
+M.TEMPLATE_VERSION = "0.3.0"
+
 local function echo_lines(lines)
   if #lines == 0 then
     return
@@ -16,8 +18,8 @@ function M.echo(lines)
   echo_lines(lines)
 end
 
-local function run_subcommand(subcommand, extra_args)
-  local settings = receiver_manager.settings()
+local function build_subcommand_cmd(subcommand, extra_args, settings)
+  settings = settings or receiver_manager.settings()
   local cmd = {
     settings.python,
     settings.hub_script,
@@ -40,6 +42,11 @@ local function run_subcommand(subcommand, extra_args)
   for _, arg in ipairs(extra_args or {}) do
     table.insert(cmd, arg)
   end
+  return settings, cmd
+end
+
+local function run_subcommand(subcommand, extra_args)
+  local settings, cmd = build_subcommand_cmd(subcommand, extra_args)
   local result = nil
   local ok_sys, proc = pcall(vim.system, cmd, { text = true, timeout = 120000 })
   if not ok_sys or not proc then
@@ -131,12 +138,123 @@ function M.install_metadata(settings)
       end
     end
   end
+  local installed_marker = nil
+  if type(installed) == "table" then
+    local install_path = installed.installPath or installed.install_path
+    if type(install_path) == "string" and install_path ~= "" then
+      local path = fs.join(install_path, ".s2t-install.json")
+      if vim.fn.filereadable(path) == 1 then
+        local ok, data = pcall(fs.read_json, path)
+        if ok and type(data) == "table" then
+          installed_marker = data
+        end
+      end
+    end
+  end
   return {
     marketplace_dir = market_dir,
     marker = info,
     installed = installed,
+    installed_marker = installed_marker,
     installed_registry = registry,
   }
+end
+
+function M.status(settings)
+  settings = settings or receiver_manager.settings()
+  local meta = M.install_metadata(settings)
+  local installed = meta.installed
+  if type(installed) ~= "table" then
+    return {
+      installed = false,
+      expected_version = M.TEMPLATE_VERSION,
+      needs_update = false,
+      reason = "not_installed",
+      metadata = meta,
+    }
+  end
+  local install_path = installed.installPath or installed.install_path
+  local marker_version = type(meta.installed_marker) == "table"
+    and meta.installed_marker.template_version or nil
+  local version = marker_version or installed.version
+  local needs_update = version ~= M.TEMPLATE_VERSION
+  return {
+    installed = true,
+    install_path = install_path,
+    version = version,
+    marker_version = marker_version,
+    expected_version = M.TEMPLATE_VERSION,
+    needs_update = needs_update,
+    reason = needs_update and "plugin_version_stale" or "up_to_date",
+    metadata = meta,
+  }
+end
+
+local auto_refresh_running = false
+
+--- Refresh the installed Claude plugin when its template version is stale.
+--- Never installs a missing plugin and never touches unrelated configuration.
+function M.auto_refresh(opts, cb)
+  if type(opts) == "function" then
+    cb = opts
+    opts = {}
+  end
+  opts = opts or {}
+  cb = cb or function() end
+  if vim.env.S2T_CONFIG_TEST_ISOLATED == "1" and not opts.force then
+    return cb({ ok = true, skipped = true, reason = "test_isolated", updated = false })
+  end
+  if auto_refresh_running then
+    return cb({ ok = true, skipped = true, reason = "refresh_in_progress", updated = false })
+  end
+  local settings = opts.settings or receiver_manager.settings()
+  if not settings.enabled then
+    return cb({ ok = true, skipped = true, reason = "disabled", updated = false })
+  end
+  local st = M.status(settings)
+  if not st.installed then
+    return cb({ ok = true, skipped = true, reason = "not_installed", updated = false, status = st })
+  end
+  if not st.needs_update then
+    return cb({ ok = true, skipped = true, reason = "up_to_date", updated = false, status = st })
+  end
+  auto_refresh_running = true
+  local _, cmd = build_subcommand_cmd("update", opts.extra_args, settings)
+  local ok_sys, proc = pcall(vim.system, cmd, { text = true, timeout = 120000 }, function(res)
+    vim.schedule(function()
+      auto_refresh_running = false
+      if res and res.code == 0 then
+        cb({
+          ok = true,
+          updated = true,
+          from_version = st.version,
+          to_version = M.TEMPLATE_VERSION,
+          result = res,
+        })
+      else
+        local detail = ""
+        if res then
+          detail = vim.trim((res.stderr or "") .. " " .. (res.stdout or ""))
+        end
+        cb({
+          ok = false,
+          updated = false,
+          error = "claude_plugin_auto_update_failed",
+          detail = detail ~= "" and detail:sub(1, 300) or nil,
+          result = res,
+        })
+      end
+    end)
+  end)
+  if not ok_sys or not proc then
+    auto_refresh_running = false
+    return cb({
+      ok = false,
+      updated = false,
+      error = "claude_plugin_auto_update_failed",
+      detail = "spawn_failed",
+    })
+  end
 end
 
 return M

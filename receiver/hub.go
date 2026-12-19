@@ -200,16 +200,42 @@ func parentPID(pid int) (int, bool) {
 	return n, true
 }
 
-const agentExtensionVersion = "1.0.0"
+const agentExtensionVersion = "1.1.0"
+const agentExtensionProtocolVersion = "2"
 
 const capMultiAgent = "multi_agent_v1"
 
-// verifiedAgentClients lists client versions verified by the real E2E evidence
-// (see docs/acceptance/multi-agent-receiver.md). Capabilities for any other
-// client version are disabled rather than guessed.
-var verifiedAgentClients = map[string]map[string]bool{
-	"pi":  {"0.73.1": true},
-	"omp": {"19.7.0": true},
+// declaredActions intersects a plugin/extension's declared capabilities with
+// the actions the hub can verify for that protocol. Client version strings are
+// diagnostic metadata only; compatibility is based on protocol, template and
+// runtime capability declarations.
+func declaredActions(declared map[string]any, supported []string) (map[string]bool, string) {
+	actions := map[string]bool{}
+	for _, a := range supported {
+		if boolVal(declared[a]) {
+			actions[a] = true
+		}
+	}
+	if len(actions) == 0 {
+		return actions, "no_verified_declared_action"
+	}
+	return actions, ""
+}
+
+func claudeRegistrationCapabilities(handshake map[string]any, legacy bool) (map[string]bool, string, string, string) {
+	if legacy {
+		return defaultClaudeActions(), "", "", ""
+	}
+	protocol := strings.TrimSpace(strVal(handshake["protocol_version"]))
+	template := strings.TrimSpace(strVal(handshake["template_version"]))
+	if protocol != strconv.Itoa(protocolVersion) {
+		return map[string]bool{}, "protocol_version_unverified", protocol, template
+	}
+	if template != templateVersion {
+		return map[string]bool{}, "plugin_version_unverified", protocol, template
+	}
+	actions, reason := declaredActions(mapVal(handshake["capabilities"]), []string{"fill", "submit"})
+	return actions, reason, protocol, template
 }
 
 // hubCapabilities advertises protocol capabilities. Missing multi_agent_v1 keeps
@@ -449,6 +475,7 @@ type Session struct {
 	InstanceID          string
 	ClientVersion       string
 	ExtensionVersion    string
+	ProtocolVersion     string
 	CapabilityReason    string
 	Actions             map[string]bool
 	SessionID           string
@@ -838,7 +865,7 @@ func int64Abs(v int64) int64 {
 }
 
 // ---------- registration ----------
-func (h *Hub) register(bootstrapToken string, clientPort int, legacy bool) (int, map[string]any) {
+func (h *Hub) register(bootstrapToken string, clientPort int, legacy bool, handshake map[string]any) (int, map[string]any) {
 	if !constantTimeEqual(bootstrapToken, h.cfg.BootstrapToken) {
 		code := "bootstrap_auth_failed"
 		if legacy {
@@ -860,6 +887,7 @@ func (h *Hub) register(bootstrapToken string, clientPort int, legacy bool) (int,
 			return 403, map[string]any{"ok": false, "error": "identity_unavailable"}
 		}
 	}
+	actions, capReason, clientProtocol, extensionVersion := claudeRegistrationCapabilities(handshake, legacy)
 	now := time.Now()
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -895,6 +923,10 @@ func (h *Hub) register(bootstrapToken string, clientPort int, legacy bool) (int,
 		s.Name = identity.Name
 		s.Cwd = identity.Cwd
 		s.ClaudeVersion = identity.ClaudeVersion
+		s.ExtensionVersion = extensionVersion
+		s.ProtocolVersion = clientProtocol
+		s.Actions = actions
+		s.CapabilityReason = capReason
 		h.sessionsByKey[keyID] = s
 		if legacyToken != "" {
 			s.LegacyToken = legacyToken
@@ -906,7 +938,10 @@ func (h *Hub) register(bootstrapToken string, clientPort int, legacy bool) (int,
 			PIDStart:            identity.PIDStart,
 			Agent:               "claude",
 			Generation:          h.newGenerationLocked(),
-			Actions:             defaultClaudeActions(),
+			ExtensionVersion:    extensionVersion,
+			ProtocolVersion:     clientProtocol,
+			Actions:             actions,
+			CapabilityReason:    capReason,
 			SessionID:           identity.SessionID,
 			SurfaceID:           identity.SurfaceID,
 			WorkspaceID:         identity.WorkspaceID,
@@ -944,6 +979,7 @@ func (h *Hub) register(bootstrapToken string, clientPort int, legacy bool) (int,
 	reply["agent"] = "claude"
 	reply["generation"] = s.Generation
 	reply["actions"] = actionList(s.Actions)
+	reply["capability_reason"] = s.CapabilityReason
 	return 200, reply
 }
 
@@ -961,6 +997,7 @@ func (h *Hub) registerAgent(agent string, agentSecret string, body map[string]an
 	instanceID := strings.TrimSpace(strVal(body["instance_id"]))
 	clientVersion := strings.TrimSpace(strVal(body["client_version"]))
 	extensionVersion := strings.TrimSpace(strVal(body["extension_version"]))
+	clientProtocol := strings.TrimSpace(strVal(body["protocol_version"]))
 	if sessionID == "" || instanceID == "" || clientVersion == "" || extensionVersion == "" {
 		return 400, map[string]any{"ok": false, "error": "invalid_request"}
 	}
@@ -1012,19 +1049,12 @@ func (h *Hub) registerAgent(agent string, agentSecret string, body map[string]an
 	declared := mapVal(body["capabilities"])
 	actions := map[string]bool{}
 	capReason := ""
-	if extensionVersion != agentExtensionVersion {
+	if clientProtocol != agentExtensionProtocolVersion {
+		capReason = "protocol_version_unverified"
+	} else if extensionVersion != agentExtensionVersion {
 		capReason = "extension_version_unverified"
-	} else if !verifiedAgentClients[agent][clientVersion] {
-		capReason = "client_version_unverified"
 	} else {
-		for _, a := range []string{"fill", "submit"} {
-			if boolVal(declared[a]) {
-				actions[a] = true
-			}
-		}
-		if len(actions) == 0 {
-			capReason = "no_verified_declared_action"
-		}
+		actions, capReason = declaredActions(declared, []string{"fill", "submit"})
 	}
 	if h.testBeforeRegisterLock != nil {
 		h.testBeforeRegisterLock(agent)
@@ -1064,6 +1094,7 @@ func (h *Hub) registerAgent(agent string, agentSecret string, body map[string]an
 		s.UpdatedAt = now
 		s.ClientVersion = clientVersion
 		s.ExtensionVersion = extensionVersion
+		s.ProtocolVersion = clientProtocol
 		s.Actions = actions
 		s.CapabilityReason = capReason
 		s.EnvObserved = envObserved
@@ -1077,6 +1108,7 @@ func (h *Hub) registerAgent(agent string, agentSecret string, body map[string]an
 			InstanceID:          instanceID,
 			ClientVersion:       clientVersion,
 			ExtensionVersion:    extensionVersion,
+			ProtocolVersion:     clientProtocol,
 			CapabilityReason:    capReason,
 			Actions:             actions,
 			SessionID:           sessionID,
@@ -1641,6 +1673,7 @@ func (h *Hub) status() map[string]any {
 			"actions":            actionList(s.Actions),
 			"client_version":     s.ClientVersion,
 			"extension_version":  s.ExtensionVersion,
+			"protocol_version":   s.ProtocolVersion,
 			"capability_reason":  s.CapabilityReason,
 			"live":               h.sessionLiveLocked(s, now, false),
 			"registered_at":      float64(s.RegisteredAt.UnixNano()) / 1e9,
@@ -2145,17 +2178,19 @@ func (srv *httpServer) route(req *http.Request, raw []byte, body map[string]any,
 				challenge = candidate
 			}
 			reply := map[string]any{
-				"ok":           true,
-				"service":      serviceName,
-				"protocol":     protocolVersion,
-				"version":      hubVersion,
-				"backend":      "go",
-				"instance_id":  h.cfg.InstanceID,
-				"pid":          os.Getpid(),
-				"port":         h.cfg.Port,
-				"managed":      h.managed,
-				"draining":     h.draining,
-				"capabilities": hubCapabilities(),
+				"ok":                      true,
+				"service":                 serviceName,
+				"protocol":                protocolVersion,
+				"version":                 hubVersion,
+				"backend":                 "go",
+				"template_version":        templateVersion,
+				"agent_extension_version": agentExtensionVersion,
+				"instance_id":             h.cfg.InstanceID,
+				"pid":                     os.Getpid(),
+				"port":                    h.cfg.Port,
+				"managed":                 h.managed,
+				"draining":                h.draining,
+				"capabilities":            hubCapabilities(),
 			}
 			if challenge != "" {
 				reply["challenge"] = challenge
@@ -2195,12 +2230,12 @@ func (srv *httpServer) route(req *http.Request, raw []byte, body map[string]any,
 			if !ok {
 				return 401, map[string]any{"ok": false, "error": aerr}
 			}
-			return h.register(h.cfg.BootstrapToken, clientPort, false)
+			return h.register(h.cfg.BootstrapToken, clientPort, false, body)
 		}
 		if !h.legacyCompat {
 			return 401, map[string]any{"ok": false, "error": "auth_required"}
 		}
-		return h.register(strVal(body["bootstrap_token"]), clientPort, true)
+		return h.register(strVal(body["bootstrap_token"]), clientPort, true, nil)
 	case "/poll":
 		if signed {
 			ok, info, aerr := h.verifySigned(headers, "POST", path, raw, "session")

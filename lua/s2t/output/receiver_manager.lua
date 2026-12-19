@@ -37,7 +37,7 @@ local STATUS_TEXT = {
   identity_stale = "会话身份失效",
   hidden = "目标隐藏",
   hub_switching = "服务正在切换后端",
-  capability_blocked = "版本或能力未验证，动作已禁用",
+  capability_blocked = "接收端版本或能力不兼容，动作已禁用",
 }
 
 local NEXT_STEPS = {
@@ -54,8 +54,28 @@ local NEXT_STEPS = {
   unregistered = "确认运行 :S2TClaudeInstall 后重启 Claude 会话，再重新 :S2TTarget",
   identity_stale = "目标会话已退出或被替换；重新 :S2TTarget 选择新会话，原文不会自动重发",
   hidden = "切换到目标所在工作区/窗口并重新预览确认",
-  capability_blocked = "匹配已验证的客户端与扩展版本，或仅复制/重选目标",
+  capability_blocked = "更新接收端扩展/插件并重启对应客户端会话，或仅复制文本/重选目标",
 }
+
+local CAPABILITY_NEXT_STEPS = {
+  protocol_version_unverified = "更新 S2T.nvim 与接收端 Hub/扩展后重启客户端会话；或仅复制文本",
+  plugin_version_unverified = "运行 :S2TClaudeUpdate（或重新打开 :S2TTarget 自动刷新）后重启 Claude 会话；或仅复制文本",
+  extension_version_unverified = "重新打开 :S2TTarget 自动刷新扩展（或运行 :S2TPiInstall / :S2TOmpInstall）后重启对应客户端会话；或仅复制文本",
+  no_verified_declared_action = "当前客户端未声明可用的 fill/submit 能力，更新客户端或扩展；或仅复制文本",
+  no_verified_action = "匹配兼容的接收端扩展/插件，或仅复制文本",
+  hub_multi_agent_unsupported = "更新并切换到支持 multi_agent_v1 的 Go Hub，或仅复制文本",
+}
+
+local function capability_next_step(reason, agent)
+  if type(reason) == "string" and CAPABILITY_NEXT_STEPS[reason] then
+    return CAPABILITY_NEXT_STEPS[reason]
+  end
+  if agent == "pi" or agent == "omp" then
+    local cmd = agent == "pi" and ":S2TPiInstall" or ":S2TOmpInstall"
+    return "匹配兼容的接收扩展后重启客户端（可运行 " .. cmd .. " 刷新）；或仅复制文本"
+  end
+  return "更新接收端插件并重启客户端会话（可运行 :S2TClaudeUpdate）；或仅复制文本"
+end
 
 local function schedule(cb, result)
   cb = cb or function()
@@ -266,6 +286,8 @@ local function sanitize_health(h)
     managed = h.managed == true,
     draining = h.draining == true,
     capabilities = h.capabilities,
+    template_version = h.template_version,
+    agent_extension_version = h.agent_extension_version,
   }
 end
 
@@ -667,7 +689,7 @@ local function classify_target_against_sessions(inspect_result, target)
       return {
         status = "capability_blocked",
         reason = blocked_reason,
-        next_step = M.next_step("capability_blocked"),
+        next_step = capability_next_step(blocked_reason, match.agent),
         actions = actions,
         generation = generation,
         capability_reason = capability_reason or blocked_reason,

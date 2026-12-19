@@ -339,10 +339,28 @@ export const register = on => {
         return Math.round(raw * jitter)
       }
 
+      const probePromptCapability = async () => {
+        // The plugin DSL only permits $.noun.method(...) at a call site, so
+        // probe the composer with a read-only read() instead of inspecting
+        // $.prompt as a value. A failed probe declares no actions.
+        try {
+          const draft = await $.prompt.read()
+          const ok = !!(draft && typeof draft.text === 'string')
+          return { fill: ok, submit: ok }
+        } catch (err) {
+          return { fill: false, submit: false }
+        }
+      }
+
       const loop = async () => {
         while (!stopped) {
           if (!sessionSecret || Date.now() > credentialExpiresAtMs - 2000) {
-            const reg = await fetchWithTimeout('/register', {}, 'bootstrap', '', BOOTSTRAP_TOKEN, 4000)
+            const registerBody = {
+              protocol_version: PROTOCOL_VERSION,
+              template_version: TEMPLATE_VERSION,
+              capabilities: await probePromptCapability(),
+            }
+            const reg = await fetchWithTimeout('/register', registerBody, 'bootstrap', '', BOOTSTRAP_TOKEN, 4000)
             if (reg.status === 403 && reg.data && reg.data.error === 'not_in_cmux') {
               // Non-cmux session: stop registration attempts for this session.
               stopped = true

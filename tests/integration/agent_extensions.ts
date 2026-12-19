@@ -266,7 +266,7 @@ function makeHarness(agent, options = {}) {
     hubUrl: "http://127.0.0.1:1",
     agentSecret: `install-secret-${agent}`,
     clientVersion: agent === "pi" ? "0.73.1" : "19.7.0",
-    extensionVersion: "1.0.0",
+    extensionVersion: "1.1.0",
     fetchImpl: hub.fetch,
     randomHex: (bytes) => {
       counter += 1;
@@ -341,7 +341,8 @@ async function testAgent(agent) {
     eq(reg.headers["X-S2T-Protocol"], "2", "register protocol");
     eq(reg.body.session_id, "session-1", "register session id");
     eq(reg.body.client_version, agent === "pi" ? "0.73.1" : "19.7.0", "register client version");
-    eq(reg.body.extension_version, "1.0.0", "register extension version");
+    eq(reg.body.protocol_version, "2", "register protocol version");
+    eq(reg.body.extension_version, "1.1.0", "register extension version");
     eq(reg.body.capabilities, { fill: true, submit: true }, "register declared capabilities");
     assert(!JSON.stringify(reg.body).includes("install-secret"), "install secret must not be in body");
     await waitFor(() => h.hub.activePolls >= 1 || h.hub.polls.length >= 1, 1000, "poll started");
@@ -617,7 +618,7 @@ async function testAgent(agent) {
     };
     const factory = createAgentReceiverExtension({
       agent, hubUrl: "http://127.0.0.1:1", agentSecret: "secret",
-      clientVersion: agent === "pi" ? "0.73.1" : "19.7.0", extensionVersion: "1.0.0",
+      clientVersion: agent === "pi" ? "0.73.1" : "19.7.0", extensionVersion: "1.1.0",
       fetchImpl: hub.fetch, retryBaseMs: 5,
     });
     factory(pi);
@@ -640,7 +641,7 @@ async function testRenderedTemplates() {
       entry = entry.replace("__S2T_HUB_URL__", "http://127.0.0.1:9")
         .replace("__S2T_AGENT_SECRET__", `render-secret-${agent}`)
         .replace("__S2T_CLIENT_VERSION__", agent === "pi" ? "0.73.1" : "19.7.0")
-        .replace("__S2T_EXTENSION_VERSION__", "1.0.0");
+        .replace("__S2T_EXTENSION_VERSION__", "1.1.0");
       assert(!entry.includes("__S2T_"), "all placeholders replaced");
       assert(!entry.includes("control_token"), "rendered entry has no control token concept");
       fs.writeFileSync(path.join(dir, "shared.ts"), shared);

@@ -45,8 +45,8 @@ from urllib.parse import parse_qs, urlparse
 
 SERVICE = "s2t-claude-receiver"
 PROTOCOL_VERSION = 2
-HUB_VERSION = "2.0.0"
-TEMPLATE_VERSION = "0.2.0"
+HUB_VERSION = "2.1.0"
+TEMPLATE_VERSION = "0.3.0"
 MAX_BODY_BYTES = 2 * 1024 * 1024
 
 DEFAULT_SERVER_WAIT_MAX_MS = 15000
@@ -1223,8 +1223,26 @@ class Hub:
         return True, {"role": role, "key_id": key_id, "record": record}, None
 
     # ---------- lifecycle ----------
+    @staticmethod
+    def registration_capabilities(handshake: dict | None, legacy: bool) -> tuple[list[str], str | None, str, str]:
+        if legacy:
+            return ["fill", "submit"], None, "", ""
+        data = handshake if isinstance(handshake, dict) else {}
+        protocol = str(data.get("protocol_version") or "").strip()
+        template = str(data.get("template_version") or "").strip()
+        if protocol != str(PROTOCOL_VERSION):
+            return [], "protocol_version_unverified", protocol, template
+        if template != TEMPLATE_VERSION:
+            return [], "plugin_version_unverified", protocol, template
+        declared = data.get("capabilities")
+        declared = declared if isinstance(declared, dict) else {}
+        actions = [action for action in ("fill", "submit") if declared.get(action) is True]
+        if not actions:
+            return [], "no_verified_declared_action", protocol, template
+        return actions, None, protocol, template
+
     def register(self, bootstrap_token: str, client_port: int, *,
-                 legacy: bool = False) -> tuple[int, dict]:
+                 legacy: bool = False, handshake: dict | None = None) -> tuple[int, dict]:
         if not hmac.compare_digest(bootstrap_token or "", self.bootstrap_token):
             return 401, {
                 "ok": False,
@@ -1235,6 +1253,9 @@ class Hub:
             return 403, {"ok": False, "error": "not_in_cmux"}
         if not identity:
             return 403, {"ok": False, "error": "identity_unavailable"}
+        actions, capability_reason, client_protocol, extension_version = self.registration_capabilities(
+            handshake, legacy
+        )
         now = time.time()
         now_ms = int(now * 1000)
         with self.lock:
@@ -1263,6 +1284,10 @@ class Hub:
                 record["name"] = identity.get("name")
                 record["cwd"] = identity.get("cwd")
                 record["claude_version"] = identity.get("claude_version")
+                record["actions"] = actions
+                record["capability_reason"] = capability_reason
+                record["protocol_version"] = client_protocol
+                record["extension_version"] = extension_version
                 self.sessions_by_key[key_id] = record
                 legacy_token = None
                 if legacy:
@@ -1278,10 +1303,15 @@ class Hub:
                 legacy_token = secrets.token_hex(24) if legacy else None
                 record = {
                     **identity,
+                    "agent": "claude",
                     "key_id": key_id,
                     "key_aliases": [key_id],
                     "secret": secret,
                     "legacy_token": legacy_token,
+                    "actions": actions,
+                    "capability_reason": capability_reason,
+                    "protocol_version": client_protocol,
+                    "extension_version": extension_version,
                     "registered_at": now,
                     "updated_at": now,
                     "last_poll": now,
@@ -1303,6 +1333,9 @@ class Hub:
             "credential_expires_at_ms": now_ms + self.credential_ttl_ms,
             "server_wait_max_ms": self.server_wait_max_ms,
             "session_expires_ms": self.session_expiry_ms,
+            "agent": "claude",
+            "actions": actions,
+            "capability_reason": capability_reason,
         }
         if legacy:
             reply["token"] = legacy_token
@@ -1522,6 +1555,17 @@ class Hub:
                     "action": action,
                     "message": "目标会话不可用或身份不匹配，已停止写入",
                 }
+            if action not in (record.get("actions") or []):
+                return 200, {
+                    "ok": False,
+                    "status": "failed",
+                    "definite": True,
+                    "code": "unsupported_action",
+                    "request_id": request_id,
+                    "target_version": target_version,
+                    "action": action,
+                    "message": CODE_MESSAGES["unsupported_action"],
+                }
             if record.get("pending") is not None:
                 return 200, {
                     "ok": False,
@@ -1593,6 +1637,11 @@ class Hub:
                     "surface_id": record.get("surface_id"),
                     "workspace_id": record.get("workspace_id"),
                     "name": record.get("name"),
+                    "agent": record.get("agent") or "claude",
+                    "actions": list(record.get("actions") or []),
+                    "capability_reason": record.get("capability_reason"),
+                    "protocol_version": record.get("protocol_version", ""),
+                    "extension_version": record.get("extension_version", ""),
                     "live": self.session_live(record, now),
                     "registered_at": record.get("registered_at"),
                     "updated_at": record.get("updated_at"),
@@ -1613,6 +1662,7 @@ class Hub:
                 "draining": self.draining,
                 "pid": os.getpid(),
                 "port": self.port,
+                "template_version": TEMPLATE_VERSION,
                 "server_wait_max_ms": self.server_wait_max_ms,
                 "session_expiry_ms": self.session_expiry_ms,
                 "sessions": sessions,
@@ -1848,6 +1898,7 @@ def make_handler(hub: Hub):
                     "port": hub.port,
                     "managed": hub.managed,
                     "draining": hub.draining,
+                    "template_version": TEMPLATE_VERSION,
                     "capabilities": ["signed_auth", "long_poll", "drain", "challenge"],
                 }
                 if challenge is not None:
@@ -1882,14 +1933,17 @@ def make_handler(hub: Hub):
                     if not ok:
                         self._send_json(401, {"ok": False, "error": aerr or "bootstrap_auth_failed"})
                         return
-                    status, reply = hub.register(hub.bootstrap_token, self.client_address[1], legacy=False)
+                    status, reply = hub.register(
+                        hub.bootstrap_token, self.client_address[1], legacy=False, handshake=body
+                    )
                     self._send_json(status, reply)
                     return
                 if not hub.legacy_compat:
                     self._send_json(401, {"ok": False, "error": "auth_required"})
                     return
                 status, reply = hub.register(
-                    str(body.get("bootstrap_token") or ""), self.client_address[1], legacy=True
+                    str(body.get("bootstrap_token") or ""), self.client_address[1], legacy=True,
+                    handshake=None,
                 )
                 self._send_json(status, reply)
                 return

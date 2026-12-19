@@ -65,7 +65,11 @@ func testHub(t *testing.T) *Hub {
 
 func registerTestSession(t *testing.T, h *Hub, port int) (string, string, *Session) {
 	t.Helper()
-	status, reply := h.register(h.cfg.BootstrapToken, port, false)
+	status, reply := h.register(h.cfg.BootstrapToken, port, false, map[string]any{
+		"protocol_version": strconv.Itoa(protocolVersion),
+		"template_version": templateVersion,
+		"capabilities":     map[string]any{"fill": true, "submit": true},
+	})
 	if status != 200 || !boolVal(reply["ok"]) {
 		t.Fatalf("register failed: %d %#v", status, reply)
 	}
@@ -474,6 +478,7 @@ func registerAgentForTest(t *testing.T, h *Hub, port int, agent, sessionID, inst
 		"instance_id":       instanceID,
 		"client_version":    clientVersion,
 		"extension_version": extensionVersion,
+		"protocol_version":  agentExtensionProtocolVersion,
 		"capabilities":      caps,
 	}, port)
 	if status != 200 || !boolVal(reply["ok"]) {
@@ -487,6 +492,58 @@ func registerAgentForTest(t *testing.T, h *Hub, port int, agent, sessionID, inst
 		t.Fatalf("agent session missing")
 	}
 	return reply, s
+}
+
+func TestClaudeRegistrationHandshake(t *testing.T) {
+	h := testHub(t)
+	// Valid handshake grants only declared capabilities.
+	status, reply := h.register(h.cfg.BootstrapToken, 8001, false, map[string]any{
+		"protocol_version": strconv.Itoa(protocolVersion),
+		"template_version": templateVersion,
+		"capabilities":     map[string]any{"fill": true, "submit": false},
+	})
+	if status != 200 || !boolVal(reply["ok"]) {
+		t.Fatalf("valid handshake rejected: %d %#v", status, reply)
+	}
+	if arr, ok := reply["actions"].([]string); !ok || len(arr) != 1 || arr[0] != "fill" {
+		t.Fatalf("declared capability intersection wrong: %#v", reply)
+	}
+	if strVal(reply["capability_reason"]) != "" {
+		t.Fatalf("valid handshake has capability reason: %#v", reply)
+	}
+	// Old plugin (no handshake) and mismatched protocol/template are diagnostic only.
+	for _, tc := range []struct {
+		name      string
+		port      int
+		handshake map[string]any
+		reason    string
+	}{
+		{"missing", 8002, map[string]any{}, "protocol_version_unverified"},
+		{"protocol", 8003, map[string]any{
+			"protocol_version": "1", "template_version": templateVersion,
+			"capabilities": map[string]any{"fill": true, "submit": true},
+		}, "protocol_version_unverified"},
+		{"template", 8004, map[string]any{
+			"protocol_version": strconv.Itoa(protocolVersion), "template_version": "0.0.0",
+			"capabilities": map[string]any{"fill": true, "submit": true},
+		}, "plugin_version_unverified"},
+		{"no_capabilities", 8005, map[string]any{
+			"protocol_version": strconv.Itoa(protocolVersion), "template_version": templateVersion,
+			"capabilities": map[string]any{},
+		}, "no_verified_declared_action"},
+	} {
+		status, reply := h.register(h.cfg.BootstrapToken, tc.port, false, tc.handshake)
+		if status != 200 || !boolVal(reply["ok"]) {
+			t.Fatalf("%s handshake response wrong: %d %#v", tc.name, status, reply)
+		}
+		if arr, ok := reply["actions"].([]string); !ok || len(arr) != 0 {
+			t.Fatalf("%s handshake got actions: %#v", tc.name, reply)
+		}
+		if strVal(reply["capability_reason"]) != tc.reason {
+			t.Fatalf("%s handshake reason=%q want %q", tc.name,
+				strVal(reply["capability_reason"]), tc.reason)
+		}
+	}
 }
 
 func TestAgentRegistrationCapabilitiesAndRouting(t *testing.T) {
@@ -503,12 +560,25 @@ func TestAgentRegistrationCapabilitiesAndRouting(t *testing.T) {
 	if arr, ok := piReply["actions"].([]string); !ok || len(arr) != 1 || arr[0] != "fill" {
 		t.Fatalf("pi reply actions wrong: %#v", piReply)
 	}
-	// Unverified client/extension versions are diagnostic only: actions empty.
-	_, unverified := registerAgentForTest(t, h, 8103, "pi", "unverified-session", "pi-inst-2", "0.0.1", agentExtensionVersion, nil)
-	if len(actionList(unverified.Actions)) != 0 || unverified.CapabilityReason != "client_version_unverified" {
-		t.Fatalf("unverified client got actions: %#v", unverified)
+	// Client versions are diagnostic metadata only; a new client version does
+	// not disable actions when protocol/template/capabilities match.
+	_, newClient := registerAgentForTest(t, h, 8103, "pi", "new-client-session", "pi-inst-2", "99.0.0", agentExtensionVersion, nil)
+	if len(actionList(newClient.Actions)) != 2 || newClient.CapabilityReason != "" {
+		t.Fatalf("diagnostic client version disabled actions: %#v", newClient)
 	}
-	_, unverifiedExt := registerAgentForTest(t, h, 8104, "omp", "unverified-ext", "omp-inst-2", "19.7.0", "0.0.0", nil)
+	// Protocol/template mismatches still disable actions with explicit reasons.
+	status, badProto := h.registerAgent("pi", h.agentSecret("pi"), map[string]any{
+		"session_id": "bad-proto", "instance_id": "pi-inst-3", "client_version": "0.73.1",
+		"extension_version": agentExtensionVersion, "protocol_version": "1",
+		"capabilities": map[string]any{"fill": true, "submit": true},
+	}, 8104)
+	if status != 200 || strVal(badProto["capability_reason"]) != "protocol_version_unverified" {
+		t.Fatalf("protocol mismatch not disabled: %d %#v", status, badProto)
+	}
+	if arr, ok := badProto["actions"].([]string); !ok || len(arr) != 0 {
+		t.Fatalf("protocol mismatch got actions: %#v", badProto)
+	}
+	_, unverifiedExt := registerAgentForTest(t, h, 8105, "omp", "unverified-ext", "omp-inst-2", "19.7.0", "0.0.0", nil)
 	if len(actionList(unverifiedExt.Actions)) != 0 || unverifiedExt.CapabilityReason != "extension_version_unverified" {
 		t.Fatalf("unverified extension got actions: %#v", unverifiedExt)
 	}
@@ -751,7 +821,8 @@ func TestAgentReplacementRevokeAndEnableReload(t *testing.T) {
 	// Disabled agent cannot re-register; other agent still registers.
 	status, disabled := h.registerAgent("pi", h.agentSecret("pi"), map[string]any{
 		"session_id": "pi-session", "instance_id": "pi-inst", "client_version": "0.73.1",
-		"extension_version": agentExtensionVersion, "capabilities": map[string]any{"fill": true},
+		"extension_version": agentExtensionVersion, "protocol_version": agentExtensionProtocolVersion,
+		"capabilities": map[string]any{"fill": true},
 	}, 8302)
 	if status != 403 || strVal(disabled["error"]) != "agent_disabled" {
 		t.Fatalf("disabled agent registered: %d %#v", status, disabled)
@@ -984,6 +1055,7 @@ func TestRegisterAgentRejectsSecretRotatedAfterAuth(t *testing.T) {
 		status, reply := h.registerAgent("pi", oldSecret, map[string]any{
 			"session_id": "rotate-race", "instance_id": "rotate-inst",
 			"client_version": "0.73.1", "extension_version": agentExtensionVersion,
+			"protocol_version": agentExtensionProtocolVersion,
 			"capabilities": map[string]any{"fill": true, "submit": true},
 		}, 8450)
 		done <- result{status: status, reply: reply}

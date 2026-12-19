@@ -80,7 +80,7 @@ require("s2t").setup({
 开启后可用的命令：
 
 - `:S2TClaudeInstall` / `:S2TClaudeUpdate` / `:S2TClaudeRotate` / `:S2TClaudeUninstall`：显式一次性用户级 Claude Code 插件安装、刷新、轮换凭据（提示重启受影响会话）与卸载。安装不会自动触发；保留无关插件/设置与手动 `--plugin-dir` 副本。
-- `:S2TPiInstall` / `:S2TPiUninstall` / `:S2TOmpInstall` / `:S2TOmpUninstall`：显式安装或停用/移除 Pi 0.73.1 / OMP 19.7.0 接收扩展。需要 Go Hub（`output.cmux.claude_receiver.backend = "go"`）；安装副本权限为目录 `0700`/文件 `0600`，只含该 agent 的安装密钥；卸载会立即撤销该 agent 未发出的投递，且不影响另一端。
+- `:S2TPiInstall` / `:S2TPiUninstall` / `:S2TOmpInstall` / `:S2TOmpUninstall`：显式安装或停用/移除 Pi / OMP 接收扩展。需要 Go Hub（`output.cmux.claude_receiver.backend = "go"`）；安装副本权限为目录 `0700`/文件 `0600`，只含该 agent 的安装密钥；卸载会立即撤销该 agent 未发出的投递，且不影响另一端。兼容性由协议、扩展模板版本与运行时能力探测共同校验，客户端版本仅作诊断。打开 `:S2TTarget` 会自动刷新自有的过期扩展/插件副本（需重启客户端会话加载），不会自动安装缺失扩展。
 - 脚本部署（无需进入 Neovim）：`./scripts/install-receiver-plugins.sh` 安装/更新 Claude Code 插件与可用的 Pi/OMP 扩展，复用已有扩展密钥，并校验渲染副本与仓库模板一致、`0700/0600` 权限、密钥隔离及运行中的 Go Hub；`--verify-only` 仅校验、`--agents claude,omp` 限定目标、`--json` 输出机器可读结果。Go 代码有改动时先执行 `./scripts/build-receiver-hub.sh`。脚本与 Neovim 命令共用安装目录、`.s2t-install.json` 标记与密钥生命周期。
 - `:S2TDoctor`：只读诊断（接收状态、阻断原因、下一步、Hub 实例与已登记会话；不启动服务、不输出密钥；`ui.notify=false` 时也可见）
 - `:S2TTarget`：在当前 Tabpage 选择并绑定 Claude Code / Pi / OMP 终端目标（显示工作区、终端名、短标识与接收就绪状态；Codex 支持已放弃，Codex 行仅供诊断并拒绝投递；隐藏/未注册/身份失效行保留供排错并阻止误发；每个 Tabpage 独立绑定，关页自动清理）

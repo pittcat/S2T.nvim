@@ -253,7 +253,7 @@ do
           { agent = "pi", surface_id = "surf-pi-12345678", session_id = "sess-pi-1",
             live = true, waiting = true, actions = { "fill", "submit" }, last_poll_age_ms = 5 },
           { agent = "pi", surface_id = "surf-pi-87654321", session_id = "sess-pi-2",
-            live = true, waiting = false, actions = {}, capability_reason = "client_version_unverified",
+            live = true, waiting = false, actions = {}, capability_reason = "extension_version_unverified",
             last_poll_age_ms = 10 },
         },
       },
@@ -265,6 +265,8 @@ do
     "doctor shows Pi extension installed")
   support.truthy(joined:find("Pi Hub 会话: 2", 1, true) ~= nil, "doctor shows Pi hub session count")
   support.truthy(joined:find("1 个会话无可用动作", 1, true) ~= nil, "doctor notes session without actions")
+  support.truthy(joined:find("原因=extension_version_unverified", 1, true) ~= nil,
+    "doctor shows blocked session reason")
   support.truthy(joined:find("动作 fill,submit", 1, true) ~= nil, "doctor shows Pi actions")
   support.truthy(joined:find("OMP 接收扩展: 未安装", 1, true) ~= nil, "doctor shows OMP not installed")
   support.truthy(joined:find("CTRL-TOKEN-MUST-NOT-LEAK", 1, true) == nil, "doctor leaks no control token")
@@ -349,7 +351,43 @@ do
   support.truthy(unavailable.ok and unavailable.removed, "connect_failed allows offline removal")
 end
 
--- 10. Shared PI_CODING_AGENT_DIR requires explicit distinct extension dirs.
+-- 10. Auto refresh updates an owned stale extension copy, then reports up_to_date.
+do
+  local opts = make_opts("omp")
+  local install = await(function(cb) ae.install("omp", opts, cb) end)
+  support.truthy(install and install.ok, "install ok before auto refresh")
+  local marker_path = opts.extensions_dir .. "/s2t-receiver/.s2t-install.json"
+  local marker = vim.json.decode(support.read_file(marker_path))
+  marker.template_version = "1.0.0"
+  support.write_file(marker_path, vim.json.encode(marker) .. "\n")
+  local stale = ae.status("omp", opts)
+  support.eq(stale.needs_update, true, "stale marker detected")
+  support.eq(stale.update_reason, "template_version_stale", "stale reason")
+  local astale = ae.status("pi", make_opts("pi"))
+  support.truthy(astale.installed == false, "non-installed agent skipped")
+  calls.setup, calls.hub = {}, {}
+  local refresh_opts = make_opts("omp")
+  refresh_opts.extensions_dir = nil
+  refresh_opts.agents = { "omp", "pi" }
+  local refreshed = await(function(cb) ae.auto_refresh(refresh_opts, cb) end, 5000)
+  support.eq(#refreshed.updated, 1, "one extension auto refreshed")
+  support.eq(refreshed.updated[1].agent, "omp", "auto refreshed agent")
+  support.eq(#calls.hub, 1, "auto refresh enabled hub once")
+  local fresh = ae.status("omp", opts)
+  support.eq(fresh.needs_update, false, "extension current after auto refresh")
+  local noop = await(function(cb) ae.auto_refresh(refresh_opts, cb) end, 3000)
+  support.eq(#noop.updated, 0, "up-to-date extension not rewritten")
+  local saw_pi = false
+  for _, item in ipairs(noop.results) do
+    if item.agent == "pi" and item.skipped and item.reason == "not_installed" then
+      saw_pi = true
+    end
+  end
+  support.truthy(saw_pi, "missing extension is not auto installed")
+  await(function(cb) ae.uninstall("omp", opts, cb) end)
+end
+
+-- 11. Shared PI_CODING_AGENT_DIR requires explicit distinct extension dirs.
 do
   local cfg = require("s2t.config").get()
   local ext = cfg.output.cmux.agent_extensions

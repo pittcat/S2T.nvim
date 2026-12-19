@@ -725,14 +725,14 @@ local blocked = list_hub_only({
   status = "verified", capabilities = multi_caps,
   sessions = {
     { session_id = "native-pi-blocked", surface_id = ids.hidden, workspace_id = ws_hidden,
-      agent = "pi", generation = 3, actions = {}, capability_reason = "client_version_unverified",
+      agent = "pi", generation = 3, actions = {}, capability_reason = "extension_version_unverified",
       live = true },
   },
 })
 support.eq(blocked[ids.hidden].receiver_status, "capability_blocked", "verified pi with no actions blocked")
 support.eq(blocked[ids.hidden].receiver_ready, false, "capability_blocked not ready")
 support.eq(blocked[ids.hidden].actions.fill, false, "blocked fill false")
-support.eq(blocked[ids.hidden].capability_reason, "client_version_unverified", "blocked reason preserved")
+support.eq(blocked[ids.hidden].capability_reason, "extension_version_unverified", "blocked reason preserved")
 support.truthy(tostring(blocked[ids.hidden].delivery_reason):find("unverified", 1, true) ~= nil,
   "blocked delivery reason exposes capability reason")
 -- Old/Claude-only hub (no multi_agent capability) cannot open Pi actions.
@@ -815,7 +815,7 @@ support.eq(ready_dead_gen.reason, "generation_changed", "dead stale generation r
 local cap_blocked_reval = revalidate_with({
   status = "verified", capabilities = multi_caps, sessions = {
     { session_id = "native-pi-1", surface_id = ids.claude1, workspace_id = ws_c1,
-      agent = "pi", generation = 9, actions = {}, capability_reason = "client_version_unverified",
+      agent = "pi", generation = 9, actions = {}, capability_reason = "extension_version_unverified",
       live = true },
   },
 })

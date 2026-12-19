@@ -169,6 +169,7 @@ class Agent:
             "--url", hub.url,
             "--protocol", protocol,
             "--bootstrap-token", hub.state["bootstrap_token"],
+            "--template-version", hub.state.get("plugin_template_version", "0.3.0"),
             "--sessions-dir", str(hub.sessions_dir),
             "--session-id", session_id,
             "--surface-id", surface_id,
@@ -338,6 +339,7 @@ class AgentExt:
                  session_id: str | None = None, instance_id: str | None = None,
                  client_version: str | None = None,
                  extension_version: str | None = None,
+                 protocol_version: str | None = None,
                  capabilities: dict | None = None,
                  surface_id: str | None = None,
                  workspace_id: str | None = None,
@@ -352,6 +354,8 @@ class AgentExt:
             fields["secret"] = secret
         if agent is not None:
             fields["agent"] = agent
+        if protocol_version is not None:
+            fields["protocol_version"] = protocol_version
         if capabilities is not None:
             fields["capabilities"] = capabilities
         if surface_id is not None:
@@ -516,7 +520,7 @@ class HubProc:
                         surface_id: str | None = None,
                         workspace_id: str | None = None,
                         client_version: str | None = None,
-                        extension_version: str = "1.0.0",
+                        extension_version: str = "1.1.0",
                         instance_id: str | None = None,
                         secret: str | None = None,
                         env_extra: dict | None = None) -> "AgentExt":
@@ -1328,6 +1332,8 @@ def test_go_binary_metadata(go_binary: str) -> None:
     assert proc.returncode == 0
     info = json.loads(proc.stdout.strip().splitlines()[-1])
     assert info.get("ok") is True and info.get("backend") == "go" and info.get("protocol") == 2
+    assert info.get("template_version") == "0.3.0", info
+    assert info.get("agent_extension_version") == "1.1.0", info
 
 
 def test_legacy_compat(hub: HubProc) -> None:
@@ -1408,8 +1414,8 @@ def test_multi_agent_capabilities_and_isolation(hub: HubProc, go_binary: str) ->
     nonce = secrets.token_hex(16)
     ts = str(now_ms())
     replay_body = {"session_id": "replay-session", "instance_id": "replay-inst",
-                   "client_version": "0.73.1", "extension_version": "1.0.0",
-                   "capabilities": {"fill": True}}
+                   "client_version": "0.73.1", "extension_version": "1.1.0",
+                   "protocol_version": "2", "capabilities": {"fill": True}}
     first = pi.signed("/agents/register", replay_body, role="agent", secret=pi_secret,
                       agent="pi", nonce=nonce, ts=ts)
     assert first["status"] == 200 and first["data"]["ok"] is True, first
@@ -1455,6 +1461,21 @@ def test_multi_agent_capabilities_and_isolation(hub: HubProc, go_binary: str) ->
     hidden_env.result(hidden_item, ok=True, status="filled", definite=True)
     th_hidden.join(timeout=4.0)
     assert hidden_req_box["reply"][1]["ok"] is True and hidden_req_box["reply"][1]["status"] == "filled", hidden_req_box
+
+    # Protocol mismatch is disabled with a clear reason; unknown client version
+    # is diagnostic only and does not disable actions when protocol/template match.
+    proto_ext = hub.spawn_agent_ext("pi", session_id="proto-session",
+                                    surface_id="surf-proto-agent",
+                                    workspace_id="ws-proto-agent")
+    bad_proto = proto_ext.register(protocol_version="1")
+    assert bad_proto["status"] == 200 and bad_proto["data"]["ok"] is True, bad_proto
+    assert bad_proto["data"]["actions"] == [] \
+        and bad_proto["data"]["capability_reason"] == "protocol_version_unverified", bad_proto
+    new_client = proto_ext.register(protocol_version="2", client_version="99.9.9",
+                                    instance_id="inst-proto-2", session_id="proto-session-2")
+    assert new_client["status"] == 200 and new_client["data"]["ok"] is True, new_client
+    assert sorted(new_client["data"]["actions"]) == ["fill", "submit"], new_client
+    assert new_client["data"].get("capability_reason") in (None, ""), new_client
 
     # Re-register pi with the intended instance so later steps use stable creds.
     rpi = pi.register(instance_id="inst-pi-2", session_id="shared-native")
@@ -1716,7 +1737,8 @@ def test_multi_agent_capabilities_and_isolation(hub: HubProc, go_binary: str) ->
     # Old secret no longer accepted by the reloaded hub.
     old_after = pi.signed("/agents/register", {"session_id": "x", "instance_id": "i",
                                                "client_version": "19.7.0",
-                                               "extension_version": "1.0.0"},
+                                               "extension_version": "1.1.0",
+                                               "protocol_version": "2"},
                           role="agent", secret=omp_secret, agent="omp")
     assert old_after["status"] == 401 and old_after["data"]["error"] == "agent_auth_failed", old_after
     # Removing the secret makes the agent not configured after reload; Claude secrets stay intact.
@@ -1755,6 +1777,41 @@ def test_multi_agent_capabilities_and_isolation(hub: HubProc, go_binary: str) ->
     assert state_concurrent["agent_secrets"]["omp"] == secrets_issued["omp"], state_concurrent
     assert state_concurrent["control_token"] == hub.state["control_token"]
     assert state_concurrent["bootstrap_token"] == hub.state["bootstrap_token"]
+
+
+def test_claude_handshake_versions(hub: HubProc) -> None:
+    # Template/protocol mismatches still register as diagnostic sessions but
+    # receive no actions; third-party runtime version is not a gate.
+    stale = hub.spawn_agent(session_id="stale-plugin-session", surface_id="surf-stale",
+                            workspace_id="ws-stale",
+                            extra_args=["--no-poll", "--template-version", "0.2.0"])
+    stale.wait_registered()
+    wait_until(lambda: any(s.get("session_id") == "stale-plugin-session"
+                           for s in hub.status()[1].get("sessions", [])),
+               4.0, msg="stale plugin session registered")
+    stale_row = next(s for s in hub.status()[1]["sessions"]
+                     if s.get("session_id") == "stale-plugin-session")
+    assert stale_row.get("actions") == [] and stale_row.get("capability_reason") == "plugin_version_unverified", stale_row
+    bad_proto = hub.spawn_agent(session_id="bad-proto-session", surface_id="surf-proto",
+                                workspace_id="ws-proto",
+                                extra_args=["--no-poll", "--protocol-version", "1"])
+    bad_proto.wait_registered()
+    wait_until(lambda: any(s.get("session_id") == "bad-proto-session"
+                           for s in hub.status()[1].get("sessions", [])),
+               4.0, msg="bad protocol session registered")
+    proto_row = next(s for s in hub.status()[1]["sessions"]
+                     if s.get("session_id") == "bad-proto-session")
+    assert proto_row.get("actions") == [] and proto_row.get("capability_reason") == "protocol_version_unverified", proto_row
+    good = hub.spawn_agent(session_id="good-handshake-session", surface_id="surf-good",
+                           workspace_id="ws-good", extra_args=["--no-poll"])
+    good.wait_registered()
+    wait_until(lambda: any(s.get("session_id") == "good-handshake-session"
+                           for s in hub.status()[1].get("sessions", [])),
+               4.0, msg="good handshake session registered")
+    good_row = next(s for s in hub.status()[1]["sessions"]
+                    if s.get("session_id") == "good-handshake-session")
+    assert sorted(good_row.get("actions") or []) == ["fill", "submit"], good_row
+    assert good_row.get("capability_reason") in (None, ""), good_row
 
 
 def test_python_hub_remains_claude_only(hub: HubProc) -> None:
@@ -1809,6 +1866,11 @@ def run_backend(backend: str, binary: str | None) -> list[str]:
 
         test_concurrent_setup_and_stale_state(make)
         passed.append("concurrent_setup_and_stale_state")
+
+        hub_handshake = make()
+        test_claude_handshake_versions(hub_handshake)
+        passed.append("claude_handshake_versions")
+        hub_handshake.stop()
 
         if backend == "go" and binary:
             test_go_binary_metadata(binary)

@@ -97,7 +97,8 @@ s2t-receiver-v2
 ### GET /health
 
 - 200：`ok, service="s2t-claude-receiver", protocol, version, backend, instance_id, pid, port,
-  managed, draining, capabilities`；带 challenge 时附加 `challenge, proof`。
+  managed, draining, capabilities, template_version, agent_extension_version`；带 challenge 时
+  附加 `challenge, proof`。
 - `capabilities`：Python 与旧 Hub 为 `signed_auth, long_poll, drain, challenge`；Go 额外声明
   `multi_agent_v1`。缺少该声明的 Hub 只开放 Claude 原功能，Lua 不合并多端目标。`/status`
   顶层同样返回 Go 的 `capabilities`。
@@ -105,16 +106,21 @@ s2t-receiver-v2
 
 ### POST /register（bootstrap）
 
-- 请求体 `{}`（签名覆盖空对象原始字节）。
-- 成功 200：`ok, protocol, key_id, session_secret, credential_expires_at_ms,
-  server_wait_max_ms, session_expires_ms`。
+- 请求体：`protocol_version`（当前 `"2"`）、`template_version`（当前 Claude 插件模板版本）、
+  `capabilities`（`{fill?, submit?}` 运行时探测声明）。签名覆盖该 JSON 原始字节。
+- 成功 200：`ok, protocol, agent, generation, key_id, session_secret,
+  credential_expires_at_ms, server_wait_max_ms, session_expires_ms, actions,
+  capability_reason`。
 - 同一存活且身份未变（pid/session_id/surface_id/workspace_id 相同且存活校验通过）的会话再次
   注册视为短期凭据刷新：保留在途 pending，追加新的 key 别名；身份变化或旧记录失效则旧记录
   移除，其在途请求按未知结果结算。
 - 错误：403 `not_in_cmux`、403 `identity_unavailable`。
-- Claude 会话增加 `generation`（注册代次，替换/重注册时递增；同身份刷新保留）、
-  `actions`（默认 `fill, submit`）和进程启动标识绑定（连接进程的 `ps -o lstart=`；PID 复用
-  会因启动标识不同而被视为新会话并移除旧记录）。
+- Claude 会话能力：仅当 `protocol_version` 匹配且 `template_version` 等于当前插件模板版本时，
+  `actions` 取服务端支持动作与注册声明 `capabilities` 的交集；缺字段、版本不匹配或未声明动作
+  仍可注册为诊断会话，但 `actions=[]` 且带 `capability_reason`（`protocol_version_unverified` /
+  `plugin_version_unverified` / `no_verified_declared_action`）。Hub 与 Lua 双方拒绝禁用动作。
+- 会话增加 `generation`（注册代次，替换/重注册时递增；同身份刷新保留）和进程启动标识绑定
+  （连接进程的 `ps -o lstart=`；PID 复用会因启动标识不同而被视为新会话并移除旧记录）。
 
 ### POST /agents/register（Go；角色 `agent`）
 
@@ -123,7 +129,8 @@ s2t-receiver-v2
   `not_in_cmux`/`identity_unavailable`；401 `agent_auth_failed`/`invalid_role`/`auth_expired`/
   `replay_detected`。
 - 请求体：`session_id`（扩展在当前原生上下文读到的会话 ID）、`instance_id`（每次扩展加载
-  实例随机值；重载/切换变化）、`client_version`、`extension_version`、`capabilities`
+  实例随机值；重载/切换变化）、`protocol_version`（当前 `"2"`）、`client_version`
+  （仅诊断元数据）、`extension_version`、`capabilities`
   （`{fill?, submit?}` 声明），以及可选的 `surface_id` / `workspace_id`（扩展从自身环境读取的
   `CMUX_SURFACE_ID` / `CMUX_WORKSPACE_ID`）。字段缺失/空返回 400 `invalid_request`；身份字段
   含空白/控制字符或超过 128 字节返回 400 `invalid_request`。
@@ -135,10 +142,12 @@ s2t-receiver-v2
   cmux 工作区/Surface、agent 名、客户端声明的原生会话 ID、`instance_id` 与注册代次绑定到新凭据；
   全量复核时若注册时曾观测到环境，后续必须仍可观测且一致。扩展属于同用户可信代码；进程检查
   不能隔离同进程恶意代码，因此扩展在写入前还会复核当前会话上下文。
-- 能力交集（KTD5）：仅当 `extension_version` 等于当前扩展模板版本且 `client_version` 在已验证
-  客户端表中时，`actions` 才取“服务端已验证动作 ∩ 注册声明动作”。未验证版本仍可注册为诊断会话，
-  但 `actions=[]` 且带 `capability_reason`（`extension_version_unverified` /
-  `client_version_unverified` / `no_verified_declared_action`）；Hub 与 Lua 双方拒绝禁用动作。
+- 能力交集（KTD5）：`protocol_version` 与 `extension_version` 必须匹配当前 Hub 支持值，
+  且 `capabilities` 由扩展按当前客户端实际接口探测声明（不是按客户端版本号猜测）；
+  `actions` 取“服务端支持动作 ∩ 注册声明动作”。`client_version` 只记录用于诊断，不参与允许列表，
+  第三方客户端升级不会让已验证模板失效。协议/扩展版本不匹配或未声明可用动作时仍可注册为诊断
+  会话，但 `actions=[]` 且带 `capability_reason`（`protocol_version_unverified` /
+  `extension_version_unverified` / `no_verified_declared_action`）；Hub 与 Lua 双方拒绝禁用动作。
 - 相同 PID、相同 agent、相同 `instance_id`、相同原生会话 ID、Surface/Workspace/启动标识且存活
   的重注册视为短期凭据刷新：保留 `generation` 与在途 pending，追加 key 别名，更新密钥/能力声明。
   `instance_id`、`session_id`、Surface/Workspace 或启动标识任一变化（切换、重载、退出后复用 PID）
@@ -146,6 +155,8 @@ s2t-receiver-v2
   `receipt_lost` 结果未知），并分配新的单调递增 `generation`。
 - 成功 200：`ok, protocol, agent, generation, instance_id, actions, capability_reason, key_id,
   session_secret, credential_expires_at_ms, server_wait_max_ms, session_expires_ms`。
+- Lua `:S2TTarget` 首次使用时会对比已安装扩展/插件模板并自动刷新自有副本（不覆盖非自有目录、
+  不自动安装缺失扩展）；已加载旧副本的客户端会话需重启后才会以新模板重新注册。
 
 ### POST /poll（session）
 
@@ -203,7 +214,7 @@ s2t-receiver-v2
 - 返回 `ok, service, protocol, version, backend, instance_id, managed, draining, pid, port,
   server_wait_max_ms, session_expiry_ms, sessions[]`。
 - 每会话字段：`pid, session_id, surface_id, workspace_id, name, agent, generation, actions,
-  client_version, extension_version, capability_reason, live, registered_at, updated_at,
+  client_version, extension_version, protocol_version, capability_reason, live, registered_at, updated_at,
   last_poll_age_ms, waiting, pending_request_id, pending_action, pending_delivered`。
   不包含凭据、启动标识或正文。旧客户端可忽略新增字段。
 - `POST /control/revoke_agent`（control）：`{"agent":"pi|omp","disable":true?}` 立即撤销该
@@ -260,10 +271,12 @@ hub_draining, identity_invalid, accepted, agent_revoked, request_id_conflict`。
 - 注册密钥隔离：状态文件只把 `agent_secrets.omp` 渲染进 OMP 扩展副本，把 `agent_secrets.pi`
   渲染进 Pi 扩展副本；两者都拿不到 `control_token` 或 Claude 的 `bootstrap_token`。扩展副本与
   安装目录权限收紧为目录 `0700`/文件 `0600`，卸载或不符时拒绝覆盖。
-- 服务端已验证动作表（当前版本；变更需附真机证据并更新测试）：
-  - `omp` 客户端 `19.7.0` + 扩展模板 `1.0.0`：`fill`、`submit`（按扩展声明交集）。
-  - `pi` 客户端 `0.73.1` + 扩展模板 `1.0.0`：`fill`、`submit`（按扩展声明交集）。
-  - Claude 旧入口：维持 `fill`、`submit` 与既有协议样本。
+- 服务端动作与兼容策略（扩展模板 `1.1.0`，当前协议 `2`）：
+  - Pi / OMP 扩展：按实际 `ctx.ui`、编辑器读写、`sendUserMessage`、`isIdle`/`hasPendingMessages`
+    探测声明 `fill`/`submit`，与 Hub 支持动作取交集；客户端版本只作诊断，不作为允许列表。
+  - Claude 插件：注册时声明 `protocol_version`、`template_version` 与运行时探测的
+    `capabilities`；Hub 按模板/协议与能力交集授权，字段缺失或版本不匹配的旧副本不执行动作。
+  - 已知不兼容客户端可另设明确原因/降级；不得仅因第三方客户端版本号变化禁用已验证扩展。
  - Codex：支持已放弃，无合格通道；不注册、不开放动作，仅诊断与负例拒绝（见 `tests/e2e/codex.md`）。
 - 回退到 Python：停止 Go 自管实例并启动 Python 后，新能力停用，Claude 插件旧入口继续工作；
   `agent_secrets` 留在状态文件中但 Python 忽略，明确诊断多端不可用。

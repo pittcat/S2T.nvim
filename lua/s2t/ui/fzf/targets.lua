@@ -2,6 +2,7 @@ local target = require("s2t.core.target")
 local cmux = require("s2t.output.cmux")
 local notify = require("s2t.ui.notify")
 local receiver_manager = require("s2t.output.receiver_manager")
+local log = require("s2t.util.log")
 
 local M = {}
 
@@ -262,6 +263,28 @@ function M.show()
   -- On-demand first-use start: :S2TTarget is the user's "check targets" entry, so inspect
   -- the receiver only after attempting to start/verify the shared hub once. Diagnostics
   -- (:S2TDoctor/:S2TTargetInfo) remain read-only.
+  local function refresh_claude_async()
+    local ok_ci, claude_install = pcall(require, "s2t.core.claude_install")
+    if not ok_ci or not claude_install or type(claude_install.auto_refresh) ~= "function" then
+      return
+    end
+    pcall(claude_install.auto_refresh, {}, function(res)
+      if type(res) ~= "table" then
+        return
+      end
+      if res.updated then
+        local msg = string.format(
+          "已自动刷新 Claude 接收插件（%s → %s）；请重启已有 Claude 会话后生效",
+          tostring(res.from_version or "?"), tostring(res.to_version or "?")
+        )
+        echo_lines({ msg })
+        notify.info(msg)
+      elseif res.ok == false then
+        notify.warn("Claude 接收插件自动刷新失败：" .. tostring(res.error or "unknown_error"))
+      end
+    end)
+  end
+
   receiver_manager.ensure_ready({}, function(ready)
     if not ready or not ready.ok then
       local code = tostring((ready and ready.error) or "hub_unavailable")
@@ -275,7 +298,43 @@ function M.show()
       echo_lines({ msg })
       notify.warn(msg)
     end
-    open_target_list()
+
+    local function after_agent_refresh()
+      open_target_list()
+      refresh_claude_async()
+    end
+
+    local ok_ae, agent_extensions = pcall(require, "s2t.core.agent_extensions")
+    if ok_ae and agent_extensions and type(agent_extensions.auto_refresh) == "function" then
+      local ok_call, err = pcall(agent_extensions.auto_refresh, {}, function(res)
+        if type(res) == "table" then
+          if type(res.updated) == "table" and #res.updated > 0 then
+            local names = {}
+            for _, item in ipairs(res.updated) do
+              names[#names + 1] = tostring(item.label or item.agent)
+            end
+            local msg = "已自动刷新接收扩展：" .. table.concat(names, "、")
+              .. "；请重启对应客户端会话后生效"
+            echo_lines({ msg })
+            notify.info(msg)
+          elseif type(res.results) == "table" then
+            for _, item in ipairs(res.results) do
+              if type(item) == "table" and item.error then
+                notify.warn(string.format("%s 接收扩展自动刷新失败：%s",
+                  tostring(item.agent), tostring(item.error)))
+              end
+            end
+          end
+        end
+        after_agent_refresh()
+      end)
+      if not ok_call then
+        log.debug("Target", "agent extension auto refresh failed", { error = tostring(err) })
+        after_agent_refresh()
+      end
+    else
+      after_agent_refresh()
+    end
   end)
 end
 

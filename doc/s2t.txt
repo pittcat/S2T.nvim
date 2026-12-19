@@ -208,9 +208,14 @@ cmux target integration (default off):
     and claude --plugin-dir <rendered-plugin-dir> still work. Optional Go
     backend: scripts/build-receiver-hub.sh, then backend = "go". See
     docs/claude-receiver-protocol.md and docs/claude-receiver-performance.md.
-    Pi 0.73.1 and OMP 19.7.0 use the Go hub's multi_agent_v1 capability and
-    user-scope extensions (:S2TPiInstall / :S2TOmpInstall; uninstall commands
-    revoke and remove each agent independently). If PI_CODING_AGENT_DIR is set,
+    Pi and OMP (verified baselines 0.73.1 / 19.7.0) use the Go hub's
+    multi_agent_v1 capability and user-scope extensions (:S2TPiInstall /
+    :S2TOmpInstall; uninstall commands revoke and remove each agent
+    independently). Compatibility is gated by protocol, extension template
+    version and live capability probes; client version is diagnostic only.
+    :S2TTarget auto-refreshes owned stale extension/plugin copies (restart the
+    client session to load them) without auto-installing missing extensions.
+    If PI_CODING_AGENT_DIR is set,
     configure distinct agent_extensions.pi_dir / omp_dir directories; Python
     fallback disables multi-agent targets while keeping Claude working.
     Codex support is dropped (Codex CLI 0.179.0 evidence: no composer

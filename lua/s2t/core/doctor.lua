@@ -71,10 +71,14 @@ local function build_lines(settings, inspect, inst_meta)
           table.insert(lines, tostring(agent) .. " 接收扩展: 状态读取失败")
         else
           if st.installed then
+            local update_note = st.needs_update
+              and ("；需要更新(" .. tostring(st.update_reason or "stale") .. "，期望 template="
+                .. tostring(ae.TEMPLATE_VERSION) .. ")")
+              or ""
             table.insert(lines, string.format(
-              "%s 接收扩展: 已安装 client=%s template=%s path=%s 私密权限=%s",
+              "%s 接收扩展: 已安装 client=%s template=%s path=%s 私密权限=%s%s",
               tostring(st.label), tostring(st.client_version), tostring(st.template_version),
-              tostring(st.path), st.files_private and "是" or "否"))
+              tostring(st.path), st.files_private and "是" or "否", update_note))
           else
             local cmd = agent == "pi" and ":S2TPiInstall" or ":S2TOmpInstall"
             table.insert(lines, string.format("%s 接收扩展: 未安装（%s；运行 %s）",
@@ -144,18 +148,27 @@ local function build_lines(settings, inspect, inst_meta)
     table.insert(lines, string.format("已登记会话: %d（在线 %d，长轮询等待 %d）",
       #inspect.sessions, live, waiting))
     for _, s in ipairs(inspect.sessions) do
+      local reason_note = ""
+      if type(s.capability_reason) == "string" and s.capability_reason ~= "" then
+        reason_note = " 原因=" .. s.capability_reason
+      end
       table.insert(lines, string.format(
-        "  - surface=%s session=%s %s%s age_ms=%s",
+        "  - surface=%s session=%s %s%s age_ms=%s%s",
         short_id(s.surface_id), short_id(s.session_id),
         s.live and "在线" or "未活跃",
         s.waiting and " 等待中" or "",
-        tostring(s.last_poll_age_ms or "-")
+        tostring(s.last_poll_age_ms or "-"),
+        reason_note
       ))
     end
   elseif inspect.sessions_error then
     table.insert(lines, "会话列表不可用: " .. tostring(inspect.sessions_error))
   end
   if inst_meta then
+    local claude_status = nil
+    pcall(function()
+      claude_status = claude_install.status(settings)
+    end)
     if inst_meta.marker then
       table.insert(lines, "本地 marketplace: 已渲染（手持版本 "
         .. tostring(inst_meta.marker.template_version or "unknown") .. "） " .. tostring(inst_meta.marketplace_dir))
@@ -167,6 +180,12 @@ local function build_lines(settings, inspect, inst_meta)
         .. tostring(inst_meta.installed.scope or "user")
         .. " version=" .. tostring(inst_meta.installed.version or "unknown")
         .. " path=" .. tostring(inst_meta.installed.installPath or "-"))
+      if claude_status and claude_status.needs_update then
+        table.insert(lines, "Claude 接收插件需要更新: 当前 template="
+          .. tostring(claude_status.version or "unknown")
+          .. "，期望 template=" .. tostring(claude_status.expected_version or "unknown")
+          .. "（运行 :S2TClaudeUpdate 或重新打开 :S2TTarget 自动刷新）")
+      end
     else
       table.insert(lines, "Claude 用户级插件: 未检测到（运行 :S2TClaudeInstall 安装）")
     end
