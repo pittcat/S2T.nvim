@@ -1,0 +1,34 @@
+{
+  "mode": "live",
+  "action": "fill",
+  "ssh_host": null,
+  "audio_source": "live microphone (acoustic TTS cue)",
+  "session_id": "b29fcae8-0b2f-4469-8359-b23d8a51aaf1",
+  "final_text": "Hello.",
+  "bound": {
+    "label": "本机 · claude-live · cd · %0",
+    "visible": false,
+    "agent": "claude",
+    "source": "tmux",
+    "session_id": "b29fcae8-0b2f-4469-8359-b23d8a51aaf1",
+    "pane": "%0",
+    "host": "本机"
+  },
+  "border": {
+    "top": " 待确认 | 本机 · claude-live · cd · %0 · claude-live:cd.%0 · claude · b29fcae8 ",
+    "bottom": " Enter 提交 | C-s 填入 | Tab 切换目标 | f 重闪 | y 复制 | p 润色 | q 取消 "
+  },
+  "pre_confirm_dispatch": 0,
+  "history_id": "ea6a5574-aecf-4293-b35a-5485298d7869",
+  "receipt": {
+    "definite": true,
+    "request_id": "d91e41f5-ef16-4fdc-be54-632590242f13",
+    "status": "filled",
+    "ok": true,
+    "action": "fill"
+  },
+  "target_user_msgs_before": 0,
+  "target_user_msgs_after": 0,
+  "target_user_delta": 0,
+  "control_user_delta": null
+}

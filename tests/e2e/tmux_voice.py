@@ -115,7 +115,9 @@ local target_session = vim.env.S2T_TMUXVOICE_SESSION or ""
 local ssh_host = vim.env.S2T_TMUXVOICE_SSH or "" or ""
 local tmux_socket = vim.env.S2T_TMUXVOICE_SOCKET or ""
 local action = vim.env.S2T_TMUXVOICE_ACTION or ""
-local replay_wav = vim.env.S2T_TMUXVOICE_REPLAY_WAV or "" or ""
+local replay_wav = vim.env.S2T_TMUXVOICE_REPLAY_WAV or ""
+local cue_audio = vim.env.S2T_TMUXVOICE_CUE_AUDIO or ""
+local cue_device = vim.env.S2T_TMUXVOICE_CUE_DEVICE or "MacBook Pro扬声器" or ""
 local live_seconds = tonumber(vim.env.S2T_TMUXVOICE_LIVE_SECONDS or "3")
 local confirm_wait = tonumber(vim.env.S2T_TMUXVOICE_CONFIRM_WAIT or "3")
 local state_file = vim.fn.expand("~/.local/share/nvim/s2t/claude-receiver.json")
@@ -204,6 +206,11 @@ vim.cmd("S2TRecord")
 if replay_wav ~= "" then
   vim.wait(400, function() return false end, 20)
 else
+  if cue_audio ~= "" then
+    vim.defer_fn(function()
+      vim.fn.jobstart({ "sox", "-q", cue_audio, "-t", "coreaudio", cue_device })
+    end, 600)
+  end
   vim.wait(live_seconds * 1000, function() return false end, 50)
 end
 vim.cmd("S2TRecord")
@@ -259,6 +266,8 @@ def run_round(args) -> dict:
             "S2T_TMUXVOICE_CONFIRM_WAIT": str(args.confirm_wait),
             "S2T_TMUXVOICE_LIVE_SECONDS": str(args.live_seconds),
             "S2T_TMUXVOICE_REPLAY_WAV": "",
+            "S2T_TMUXVOICE_CUE_AUDIO": str(args.cue_audio) if (args.mode == "live" and args.cue_audio) else "",
+            "S2T_TMUXVOICE_CUE_DEVICE": args.cue_device,
         })
         for key in ("S2T_CONFIG_TEST_ISOLATED", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
             env.pop(key, None)
@@ -293,6 +302,8 @@ def run_round(args) -> dict:
         target_delta = len(target_after) - len(target_before)
         result = {
             "mode": args.mode, "action": args.action, "ssh_host": args.ssh_host,
+            "audio_source": ("live microphone (acoustic TTS cue)" if (args.mode == "live" and args.cue_audio)
+                             else ("live microphone" if args.mode == "live" else "isolated recorder replay")),
             "session_id": args.session_id, "final_text": final_text,
             "bound": bound, "border": summary["border"],
             "pre_confirm_dispatch": summary["pre_confirm_dispatch"],
@@ -330,6 +341,9 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--ssh-host", default=None)
     parser.add_argument("--tmux-socket", default=None)
     parser.add_argument("--audio-file", default=None)
+    parser.add_argument("--cue-audio", default=None,
+                        help="optional AIFF played through speakers into the real microphone during live mode")
+    parser.add_argument("--cue-device", default=os.environ.get("S2T_VOICE_CUE_DEVICE", "MacBook Pro扬声器"))
     parser.add_argument("--live-seconds", type=float, default=3.0)
     parser.add_argument("--confirm-wait", type=float, default=3.0)
     parser.add_argument("--settle", type=float, default=1.5)
