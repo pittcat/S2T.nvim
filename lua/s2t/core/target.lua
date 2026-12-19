@@ -606,7 +606,7 @@ function M.list_candidates(opts, cb)
                 candidate.agent = session.agent or "claude"
                 candidate.session_id = session.session_id
                 candidate.session_name = session.name
-                candidate.session_status = session.status or "connected"
+                candidate.session_status = session.status
                 candidate.session_pid = session.pid
                 candidate.available = raw_target.surface_type == "terminal"
                 candidate.visible = raw_target.visible == true

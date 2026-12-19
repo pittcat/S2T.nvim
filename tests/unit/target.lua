@@ -707,6 +707,8 @@ support.truthy(merged[ids.hidden] ~= nil, "hub-registered pi target merged into 
 support.eq(merged[ids.hidden].agent, "pi", "merged candidate agent from hub")
 support.eq(merged[ids.hidden].session_id, "native-pi-1", "merged candidate native session id")
 support.eq(merged[ids.hidden].generation, 9, "merged candidate generation")
+support.eq(merged[ids.hidden].session_status, nil,
+  "hub-only candidate without hub status does not fabricate session_status")
 support.eq(merged[ids.hidden].receiver_status, "connected", "merged pi target connected")
 support.eq(merged[ids.hidden].actions.fill, true, "merged pi fill action")
 support.eq(merged[ids.hidden].actions.submit, true, "merged pi submit action")
