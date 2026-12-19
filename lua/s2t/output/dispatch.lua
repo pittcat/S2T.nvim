@@ -513,7 +513,7 @@ local function on_transport_response(entry, receipt)
   end)
 end
 
-local function invoke_transport(entry, opts)
+local function invoke_transport(entry, opts, control)
   local request = entry.request
   local transport = opts.transport
   if transport == nil and type(opts.adapter) == "table" then
@@ -556,14 +556,15 @@ local function invoke_transport(entry, opts)
   end
   local ok_call, err_call = pcall(fn, request, function(receipt)
     on_transport_response(entry, receipt)
-  end)
+  end, control)
   if not ok_call then
+    local boundary_lost = transport.boundary_enforced == true and entry.body_maybe_written == true
     vim.schedule(function()
       process_receipt(entry, {
         ok = false,
-        status = "failed",
-        definite = true,
-        code = "transport_error",
+        status = boundary_lost and "unknown" or "failed",
+        definite = not boundary_lost,
+        code = boundary_lost and "receipt_lost" or "transport_error",
         reason = tostring(err_call),
         request_id = entry.request_id,
         target_version = entry.target_version,
@@ -688,6 +689,7 @@ function M.request(opts, cb)
     started_hrtime = uv.hrtime(),
     transport = nil,
     timer = nil,
+    body_maybe_written = false,
   }
   active_by_id[request_id] = entry
   inflight_by_target[key] = entry
@@ -707,14 +709,40 @@ function M.request(opts, cb)
     timeout_ms = 5000
   end
 
+  local control = {
+    timeout_ms = timeout_ms,
+    is_active = function()
+      return entry.active == true
+    end,
+    mark_body_written = function()
+      entry.body_maybe_written = true
+    end,
+  }
   local timer = uv.new_timer()
   entry.timer = timer
   if timer then
     timer:start(timeout_ms, 0, function()
       vim.schedule(function()
-        if entry.active then
-          mark_unknown(entry, "timeout", "等待接收回执超时，结果未知；请先核对接收端，禁止自动重试")
+        if not entry.active then
+          return
         end
+        local transport = entry.transport
+        if transport and transport.boundary_enforced == true and entry.body_maybe_written ~= true then
+          -- The transport has not written the body frame: timeout is a safe,
+          -- definite pre-delivery failure rather than an unknown result (KTD5).
+          if type(transport.cancel) == "function" then
+            pcall(transport.cancel, entry.request_id)
+          end
+          complete(entry, {
+            ok = false,
+            status = "failed",
+            definite = true,
+            code = "timeout_before_delivery",
+            message = "等待目标就绪超时，未发送；可重新确认",
+          })
+          return
+        end
+        mark_unknown(entry, "timeout", "等待接收回执超时，结果未知；请先核对接收端，禁止自动重试")
       end)
     end)
   end
@@ -727,7 +755,7 @@ function M.request(opts, cb)
     version = target_version,
   })
 
-  invoke_transport(entry, opts)
+  invoke_transport(entry, opts, control)
 
   return {
     request_id = request_id,
@@ -744,10 +772,21 @@ function M.revoke_tab(tabpage)
   end
   for _, entry in pairs(active_by_id) do
     if entry.tabpage == tabpage and entry.active then
-      if entry.transport and type(entry.transport.cancel) == "function" then
-        pcall(entry.transport.cancel, entry.request_id)
+      local transport = entry.transport
+      if transport and type(transport.cancel) == "function" then
+        pcall(transport.cancel, entry.request_id)
       end
-      mark_unknown(entry, "authorization_revoked", "目标授权已撤销，结果未知；请先核对接收端")
+      if transport and transport.boundary_enforced == true and entry.body_maybe_written ~= true then
+        complete(entry, {
+          ok = false,
+          status = "failed",
+          definite = true,
+          code = "authorization_revoked",
+          message = "目标授权已撤销，正文尚未发送",
+        })
+      else
+        mark_unknown(entry, "authorization_revoked", "目标授权已撤销，结果未知；请先核对接收端")
+      end
     end
   end
 end

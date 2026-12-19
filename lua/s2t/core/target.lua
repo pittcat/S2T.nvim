@@ -866,7 +866,82 @@ local function invoke_inspect(opts, cb)
   end
 end
 
---- Merge provider candidate lists: nested receiving sessions appear once and
+local MAX_REMOTE_HOST_CONCURRENCY = 4
+
+--- Query configured SSH hosts concurrently with bounded concurrency and
+--- per-host timeouts. Provider errors are isolated per host.
+local function collect_remote_candidates(opts, hosts, cb)
+  cb = cb or function() end
+  hosts = type(hosts) == "table" and hosts or {}
+  if #hosts == 0 then
+    vim.schedule(function()
+      cb({ candidates = {}, errors = {}, hosts = {} })
+    end)
+    return
+  end
+  local ok_ssh, ssh = pcall(require, "s2t.output.ssh")
+  if not ok_ssh or type(ssh) ~= "table" or type(ssh.list_candidates) ~= "function" then
+    vim.schedule(function()
+      cb({
+        candidates = {},
+        errors = { { host = hosts[1] and hosts[1].alias or "?", error = "provider_unavailable" } },
+        hosts = hosts,
+      })
+    end)
+    return
+  end
+  local combined = {}
+  local errors = {}
+  local next_index = 1
+  local completed = 0
+  local total = #hosts
+  local function finish_one()
+    completed = completed + 1
+    if completed >= total then
+      vim.schedule(function()
+        cb({ candidates = combined, errors = errors, hosts = hosts })
+      end)
+    end
+  end
+  local function launch_next()
+    local idx = next_index
+    if idx > total then
+      return
+    end
+    next_index = idx + 1
+    local host = hosts[idx]
+    local ok_call, call_err = pcall(ssh.list_candidates, host, opts, function(res)
+      if type(res) == "table" and res.ok and type(res.candidates) == "table" then
+        for _, cand in ipairs(res.candidates) do
+          combined[#combined + 1] = cand
+        end
+      else
+        errors[#errors + 1] = {
+          host = host.alias or host.ssh,
+          ssh = host.ssh,
+          error = type(res) == "table" and res.error or "remote_error",
+        }
+      end
+      finish_one()
+      launch_next()
+    end)
+    if not ok_call then
+      errors[#errors + 1] = {
+        host = host.alias or host.ssh,
+        ssh = host.ssh,
+        error = "provider_error",
+        detail = tostring(call_err),
+      }
+      finish_one()
+      launch_next()
+    end
+  end
+  for _ = 1, math.min(MAX_REMOTE_HOST_CONCURRENCY, total) do
+    launch_next()
+  end
+end
+
+--- Merge provider candidate lists: nested receiving sessions appear once and--- Merge provider candidate lists: nested receiving sessions appear once and
 --- tmux rows supersede outer cmux rows for the same session identity (even if
 --- the inner row is blocked, so the outer surface cannot be used as fallback).
 local function dedupe_merged_candidates(candidates)
@@ -990,6 +1065,18 @@ function M.list_candidates(opts, cb)
   local fixture_cmux = opts.force and (opts.parsed ~= nil or opts.topology_json ~= nil
     or type(opts.fetch) == "function")
   if not providers.cmux and not fixture_cmux then
+    if not providers.tmux_local and providers.tmux_remote then
+      collect_remote_candidates(opts, providers.hosts, function(rres)
+        cb({
+          ok = true,
+          candidates = dedupe_merged_candidates(rres.candidates or {}),
+          discovery_ok = #(rres.errors or {}) < #providers.hosts,
+          remote_errors = rres.errors,
+          receiver_status = "remote",
+        })
+      end)
+      return nil
+    end
     if providers.tmux_local then
       invoke_inspect(opts, function(inspect)
         tmux_candidate_batch(opts, inspect, function(tres)
@@ -1003,7 +1090,18 @@ function M.list_candidates(opts, cb)
             receiver_status = inspect and inspect.status or nil,
             receiver_capabilities = inspect and inspect.capabilities or nil,
           }
-          cb(base)
+          if not providers.tmux_remote then
+            cb(base)
+            return
+          end
+          collect_remote_candidates(opts, providers.hosts, function(rres)
+            for _, cand in ipairs(rres.candidates or {}) do
+              base.candidates[#base.candidates + 1] = cand
+            end
+            base.candidates = dedupe_merged_candidates(base.candidates)
+            base.remote_errors = rres.errors
+            cb(base)
+          end)
         end)
       end)
       return nil
@@ -1156,9 +1254,23 @@ function M.list_candidates(opts, cb)
         base.receiver_next_step = inspect and inspect.next_step or nil
         base.receiver_capabilities = inspect and inspect.capabilities or nil
       end
+      local function collect_remote_finish()
+        if not providers.tmux_remote then
+          base.candidates = dedupe_merged_candidates(base.candidates)
+          cb(base)
+          return
+        end
+        collect_remote_candidates(opts, providers.hosts, function(rres)
+          for _, cand in ipairs(rres.candidates or {}) do
+            base.candidates[#base.candidates + 1] = cand
+          end
+          base.remote_errors = rres.errors
+          base.candidates = dedupe_merged_candidates(base.candidates)
+          cb(base)
+        end)
+      end
       local function finish()
-        base.candidates = dedupe_merged_candidates(base.candidates)
-        cb(base)
+        collect_remote_finish()
       end
       if providers.tmux_local then
         tmux_candidate_batch(opts, inspect, function(tres)

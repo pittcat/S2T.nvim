@@ -8,6 +8,7 @@ local suites = {
   "tests/integration/receiver.lua",
   "tests/integration/claude_adapter.lua",
   "tests/integration/receiver_manager.lua",
+  "tests/integration/ssh.lua",
   "tests/integration/confirm.lua",
   "tests/integration/codex_adapter.lua",
   "tests/integration/agent_extensions.lua",

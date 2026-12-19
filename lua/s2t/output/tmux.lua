@@ -506,6 +506,18 @@ function M.preview(target, opts, cb)
     end)
     return nil
   end
+  if target.source == "ssh" or (target.host ~= nil and target.host ~= "") then
+    local ok_ssh, ssh = pcall(require, "s2t.output.ssh")
+    if ok_ssh and type(ssh) == "table" and type(ssh.preview_target) == "function" then
+      return ssh.preview_target(target, opts, cb)
+    end
+    vim.schedule(function()
+      cb({ status = "error", visible = false, flashed = false,
+        error = "provider_unavailable", reason = "provider_unavailable",
+        label = target.label or "ssh", target = vim.deepcopy(target) })
+    end)
+    return nil
+  end
   M.fetch_state(target, opts, function(res)
     if not res.ok or not res.state then
       cb({
@@ -614,6 +626,17 @@ function M.revalidate(target_snapshot, opts, cb)
   if type(target_snapshot) ~= "table" or type(target_snapshot.location) ~= "table" then
     vim.schedule(function()
       cb({ ok = false, status = "error", reason = "invalid_target" })
+    end)
+    return nil
+  end
+  if target_snapshot.source == "ssh" or (target_snapshot.host ~= nil and target_snapshot.host ~= "") then
+    local ok_ssh, ssh = pcall(require, "s2t.output.ssh")
+    if ok_ssh and type(ssh) == "table" and type(ssh.revalidate_target) == "function" then
+      return ssh.revalidate_target(target_snapshot, opts, cb)
+    end
+    vim.schedule(function()
+      cb({ ok = false, status = "error", reason = "provider_unavailable",
+        target = vim.deepcopy(target_snapshot) })
     end)
     return nil
   end
