@@ -1965,6 +1965,7 @@ class Hub:
                     "location": record.get("location"),
                     "generation": record.get("generation"),
                     "name": record.get("name"),
+                    "cwd": record.get("cwd"),
                     "agent": record.get("agent") or "claude",
                     "actions": list(record.get("actions") or []),
                     "capability_reason": record.get("capability_reason"),

@@ -122,7 +122,7 @@ local function topology(opts)
 end
 
 local sessions = {
-  { agent = "claude", surface_id = ids.claude1, session_id = "sess-c1", status = "idle", name = "one" },
+  { agent = "claude", surface_id = ids.claude1, session_id = "sess-c1", status = "idle", name = "one", cwd = "/tmp/s2t-claude-cwd" },
   { agent = "claude", surface_id = ids.claude2, session_id = "sess-c2", status = "idle", name = "two" },
   { agent = "codex", surface_id = ids.hidden, session_id = "pid:100", status = "unknown" },
   { agent = "codex", surface_id = ids.inactive, session_id = "pid:101", status = "unknown" },
@@ -189,6 +189,14 @@ for _, c in ipairs(cand_res.candidates) do
   end
 end
 support.eq(vim.tbl_count(labels_set), label_count, "same-name targets have distinct labels")
+local c1_has_cwd = false
+for _, c in ipairs(cand_res.candidates) do
+  if c.surface_id == ids.claude1 then
+    support.eq(c.cwd, "/tmp/s2t-claude-cwd", "cmux candidate carries Claude working directory")
+    c1_has_cwd = true
+  end
+end
+support.truthy(c1_has_cwd, "claude1 candidate was listed with cwd")
 support.truthy(found_hidden, "hidden target present for explicit selection")
 
 local function candidate_for(surface_id)
@@ -1055,6 +1063,7 @@ local picker_local = {
     server_start = "Mon Dec 19 10:00:00 2026" },
   pane_id = "%3", session_name = "work\r\nname", window_name = "claude\7title",
   agent = "claude", session_id = "sess-local", generation = 5, label = "bad\nlabel",
+  cwd = vim.env.HOME .. "/Dev/lua/S2T.nvim",
   visible = false, attached = false, reason = "detached",
 }
 local picker_ssh = {
@@ -1064,6 +1073,7 @@ local picker_ssh = {
     server_start = "Mon Dec 19 10:01:00 2026" },
   pane_id = "%3", session_name = "remote", window_name = "claude",
   agent = "claude", session_id = "sess-ssh", generation = 9, label = "HostB label",
+  cwd = "/tmp/remote project",
   visible = true, attached = true,
 }
 target.list_candidates = function(opts, cb)
@@ -1107,6 +1117,9 @@ local local_display = local_line:match("\t(.*)$")
 support.truthy(local_display:find("%3", 1, true) ~= nil, "local row shows short pane id")
 support.truthy(local_display:find("claude", 1, true) ~= nil, "local row shows client")
 support.truthy(local_display:find("work", 1, true) ~= nil, "local row sanitized title retained")
+support.truthy(local_display:find("~/Dev/lua/S2T.nvim", 1, true) ~= nil, "local row shows short working directory")
+local ssh_display = ssh_line:match("\t(.*)$")
+support.truthy(ssh_display:find("/tmp/remote project", 1, true) ~= nil, "ssh row shows working directory")
 support.truthy(local_display:find("后台", 1, true) ~= nil or local_display:find("已分离", 1, true) ~= nil
   or local_display:find("detached", 1, true) ~= nil or local_display:find("隐藏", 1, true) ~= nil,
   "background target marked")
@@ -1114,6 +1127,8 @@ local preview_text = first.opts.preview({ local_line })
 support.truthy(preview_text:find("主机", 1, true) ~= nil, "preview shows host label")
 support.truthy(preview_text:find("终端位置", 1, true) ~= nil, "preview shows terminal position")
 support.truthy(preview_text:find("客户端", 1, true) ~= nil, "preview shows client")
+support.truthy(preview_text:find("工作目录: " .. vim.env.HOME .. "/Dev/lua/S2T.nvim", 1, true) ~= nil,
+  "preview shows full Claude working directory")
 support.truthy((preview_text:gsub("\n", "")):find("[%c]") == nil, "preview text sanitized")
 
 -- Narrow window prioritizes host and short id.

@@ -265,6 +265,7 @@ local function normalize_binding_fields(candidate)
     server_pid = candidate.server_pid,
     server_start = candidate.server_start,
     socket = candidate.socket,
+    cwd = candidate.cwd,
   }
   if not target.short_id then
     if type(target.surface_id) == "string" and target.surface_id ~= "" then
@@ -1143,6 +1144,7 @@ function M.list_candidates(opts, cb)
           candidate.session_name = session.name
           candidate.session_status = session.status
           candidate.session_pid = session.pid
+          candidate.cwd = session.cwd
           candidate.generation = session.generation
           candidate.actions = type(session.actions) == "table" and copy(session.actions) or nil
           candidate.capability_reason = session.capability_reason
@@ -1195,6 +1197,7 @@ function M.list_candidates(opts, cb)
                 candidate.session_name = session.name
                 candidate.session_status = session.status
                 candidate.session_pid = session.pid
+                candidate.cwd = session.cwd
                 candidate.available = raw_target.surface_type == "terminal"
                 candidate.visible = raw_target.visible == true
                 candidate.reason = raw_target.hidden_reason
@@ -1207,6 +1210,9 @@ function M.list_candidates(opts, cb)
               candidate.session_id = session.session_id
               candidate.session_name = session.name
               candidate.session_pid = session.pid
+            end
+            if candidate.cwd == nil and session.cwd ~= nil then
+              candidate.cwd = session.cwd
             end
           end
         end

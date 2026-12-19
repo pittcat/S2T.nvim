@@ -875,6 +875,9 @@ function M.build_candidates(state, opts)
           if type(hub_session.location) == "table" then
             candidate.location = vim.deepcopy(hub_session.location)
           end
+          if type(hub_session.cwd) == "string" and hub_session.cwd ~= "" then
+            candidate.cwd = hub_session.cwd
+          end
         else
           candidate.agent = local_session.agent or "claude"
           candidate.session_id = local_session.session_id

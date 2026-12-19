@@ -2081,6 +2081,7 @@ func (h *Hub) status() map[string]any {
 			"workspace_id":       s.WorkspaceID,
 			"location":           s.Location,
 			"name":               s.Name,
+			"cwd":                s.Cwd,
 			"agent":              agent,
 			"generation":         s.Generation,
 			"actions":            actionList(s.Actions),

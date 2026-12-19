@@ -633,6 +633,8 @@ def enrich_candidate(cand: dict, status_data, caps: list, pane_target: dict,
             cand["location"] = session.get("location")
         if session.get("name"):
             cand["session_name"] = session.get("name")
+        if session.get("cwd"):
+            cand["cwd"] = session.get("cwd")
         if pane_target.get("status"):
             cand["session_status"] = pane_target.get("status")
 

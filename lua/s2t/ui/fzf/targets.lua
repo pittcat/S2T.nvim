@@ -195,6 +195,26 @@ local function state_badge(candidate)
   return nil
 end
 
+local function short_path(path, max_len)
+  local value = sanitize_text(path or "")
+  if value == "" then
+    return ""
+  end
+  local home = type(vim.env.HOME) == "string" and vim.env.HOME or ""
+  if home ~= "" then
+    if value == home then
+      value = "~"
+    elseif value:sub(1, #home + 1) == home .. "/" then
+      value = "~" .. value:sub(#home + 1)
+    end
+  end
+  max_len = max_len or 44
+  if #value > max_len then
+    value = "…" .. value:sub(-(max_len - 1))
+  end
+  return value
+end
+
 local function candidate_line(candidate, ctx)
   ctx = ctx or {}
   local agent = sanitize_text(candidate.agent or candidate.kind or "")
@@ -204,31 +224,40 @@ local function candidate_line(candidate, ctx)
   local source = candidate_source(candidate)
   local host = host_text(candidate)
   local short = short_surface_id(candidate)
-  local identity = agent .. " " .. short
-  if source == "cmux" then
-    if ctx.caller_workspace_id ~= nil and candidate.workspace_id ~= nil
-      and candidate.workspace_id ~= ctx.caller_workspace_id then
-      identity = sanitize_text(candidate.workspace_title or "?") .. " · " .. identity
-    end
-  else
-    identity = host .. " · " .. identity
-  end
-  local title = source == "cmux" and sanitize_text(candidate.surface_title or "")
-    or terminal_text(candidate)
-  if title == "" then
-    title = "terminal"
-  end
+  local cwd_short = short_path(candidate.cwd or "")
+  local badge = state_badge(candidate)
   local parts
   if ctx.narrow then
     -- Narrow windows prioritize host and short id over long titles.
     parts = { host, agent, short }
-    local badge_narrow = state_badge(candidate)
-    if badge_narrow then
-      parts[#parts + 1] = sanitize_text(badge_narrow)
+    if cwd_short ~= "" then
+      parts[#parts + 1] = short_path(candidate.cwd or "", 24)
+    end
+    if badge then
+      parts[#parts + 1] = sanitize_text(badge)
     end
   else
-    parts = { identity, title }
-    local badge = state_badge(candidate)
+    local label
+    if source == "cmux" then
+      label = sanitize_text(candidate.label or "")
+      if label == "" then
+        label = sanitize_text(cmux.format_label(candidate))
+      end
+    else
+      local session = sanitize_text(candidate.session_name or candidate.session_title or "?")
+      local window = sanitize_text(candidate.window_name or candidate.window_title or "?")
+      label = string.format("%s · %s · %s · %s", host, session, window, short)
+    end
+    if label == "" then
+      label = "terminal"
+    end
+    parts = { label }
+    if agent ~= "?" then
+      parts[#parts + 1] = agent
+    end
+    if cwd_short ~= "" and not label:find(cwd_short, 1, true) then
+      parts[#parts + 1] = cwd_short
+    end
     if badge then
       parts[#parts + 1] = sanitize_text(badge)
     end
@@ -256,6 +285,7 @@ local function candidate_preview(candidate)
     "主机: " .. host_text(candidate),
     "来源: " .. source,
     "终端位置: " .. terminal_text(candidate),
+    "工作目录: " .. (sanitize_text(candidate.cwd or "") ~= "" and sanitize_text(candidate.cwd) or "-"),
     "客户端: " .. (sanitize_text(candidate.agent or "") ~= "" and sanitize_text(candidate.agent) or "unknown"),
     "工作区: " .. sanitize_text(candidate.workspace_title or ""),
     "终端: " .. sanitize_text(candidate.surface_title or ""),
@@ -363,6 +393,7 @@ function M.show()
         ["--with-nth"] = "2..",
         ["--delimiter"] = "\t",
         ["--no-multi"] = true,
+        ["--preview-window"] = "down:50%",
       },
       preview = function(selected)
         local key = parse_line(selected and selected[1])
