@@ -70,36 +70,69 @@ local function session_short(value)
   return compact:sub(1, 8)
 end
 
-local function receiver_suffix(candidate)
-  if candidate.delivery_status_text then
-    return " · 接收: " .. candidate.delivery_status_text
+local function short_surface_id(candidate)
+  if type(candidate.short_id) == "string" and candidate.short_id ~= "" then
+    return candidate.short_id
   end
-  if candidate.receiver_status_text then
-    return " · 接收: " .. candidate.receiver_status_text
+  if type(candidate.surface_id) ~= "string" then
+    return "?"
   end
-  return ""
+  return candidate.surface_id:gsub("-", ""):lower():sub(1, 8)
 end
 
-local function actions_suffix(candidate)
+local function state_badge(candidate)
+  local delivery = candidate.delivery_status
+  if delivery == "connected" then
+    if candidate.visible == false then
+      return "隐藏: " .. cmux.hidden_reason_text(candidate.reason or "hidden")
+    end
+    return "可发送"
+  end
+  if delivery == "hidden" then
+    return "隐藏: " .. cmux.hidden_reason_text(candidate.delivery_reason or candidate.reason or "hidden")
+  end
+  if delivery == "capability_blocked" then
+    return "阻塞: " .. tostring(candidate.delivery_reason or candidate.capability_reason or "capability_blocked")
+  end
+  if delivery then
+    return tostring(candidate.delivery_status_text or delivery)
+  end
   if candidate.receiver_status == "connected" then
-    return " · 动作: " .. actions_text(candidate.actions, candidate.capability_reason)
+    return "可发送"
   end
-  if candidate.capability_reason then
-    return " · 阻塞: " .. tostring(candidate.capability_reason)
+  if candidate.receiver_status then
+    return tostring(candidate.receiver_status_text or candidate.receiver_status)
   end
-  return ""
+  return nil
 end
 
-local function candidate_line(candidate)
-  local label = candidate.label or cmux.format_label(candidate)
-  if not candidate.visible and candidate.reason then
-    label = label .. " [" .. cmux.hidden_reason_text(candidate.reason) .. "]"
+local function candidate_line(candidate, ctx)
+  ctx = ctx or {}
+  local agent = candidate.agent or candidate.kind
+  if type(agent) ~= "string" or agent == "" or agent == "unknown" then
+    agent = "?"
   end
-  local agent = candidate.agent and candidate.agent ~= "unknown" and (" · " .. candidate.agent) or ""
-  local status = candidate.session_status and candidate.session_status ~= "unknown"
-      and (" · " .. candidate.session_status) or ""
-  return string.format("%s\t%s%s%s%s%s", candidate.surface_id, label, agent, status,
-    actions_suffix(candidate), receiver_suffix(candidate))
+  local identity = agent .. " " .. short_surface_id(candidate)
+  if ctx.caller_workspace_id ~= nil and candidate.workspace_id ~= nil
+    and candidate.workspace_id ~= ctx.caller_workspace_id then
+    identity = tostring(candidate.workspace_title or "?") .. " · " .. identity
+  end
+  local title = candidate.surface_title
+  if type(title) ~= "string" or title == "" then
+    title = "terminal"
+  end
+  local parts = { identity, title }
+  local badge = state_badge(candidate)
+  if badge then
+    parts[#parts + 1] = badge
+  end
+  if candidate.visible == false and candidate.reason
+    and not (badge and badge:find("^隐藏", 1, true)) then
+    parts[#parts + 1] = "隐藏: " .. cmux.hidden_reason_text(candidate.reason)
+  end
+  local bound = ctx.binding and ctx.binding.surface_id == candidate.surface_id
+  local prefix = bound and "● " or ""
+  return string.format("%s\t%s%s", candidate.surface_id, prefix, table.concat(parts, " · "))
 end
 
 local function candidate_preview(candidate)
@@ -184,9 +217,13 @@ function M.show()
       end
       local by_id = {}
       local lines = {}
+      local line_ctx = {
+        binding = target.get(origin_tab),
+        caller_workspace_id = res.parsed and res.parsed.caller_workspace_id or nil,
+      }
       for _, candidate in ipairs(candidates) do
         by_id[candidate.surface_id] = candidate
-        lines[#lines + 1] = candidate_line(candidate)
+        lines[#lines + 1] = candidate_line(candidate, line_ctx)
       end
       if #lines == 0 then
         local msg = "No Claude Code / Pi / OMP cmux targets found"
@@ -195,7 +232,7 @@ function M.show()
         return
       end
       fzf.fzf_exec(lines, {
-      prompt = "S2T Target> ",
+      prompt = "S2T Target (● 当前绑定)> ",
       fzf_opts = {
         ["--with-nth"] = "2..",
         ["--delimiter"] = "\t",
