@@ -224,7 +224,7 @@ local function read_log()
   return support.read_file(log_path) or ""
 end
 local preview_visible = await(function(cb)
-  tmux.preview(c0, { state = state, tmux_bin = script, flash = true }, cb)
+  tmux.preview(c0, { state = state, tmux_bin = script, flash = true, timeout_ms = 3000 }, cb)
 end)
 support.eq(preview_visible.status, "ok", "visible preview ok")
 support.eq(preview_visible.visible, true, "visible preview visible")
@@ -239,7 +239,7 @@ end
 local detached_candidate = by_pane["%1"]
 vim.fn.delete(log_path)
 local preview_detached = await(function(cb)
-  tmux.preview(detached_candidate, { state = state, tmux_bin = script, flash = true }, cb)
+  tmux.preview(detached_candidate, { state = state, tmux_bin = script, flash = true, timeout_ms = 3000 }, cb)
 end)
 support.eq(preview_detached.status, "ok", "detached preview ok")
 support.eq(preview_detached.visible, false, "detached preview not visible")
@@ -250,7 +250,7 @@ support.eq(read_log(), "", "detached preview issued no tmux hint command")
 
 vim.env.FAKE_FAIL = "1"
 local preview_fail = await(function(cb)
-  tmux.preview(c0, { state = state, tmux_bin = script, flash = true }, cb)
+  tmux.preview(c0, { state = state, tmux_bin = script, flash = true, timeout_ms = 3000 }, cb)
 end)
 vim.env.FAKE_FAIL = ""
 support.eq(preview_fail.status, "ok", "flash failure preview still ok")

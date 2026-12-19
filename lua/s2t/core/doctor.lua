@@ -22,7 +22,18 @@ end
 local function build_lines(settings, inspect, inst_meta)
   local lines = {}
   table.insert(lines, "S2T.nvim Doctor（只读诊断；不会启动或修改服务）")
-  table.insert(lines, "cmux 集成: " .. (settings.enabled and "已启用" or "已禁用（output.cmux.enabled=false）"))
+  local providers = settings.providers or {}
+  local tmux_cfg = settings.tmux or {}
+  table.insert(lines, "cmux 集成: " .. (providers.cmux and "已启用" or "已禁用（output.cmux.enabled=false）"))
+  local host_count = type(tmux_cfg.hosts) == "table" and #tmux_cfg.hosts or 0
+  table.insert(lines, string.format(
+    "tmux 集成: %s（本机 %s，SSH 主机 %d%s）",
+    settings.tmux_enabled and "已启用" or "已禁用（output.tmux.enabled=false）",
+    settings.tmux_local_enabled and "已启用" or "已禁用",
+    host_count,
+    type(tmux_cfg.socket) == "string" and tmux_cfg.socket ~= "" and (", socket=" .. tmux_cfg.socket) or ""))
+  table.insert(lines, "本地接收端: " .. (settings.enabled and "已启用" or "已禁用")
+    .. "（" .. ((providers.cmux or providers.tmux_local) and "本机目标需要 Hub" or "仅远端/未启用") .. "）")
   table.insert(lines, "接收端兼容模式: " .. tostring(settings.compatibility or "strict"))
   table.insert(lines, "配置后端: " .. tostring(settings.backend or "python")
     .. "（回退 Python: " .. (settings.fallback_to_python and "是" or "否")
@@ -45,6 +56,28 @@ local function build_lines(settings, inspect, inst_meta)
       tostring(h.backend), tostring(h.protocol), tostring(h.version), tostring(h.pid),
       tostring(h.port), tostring(h.managed), tostring(h.draining)
     ))
+  end
+  do
+    local caps = type(inspect.capabilities) == "table" and inspect.capabilities
+      or (inspect.health and type(inspect.health.capabilities) == "table" and inspect.health.capabilities)
+      or nil
+    local has_tmux = false
+    if type(caps) == "table" then
+      for _, name in ipairs(caps) do
+        if name == "tmux_v1" then
+          has_tmux = true
+          break
+        end
+      end
+    end
+    local cap_names = {}
+    if type(caps) == "table" then
+      for _, name in ipairs(caps) do
+        cap_names[#cap_names + 1] = tostring(name)
+      end
+    end
+    table.insert(lines, "Hub 能力: " .. (#cap_names > 0 and table.concat(cap_names, ",") or "无")
+      .. "；tmux 目标校验: " .. (has_tmux and "支持" or "不可用（需升级 Hub 与接收端插件/扩展）"))
   end
   do
     local ok_ae, ae = pcall(require, "s2t.core.agent_extensions")
@@ -194,11 +227,28 @@ local function build_lines(settings, inspect, inst_meta)
   if ok_bind and target_mod and type(target_mod.get) == "function" then
     local binding = target_mod.get()
     if binding then
+      local binding_source = binding.source
+        or ((type(binding.location) == "table" and binding.location.type == "tmux")
+          and (binding.host and "ssh" or "tmux") or "cmux")
       local readiness = receiver_manager.readiness_for_target(inspect, binding, settings)
-      local display = receiver_manager.display_readiness(readiness, {
-        visible = binding.visible ~= nil and binding.visible or (binding.preview_status == "ok"),
-        hidden_reason = binding.preview_reason,
-      })
+      local display
+      if binding_source == "cmux" then
+        display = receiver_manager.display_readiness(readiness, {
+          visible = binding.visible ~= nil and binding.visible or (binding.preview_status == "ok"),
+          hidden_reason = binding.preview_reason,
+        })
+      else
+        display = {
+          status = readiness.status,
+          status_text = receiver_manager.status_text(readiness.status),
+          reason = readiness.reason,
+          next_step = readiness.next_step or receiver_manager.next_step(readiness.status),
+          actions = readiness.actions,
+        }
+        if readiness.status == "connected" then
+          display.reason = "ok"
+        end
+      end
       local action_names = {}
       if type(display.actions) == "table" then
         for _, action in ipairs({ "fill", "submit" }) do
@@ -207,13 +257,40 @@ local function build_lines(settings, inspect, inst_meta)
           end
         end
       end
+      local host_label = tostring(binding.host_label or binding.host
+        or (binding_source == "cmux" and "cmux" or "本机"))
+      local terminal_label
+      if binding_source == "cmux" then
+        terminal_label = "surface=" .. short_id(binding.surface_id)
+      else
+        local loc = type(binding.location) == "table" and binding.location or {}
+        terminal_label = string.format("tmux=%s:%s.%s",
+          tostring(binding.session_name or binding.session_title or "?"),
+          tostring(binding.window_name or binding.window_title or "?"),
+          tostring(loc.pane_id or binding.pane_id or "?"))
+      end
+      local visibility_note = ""
+      if binding_source ~= "cmux" then
+        local visible = binding.visible
+        if binding.preview_status == "ok" and visible == nil then
+          visible = true
+        end
+        if visible == false then
+          visibility_note = " | 可见性: 后台（" .. tostring(binding.preview_reason or binding.hidden_reason or "detached") .. "）"
+        elseif visible == true then
+          visibility_note = " | 可见性: 前台"
+        end
+      end
       table.insert(lines, "当前 Tab 绑定: " .. tostring(binding.label or "-")
-        .. "（surface=" .. short_id(binding.surface_id)
+        .. "（主机=" .. host_label
+        .. "，来源=" .. tostring(binding_source)
+        .. "，" .. terminal_label
         .. "，client=" .. tostring(binding.agent or binding.kind or "unknown")
         .. "，session=" .. short_id(binding.session_id) .. "）"
         .. " | 接收状态: " .. tostring(display.status_text)
         .. " [" .. tostring(display.status) .. "]"
-        .. " | 可用动作: " .. (#action_names > 0 and table.concat(action_names, ",") or "无"))
+        .. " | 可用动作: " .. (#action_names > 0 and table.concat(action_names, ",") or "无")
+        .. visibility_note)
       if display.reason and display.reason ~= "ok" then
         table.insert(lines, "绑定阻断原因: " .. tostring(display.reason))
       end

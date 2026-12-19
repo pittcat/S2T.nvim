@@ -920,6 +920,165 @@ local function main()
     if vim.api.nvim_tabpage_is_valid(tabA) then
       pcall(vim.api.nvim_set_current_tabpage, tabA)
     end
+
+    -- Scenario T1: tmux target shows host/location/client/state; detached background allowed,
+    -- rejection keeps text editable, and f re-preview stays background-only.
+    local tmux_loc = {
+      type = "tmux", pane_id = "%3", tmux_session_id = "$1", window_id = "@2",
+      pane_tty = "/dev/ttys003", socket = "/tmp/tmux-501/default",
+      server_pid = 4242, server_start = "Mon Dec 19 10:00:00 2026",
+    }
+    local tmux_cand = {
+      source = "tmux", host_label = "本机", location = vim.deepcopy(tmux_loc),
+      pane_id = "%3", session_name = "work", window_name = "claude",
+      agent = "claude", session_id = "sess-tmux-1", generation = 5,
+      label = "本机 · work · claude · %3", visible = false, attached = false, version = 1,
+    }
+    local ft_t1 = make_fake_target({ tmux_cand })
+    ft_t1.preview_override = function(t)
+      return {
+        status = "ok", visible = false, background = true, reason = "detached",
+        flashed = false, label = t.label, target = vim.deepcopy(t),
+      }
+    end
+    local fd_t1 = make_fake_dispatch()
+    local h_t1 = open_remote({
+      text = "background text", target = tmux_cand, target_mod = ft_t1, dispatch = fd_t1,
+    })
+    focus(h_t1)
+    support.wait(function() return h_t1.get_target_info() ~= nil end, 1000)
+    local top_t1 = h_t1.get_border_text().top
+    support.truthy(top_t1:find("本机", 1, true) ~= nil, "tmux border shows host")
+    support.truthy(top_t1:find("%3", 1, true) ~= nil, "tmux border shows terminal location")
+    support.truthy(top_t1:find("claude", 1, true) ~= nil, "tmux border shows client")
+    support.truthy(top_t1:find("待确认", 1, true) ~= nil, "tmux border shows state")
+    support.truthy(top_t1:find("后台", 1, true) ~= nil, "tmux border marks background target")
+    local before_f1 = #ft_t1.preview_calls
+    keys("f")
+    support.wait(function() return #ft_t1.preview_calls > before_f1 end, 1000)
+    support.eq(ft_t1.preview_calls[#ft_t1.preview_calls].opts.flash, true,
+      "background re-preview still requests provider hint (provider skips attach)")
+    keys("<CR>")
+    support.wait(function() return #fd_t1.requests == 1 end, 1000)
+    support.eq(fd_t1.requests[1].opts.target.source, "tmux", "background tmux dispatch allowed")
+    support.eq(fd_t1.requests[1].opts.target.location.pane_id, "%3", "tmux location forwarded")
+    support.eq(fd_t1.requests[1].opts.action, "submit", "background Enter submits")
+    fd_t1.respond(1, {
+      ok = false, status = "failed", definite = true, code = "busy", message = "目标忙碌",
+    })
+    support.wait(function() return h_t1.get_state() == "failed" end, 1000)
+    support.truthy(h_t1.is_alive(), "busy rejection keeps confirm open")
+    support.eq(h_t1.get_buf_text(), "background text", "rejection retains body")
+    support.eq(vim.api.nvim_get_option_value("modifiable", { buf = h_t1.bufnr }), true,
+      "rejection leaves body editable")
+    support.truthy(h_t1.get_border_text().top:find("失败", 1, true) ~= nil, "failure state shown")
+    -- Edit after rejection and resubmit successfully.
+    focus(h_t1)
+    keys("A more<Esc>")
+    settle(30)
+    support.truthy(h_t1.get_buf_text():find("background text more", 1, true) ~= nil,
+      "edited body kept after rejection")
+    keys("<CR>")
+    support.wait(function() return #fd_t1.requests == 2 end, 1000)
+    fd_t1.respond(2, { ok = true, status = "submitted" })
+    support.wait(function() return h_t1.get_state() == "submitted" end, 1000)
+    support.wait(function() return not h_t1.is_alive() end, 1000)
+
+    -- Scenario T2: temporary Tab switching distinguishes same pane id on different hosts;
+    -- next request restores the default target.
+    local ssh_cand = {
+      source = "ssh", host = "HostB", host_label = "HostB", location = vim.deepcopy(tmux_loc),
+      pane_id = "%3", session_name = "remote", window_name = "claude",
+      agent = "claude", session_id = "sess-ssh-b", generation = 9,
+      label = "HostB · remote · claude · %3", visible = false, attached = false, version = 1,
+    }
+    local ft_t2 = make_fake_target({ tmux_cand, ssh_cand })
+    ft_t2.preview_override = function(t)
+      return {
+        status = "ok", visible = false, background = true, reason = "detached",
+        flashed = false, label = t.label, target = vim.deepcopy(t),
+      }
+    end
+    local fd_t2 = make_fake_dispatch()
+    local h_t2 = open_remote({
+      text = "temp switch", target = tmux_cand, target_mod = ft_t2, dispatch = fd_t2,
+    })
+    focus(h_t2)
+    support.wait(function() return #ft_t2.preview_calls >= 1 end, 1000)
+    keys("<Tab>")
+    support.wait(function() return h_t2.get_target().source == "ssh" end, 1000)
+    support.eq(h_t2.get_target().host, "HostB", "Tab switched to same-pane ssh target")
+    support.truthy(h_t2.get_border_text().top:find("HostB", 1, true) ~= nil,
+      "border shows temporary host")
+    keys("<CR>")
+    support.wait(function() return #fd_t2.requests == 1 end, 1000)
+    support.eq(fd_t2.requests[1].opts.target.host, "HostB", "temporary target dispatched")
+    support.eq(fd_t2.requests[1].opts.target.source, "ssh", "temporary source dispatched")
+    fd_t2.respond(1, { ok = true, status = "submitted" })
+    support.wait(function() return not h_t2.is_alive() end, 1000)
+    local h_t2b = open_remote({
+      text = "default restored", target = tmux_cand, target_mod = make_fake_target({ tmux_cand, ssh_cand }),
+      dispatch = make_fake_dispatch(),
+    })
+    focus(h_t2b)
+    support.truthy(h_t2b.get_border_text().top:find("HostB", 1, true) == nil,
+      "next confirm restores default target, not temporary selection")
+    close_if_alive(h_t2b)
+
+    -- Scenario T3: Clear after an old popup was opened revokes authorization; old popup cannot send.
+    support.configure({
+      output = {
+        cmux = { enabled = false, dispatch_timeout_ms = 300 },
+        tmux = { enabled = true, local_enabled = true, hosts = {}, dispatch_timeout_ms = 300 },
+      },
+    })
+    target_mod.reset()
+    real_dispatch.reset()
+    local tab_clear = vim.api.nvim_get_current_tabpage()
+    assert(target_mod.bind(tab_clear, tmux_cand))
+    local snap_clear = assert(target_mod.snapshot(tab_clear))
+    target_mod.clear(tab_clear)
+    support.eq(target_mod.get(tab_clear), nil, "Clear removed binding")
+    support.eq(target_mod.is_authorized(tab_clear, snap_clear.auth_id), false,
+      "Clear revoked unsubmitted authorization")
+    local ft_t3 = make_fake_target({ tmux_cand })
+    ft_t3.preview_override = function(t)
+      return {
+        status = "ok", visible = false, background = true, reason = "detached",
+        flashed = false, label = t.label, target = vim.deepcopy(t),
+      }
+    end
+    local clear_events = { results = {} }
+    local h_t3 = require("s2t.ui.nui.confirm").open({
+      text = "stale popup text",
+      enter = true,
+      deps = { target = ft_t3, dispatch = real_dispatch },
+      remote = {
+        target = snap_clear,
+        tabpage = tab_clear,
+        on_result = function(result) table.insert(clear_events.results, result) end,
+      },
+    })
+    focus(h_t3)
+    support.wait(function() return h_t3.get_target_info() ~= nil end, 1000)
+    keys("<CR>")
+    support.wait(function() return h_t3.get_state() == "failed" end, 1500)
+    support.eq(real_dispatch.get_inflight(tmux_cand), nil, "no inflight request after clear")
+    support.eq(h_t3.get_buf_text(), "stale popup text", "stale popup keeps body after clear rejection")
+    support.eq(vim.api.nvim_get_option_value("modifiable", { buf = h_t3.bufnr }), true,
+      "stale popup remains editable")
+    support.truthy(#clear_events.results >= 1, "stale popup reported failed result")
+    support.eq(clear_events.results[#clear_events.results].code, "authorization_revoked",
+      "stale popup rejected with authorization_revoked")
+    close_if_alive(h_t3)
+    target_mod.reset()
+    real_dispatch.reset()
+    support.configure({
+      output = {
+        cmux = { enabled = false, dispatch_timeout_ms = 300 },
+        tmux = { enabled = false, local_enabled = true, hosts = {}, dispatch_timeout_ms = 300 },
+      },
+    })
   end, debug.traceback)
   restore_notify()
   if not ok then

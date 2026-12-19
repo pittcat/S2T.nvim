@@ -84,6 +84,48 @@ local function stop_timer(timer)
   end
 end
 
+local function sanitize_text(value)
+  if type(value) ~= "string" then
+    return ""
+  end
+  local cleaned = value:gsub("[%c]", " "):gsub("%s+", " ")
+  return vim.trim(cleaned)
+end
+
+local function target_source(target)
+  if type(target) ~= "table" then
+    return "cmux"
+  end
+  if target.source == "tmux" or target.source == "ssh" then
+    return target.source
+  end
+  if type(target.location) == "table" and target.location.type == "tmux" then
+    return target.host and "ssh" or "tmux"
+  end
+  return "cmux"
+end
+
+local function target_identity_key(target)
+  if type(target) ~= "table" then
+    return "?"
+  end
+  local source = target_source(target)
+  if source == "cmux" then
+    return table.concat({
+      "cmux", tostring(target.workspace_id or ""), tostring(target.surface_id or ""),
+      tostring(target.session_id or ""), tostring(target.agent or target.kind or ""),
+      tostring(target.generation or ""),
+    }, "|")
+  end
+  local loc = type(target.location) == "table" and target.location or {}
+  return table.concat({
+    source, tostring(target.host or "local"), tostring(loc.socket or ""),
+    tostring(loc.server_pid or ""), tostring(loc.server_start or ""),
+    tostring(loc.pane_id or target.pane_id or ""), tostring(target.session_id or ""),
+    tostring(target.agent or target.kind or ""), tostring(target.generation or ""),
+  }, "|")
+end
+
 ---@param opts table
 function M.open(opts)
   opts = opts or {}
@@ -252,13 +294,30 @@ function M._open_remote(opts, remote)
   end
 
   local function target_summary(target)
-    local base = label_for(target)
+    local base = sanitize_text(label_for(target))
     if type(target) ~= "table" then
       return base
     end
-    local agent = target.agent or target.kind
+    local source = target_source(target)
     local parts = { base }
-    if type(agent) == "string" and agent ~= "" then
+    if source ~= "cmux" then
+      local host = sanitize_text(target.host_label or target.host or "本机")
+      if host ~= "" and not base:find(host, 1, true) then
+        table.insert(parts, 1, host)
+      end
+      local loc = type(target.terminal) == "table" and target.terminal or nil
+      if loc then
+        local location = sanitize_text(string.format("%s:%s.%s",
+          tostring(loc.session or target.session_name or "?"),
+          tostring(loc.window or target.window_name or "?"),
+          tostring(loc.pane or target.pane_id or "?")))
+        if location ~= "" and not base:find(location, 1, true) then
+          table.insert(parts, location)
+        end
+      end
+    end
+    local agent = sanitize_text(target.agent or target.kind)
+    if agent ~= "" then
       parts[#parts + 1] = agent
     end
     local sid = short_session(target.session_id)
@@ -306,6 +365,14 @@ function M._open_remote(opts, remote)
       return " [闪烁失败：" .. tostring(info.flash_error or info.reason or "flash_failed") .. "]"
     elseif info.visible then
       return " [可见]"
+    elseif info.background or info.reason then
+      local label = {
+        detached = "已分离",
+        window_background = "后台窗口",
+        pane_background = "后台窗格",
+      }
+      local reason = tostring(info.reason or "background")
+      return " [后台：" .. (label[reason] or cmux_mod.hidden_reason_text(reason)) .. "]"
     end
     return ""
   end
@@ -392,6 +459,18 @@ function M._open_remote(opts, remote)
   end
 
   local function notify_preview_failure(res)
+    if res.background and res.status == "ok" then
+      if res.reason and res.reason ~= "" then
+        local reason = tostring(res.reason)
+        local reason_label = ({
+          detached = "已分离",
+          window_background = "后台窗口",
+          pane_background = "后台窗格",
+        })[reason] or cmux_mod.hidden_reason_text(reason)
+        notify.info(string.format("目标在后台（%s）：%s", reason_label, sanitize_text(label_for(selected_target))))
+      end
+      return
+    end
     if res.status == "hidden" then
       notify.warn(string.format("目标不可见：%s（%s）", label_for(selected_target),
         cmux_mod.hidden_reason_text(res.reason)))
@@ -530,8 +609,9 @@ function M._open_remote(opts, remote)
       return
     end
     local idx = 0
+    local selected_key = target_identity_key(selected_target)
     for i, c in ipairs(candidates) do
-      if c.surface_id == selected_target.surface_id then
+      if target_identity_key(c) == selected_key then
         idx = i
         break
       end
@@ -602,7 +682,9 @@ function M._open_remote(opts, remote)
         target_info.reason or target_info.status) .. "；请复制或重选目标")
       return
     end
-    if target_info and (target_info.status == "hidden" or target_info.visible == false) then
+    local action_source = target_source(selected_target)
+    if action_source == "cmux" and target_info
+      and (target_info.status == "hidden" or target_info.visible == false) then
       local reason_text = cmux_mod.hidden_reason_text(target_info.reason or "hidden")
       finish_failure("目标不可见：" .. reason_text)
       notify.error("S2T 目标不可见，未写入：" .. reason_text .. "；正文已保留，请切换工作区、按 f 重试预览或重选目标")
@@ -756,6 +838,16 @@ function M._open_remote(opts, remote)
           finish_failure("动作不可用：" .. why)
           notify.error("S2T 目标当前不支持该动作，已停止发送：" .. why .. "；正文已保留")
           return
+        end
+        if rv.target then
+          for _, field in ipairs({ "label", "host", "host_label", "location", "terminal",
+            "session_name", "session_title", "window_name", "window_title",
+            "pane_id", "pane_tty", "attached", "visible", "hidden_reason", "window_index", "pane_index" }) do
+            if rv.target[field] ~= nil then
+              selected_target[field] = vim.deepcopy(rv.target[field])
+              snapshot_target[field] = vim.deepcopy(rv.target[field])
+            end
+          end
         end
         if type(fresh_actions) == "table" then
           selected_target.actions = vim.deepcopy(fresh_actions)

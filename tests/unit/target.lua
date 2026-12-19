@@ -603,6 +603,8 @@ local ok_cmds, cmds_err = xpcall(function()
   support.truthy(doctor_out:find("S2T.nvim Doctor", 1, true) ~= nil, "Doctor report visible with ui.notify=false")
   support.truthy(doctor_out:find("接收端状态", 1, true) ~= nil, "Doctor shows receiver state")
   support.truthy(doctor_out:find("下一步", 1, true) ~= nil, "Doctor shows next step")
+  support.truthy(doctor_out:find("tmux 集成", 1, true) ~= nil, "Doctor shows tmux provider state")
+  support.truthy(doctor_out:find("Hub 能力", 1, true) ~= nil, "Doctor shows hub capability/tmux support")
   support.truthy(doctor_out:find(secret_control, 1, true) == nil, "Doctor does not print control secret")
   support.truthy(doctor_out:find(secret_bootstrap, 1, true) == nil, "Doctor does not print bootstrap secret")
   support.truthy(#doctor_calls >= 1 and doctor_calls[1].history == true, "Doctor output visible in messages")
@@ -1010,3 +1012,127 @@ end
 target.reset()
 support.configure({ output = { cmux = { enabled = false, cli = fixture_cli, dispatch_timeout_ms = 300 } } })
 print("PASS target unit suite (provider routing)")
+
+-- 13. U3 picker: multi-provider rows, sanitized titles, stable identity keys, narrow layout,
+-- bound marker across same pane id on different hosts.
+local rm_picker = require("s2t.output.receiver_manager")
+local orig_ensure_picker = rm_picker.ensure_ready
+local orig_list_picker = target.list_candidates
+local had_fzf_picker = package.loaded["fzf-lua"]
+support.configure({
+  output = {
+    cmux = { enabled = false, dispatch_timeout_ms = 300 },
+    tmux = { enabled = true, local_enabled = true, hosts = { { ssh = "HostB" } }, dispatch_timeout_ms = 300 },
+  },
+})
+rm_picker.ensure_ready = function(opts, cb)
+  if type(opts) == "function" then cb = opts end
+  vim.schedule(function() cb({ ok = true, verified = true }) end)
+end
+local picker_local = {
+  source = "tmux", host_label = "本机",
+  location = { type = "tmux", pane_id = "%3", tmux_session_id = "$1", window_id = "@2",
+    pane_tty = "/dev/ttys003", socket = "/tmp/tmux-501/default", server_pid = 4242,
+    server_start = "Mon Dec 19 10:00:00 2026" },
+  pane_id = "%3", session_name = "work\r\nname", window_name = "claude\7title",
+  agent = "claude", session_id = "sess-local", generation = 5, label = "bad\nlabel",
+  visible = false, attached = false, reason = "detached",
+}
+local picker_ssh = {
+  source = "ssh", host = "HostB", host_label = "HostB",
+  location = { type = "tmux", pane_id = "%3", tmux_session_id = "$1", window_id = "@2",
+    pane_tty = "/dev/pts/4", socket = "/tmp/tmux-1000/default", server_pid = 5555,
+    server_start = "Mon Dec 19 10:01:00 2026" },
+  pane_id = "%3", session_name = "remote", window_name = "claude",
+  agent = "claude", session_id = "sess-ssh", generation = 9, label = "HostB label",
+  visible = true, attached = true,
+}
+target.list_candidates = function(opts, cb)
+  vim.schedule(function()
+    cb({ ok = true, candidates = { vim.deepcopy(picker_local), vim.deepcopy(picker_ssh) } })
+  end)
+end
+local captured = nil
+package.loaded["fzf-lua"] = {
+  fzf_exec = function(lines, opts)
+    captured = { lines = lines, opts = opts }
+  end,
+}
+local function show_and_capture()
+  captured = nil
+  require("s2t.ui.fzf.targets").show()
+  support.wait(function() return captured ~= nil end, 1500)
+  return captured
+end
+local prev_columns = vim.o.columns
+vim.o.columns = 140
+local first = show_and_capture()
+vim.o.columns = prev_columns
+support.eq(#first.lines, 2, "picker lists both same-pane candidates")
+local keys_seen = {}
+for _, line in ipairs(first.lines) do
+  local key, display = line:match("^([^\t]+)\t(.*)$")
+  support.truthy(key ~= nil and display ~= nil, "picker line has stable key and display")
+  keys_seen[key] = display
+  support.truthy(display:find("[%c]") == nil, "picker display has no control characters")
+end
+support.eq(vim.tbl_count(keys_seen), 2, "same pane ids on different hosts have distinct keys")
+local local_line, ssh_line = nil, nil
+for _, line in ipairs(first.lines) do
+  local _, display = line:match("^([^\t]+)\t(.*)$")
+  if display:find("本机", 1, true) then local_line = line; end
+  if display:find("HostB", 1, true) then ssh_line = line; end
+end
+support.truthy(local_line ~= nil and ssh_line ~= nil, "both provider rows present")
+local local_display = local_line:match("\t(.*)$")
+support.truthy(local_display:find("%3", 1, true) ~= nil, "local row shows short pane id")
+support.truthy(local_display:find("claude", 1, true) ~= nil, "local row shows client")
+support.truthy(local_display:find("work", 1, true) ~= nil, "local row sanitized title retained")
+support.truthy(local_display:find("后台", 1, true) ~= nil or local_display:find("已分离", 1, true) ~= nil
+  or local_display:find("detached", 1, true) ~= nil or local_display:find("隐藏", 1, true) ~= nil,
+  "background target marked")
+local preview_text = first.opts.preview({ local_line })
+support.truthy(preview_text:find("主机", 1, true) ~= nil, "preview shows host label")
+support.truthy(preview_text:find("终端位置", 1, true) ~= nil, "preview shows terminal position")
+support.truthy(preview_text:find("客户端", 1, true) ~= nil, "preview shows client")
+support.truthy((preview_text:gsub("\n", "")):find("[%c]") == nil, "preview text sanitized")
+
+-- Narrow window prioritizes host and short id.
+local saved_columns = vim.o.columns
+vim.o.columns = 60
+local narrow = show_and_capture()
+vim.o.columns = saved_columns
+for _, line in ipairs(narrow.lines) do
+  local display = line:match("\t(.*)$")
+  support.truthy(display:find("%3", 1, true) ~= nil, "narrow row shows short id")
+  support.truthy(display:find("本机", 1, true) ~= nil or display:find("HostB", 1, true) ~= nil,
+    "narrow row shows host")
+  support.truthy(display:find("[%c]") == nil, "narrow row sanitized")
+end
+
+-- Selecting the ssh row binds HostB even though both rows share pane %3; bound marker follows identity key.
+first.opts.actions["default"]({ ssh_line })
+support.wait(function() return target.get() ~= nil end, 1000)
+support.eq(target.get().source, "ssh", "picker bound ssh candidate")
+support.eq(target.get().host, "HostB", "picker bound correct host for duplicate pane id")
+local after_bind = show_and_capture()
+for _, line in ipairs(after_bind.lines) do
+  local _, display = line:match("^([^\t]+)\t(.*)$")
+  if display:find("HostB", 1, true) then
+    support.truthy(display:find("●", 1, true) ~= nil, "bound marker on selected ssh row")
+  else
+    support.truthy(display:find("●", 1, true) == nil, "bound marker absent on same-pane local row")
+  end
+end
+
+rm_picker.ensure_ready = orig_ensure_picker
+target.list_candidates = orig_list_picker
+package.loaded["fzf-lua"] = had_fzf_picker
+target.reset()
+support.configure({
+  output = {
+    cmux = { enabled = false, dispatch_timeout_ms = 300 },
+    tmux = { enabled = false, local_enabled = true, hosts = {}, dispatch_timeout_ms = 300 },
+  },
+})
+print("PASS target unit suite (picker tmux rows)")

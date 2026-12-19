@@ -200,12 +200,32 @@ local function release_session_target(session)
   end
 end
 
+local function sanitize_label(value)
+  if type(value) ~= "string" then
+    return nil
+  end
+  return vim.trim((value:gsub("[%c]", " "):gsub("%s+", " ")))
+end
+
 local function target_label(target)
   if not target then
     return nil
   end
   if type(target.label) == "string" and target.label ~= "" then
-    return target.label
+    local cleaned = sanitize_label(target.label)
+    if cleaned ~= "" then
+      return cleaned
+    end
+  end
+  local source = target.source or ((type(target.location) == "table" and target.location.type == "tmux")
+    and (target.host and "ssh" or "tmux") or "cmux")
+  if source ~= "cmux" then
+    local host = sanitize_label(target.host_label or target.host or "本机") or "本机"
+    local loc = type(target.location) == "table" and target.location or {}
+    return string.format("%s · %s · %s · %s", host,
+      tostring(target.session_name or target.session_title or "?"),
+      tostring(target.window_name or target.window_title or "?"),
+      tostring(loc.pane_id or target.pane_id or "?"))
   end
   local ok, cmux = pcall(require, "s2t.output.cmux")
   if ok then

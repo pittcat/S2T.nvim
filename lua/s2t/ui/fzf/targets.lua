@@ -24,7 +24,9 @@ local function parse_line(line)
   if type(line) ~= "string" then
     return nil
   end
-  return line:match("^(%S+)\t")
+  -- Stable target keys may contain a localized server start string with
+  -- spaces; the tab is the field separator between key and display text.
+  return line:match("^([^\t]+)\t")
 end
 
 local function normalize_actions(raw)
@@ -42,6 +44,89 @@ local function normalize_actions(raw)
     end
   end
   return out
+end
+
+local function sanitize_text(value)
+  if type(value) ~= "string" then
+    return ""
+  end
+  local cleaned = value:gsub("[%c]", " "):gsub("%s+", " ")
+  return vim.trim(cleaned)
+end
+
+local function candidate_source(candidate)
+  if type(candidate) ~= "table" then
+    return "cmux"
+  end
+  if candidate.source == "tmux" or candidate.source == "ssh" then
+    return candidate.source
+  end
+  if type(candidate.location) == "table" and candidate.location.type == "tmux" then
+    return candidate.host and "ssh" or "tmux"
+  end
+  return "cmux"
+end
+
+local function target_identity_key(target)
+  if type(target) ~= "table" then
+    return "?"
+  end
+  local source = candidate_source(target)
+  if source == "cmux" then
+    return table.concat({
+      "cmux", tostring(target.workspace_id or ""), tostring(target.surface_id or ""),
+      tostring(target.session_id or ""), tostring(target.agent or target.kind or ""),
+      tostring(target.generation or ""),
+    }, "|")
+  end
+  local loc = type(target.location) == "table" and target.location or {}
+  return table.concat({
+    source, tostring(target.host or "local"), tostring(loc.socket or ""),
+    tostring(loc.server_pid or ""), tostring(loc.server_start or ""),
+    tostring(loc.pane_id or target.pane_id or ""), tostring(target.session_id or ""),
+    tostring(target.agent or target.kind or ""), tostring(target.generation or ""),
+  }, "|")
+end
+
+local function candidate_key(candidate)
+  return target_identity_key(candidate)
+end
+
+local function host_text(candidate)
+  local source = candidate_source(candidate)
+  if source == "cmux" then
+    return "cmux"
+  end
+  local host = candidate.host_label or candidate.host
+  if type(host) == "string" and host ~= "" then
+    return sanitize_text(host)
+  end
+  return "本机"
+end
+
+local function terminal_text(candidate)
+  if candidate_source(candidate) == "cmux" then
+    local ws = sanitize_text(candidate.workspace_title or "")
+    local title = sanitize_text(candidate.surface_title or "terminal")
+    if ws ~= "" then
+      return ws .. " · " .. title
+    end
+    return title
+  end
+  local loc = candidate.location or {}
+  local session = sanitize_text(candidate.session_name or candidate.session_title or "?")
+  local window = sanitize_text(candidate.window_name or candidate.window_title or "?")
+  local pane = sanitize_text(loc.pane_id or candidate.pane_id or "?")
+  return string.format("%s:%s.%s", session, window, pane)
+end
+
+local function reason_text(reason)
+  local map = {
+    detached = "已分离",
+    window_background = "后台窗口",
+    pane_background = "后台窗格",
+  }
+  return map[reason] or cmux.hidden_reason_text(reason)
 end
 
 local function actions_text(actions, capability_reason)
@@ -72,24 +157,28 @@ end
 
 local function short_surface_id(candidate)
   if type(candidate.short_id) == "string" and candidate.short_id ~= "" then
-    return candidate.short_id
+    return sanitize_text(candidate.short_id)
   end
-  if type(candidate.surface_id) ~= "string" then
-    return "?"
+  if type(candidate.surface_id) == "string" and candidate.surface_id ~= "" then
+    return candidate.surface_id:gsub("-", ""):lower():sub(1, 8)
   end
-  return candidate.surface_id:gsub("-", ""):lower():sub(1, 8)
+  local loc = type(candidate.location) == "table" and candidate.location or {}
+  if type(loc.pane_id) == "string" and loc.pane_id ~= "" then
+    return loc.pane_id
+  end
+  return "?"
 end
 
 local function state_badge(candidate)
   local delivery = candidate.delivery_status
   if delivery == "connected" then
     if candidate.visible == false then
-      return "隐藏: " .. cmux.hidden_reason_text(candidate.reason or "hidden")
+      return "隐藏: " .. reason_text(candidate.reason or "hidden")
     end
     return "可发送"
   end
   if delivery == "hidden" then
-    return "隐藏: " .. cmux.hidden_reason_text(candidate.delivery_reason or candidate.reason or "hidden")
+    return "隐藏: " .. reason_text(candidate.delivery_reason or candidate.reason or "hidden")
   end
   if delivery == "capability_blocked" then
     return "阻塞: " .. tostring(candidate.delivery_reason or candidate.capability_reason or "capability_blocked")
@@ -108,40 +197,70 @@ end
 
 local function candidate_line(candidate, ctx)
   ctx = ctx or {}
-  local agent = candidate.agent or candidate.kind
-  if type(agent) ~= "string" or agent == "" or agent == "unknown" then
+  local agent = sanitize_text(candidate.agent or candidate.kind or "")
+  if agent == "" or agent == "unknown" then
     agent = "?"
   end
-  local identity = agent .. " " .. short_surface_id(candidate)
-  if ctx.caller_workspace_id ~= nil and candidate.workspace_id ~= nil
-    and candidate.workspace_id ~= ctx.caller_workspace_id then
-    identity = tostring(candidate.workspace_title or "?") .. " · " .. identity
+  local source = candidate_source(candidate)
+  local host = host_text(candidate)
+  local short = short_surface_id(candidate)
+  local identity = agent .. " " .. short
+  if source == "cmux" then
+    if ctx.caller_workspace_id ~= nil and candidate.workspace_id ~= nil
+      and candidate.workspace_id ~= ctx.caller_workspace_id then
+      identity = sanitize_text(candidate.workspace_title or "?") .. " · " .. identity
+    end
+  else
+    identity = host .. " · " .. identity
   end
-  local title = candidate.surface_title
-  if type(title) ~= "string" or title == "" then
+  local title = source == "cmux" and sanitize_text(candidate.surface_title or "")
+    or terminal_text(candidate)
+  if title == "" then
     title = "terminal"
   end
-  local parts = { identity, title }
-  local badge = state_badge(candidate)
-  if badge then
-    parts[#parts + 1] = badge
+  local parts
+  if ctx.narrow then
+    -- Narrow windows prioritize host and short id over long titles.
+    parts = { host, agent, short }
+    local badge_narrow = state_badge(candidate)
+    if badge_narrow then
+      parts[#parts + 1] = sanitize_text(badge_narrow)
+    end
+  else
+    parts = { identity, title }
+    local badge = state_badge(candidate)
+    if badge then
+      parts[#parts + 1] = sanitize_text(badge)
+    end
+    if candidate.visible == false and candidate.reason
+      and not (badge and badge:find("^隐藏", 1, true) or badge and badge:find("后台", 1, true)) then
+      parts[#parts + 1] = "后台: " .. reason_text(candidate.reason)
+    end
   end
-  if candidate.visible == false and candidate.reason
-    and not (badge and badge:find("^隐藏", 1, true)) then
-    parts[#parts + 1] = "隐藏: " .. cmux.hidden_reason_text(candidate.reason)
+  local bound = false
+  if ctx.binding then
+    if ctx.binding_key then
+      bound = ctx.binding_key == candidate_key(candidate)
+    else
+      bound = ctx.binding.surface_id ~= nil and ctx.binding.surface_id == candidate.surface_id
+    end
   end
-  local bound = ctx.binding and ctx.binding.surface_id == candidate.surface_id
   local prefix = bound and "● " or ""
-  return string.format("%s\t%s%s", candidate.surface_id, prefix, table.concat(parts, " · "))
+  return string.format("%s\t%s%s", candidate_key(candidate), prefix,
+    table.concat(parts, " · "))
 end
 
 local function candidate_preview(candidate)
+  local source = candidate_source(candidate)
   local lines = {
-    "客户端: " .. tostring(candidate.agent or "unknown"),
-    "工作区: " .. tostring(candidate.workspace_title or ""),
-    "终端: " .. tostring(candidate.surface_title or ""),
-    "短标识: " .. tostring(candidate.short_id or ""),
-    "类型: " .. tostring(candidate.agent or "unknown"),
+    "主机: " .. host_text(candidate),
+    "来源: " .. source,
+    "终端位置: " .. terminal_text(candidate),
+    "客户端: " .. (sanitize_text(candidate.agent or "") ~= "" and sanitize_text(candidate.agent) or "unknown"),
+    "工作区: " .. sanitize_text(candidate.workspace_title or ""),
+    "终端: " .. sanitize_text(candidate.surface_title or ""),
+    "短标识: " .. short_surface_id(candidate),
+    "类型: " .. sanitize_text(candidate.agent or "unknown"),
     "会话短标识: " .. session_short(candidate.session_id),
   }
   if candidate.session_id then
@@ -161,8 +280,10 @@ local function candidate_preview(candidate)
   end
   if candidate.visible then
     lines[#lines + 1] = "可见性: 可见"
-  else
+  elseif source == "cmux" then
     lines[#lines + 1] = "可见性: 隐藏（" .. cmux.hidden_reason_text(candidate.reason) .. "）"
+  else
+    lines[#lines + 1] = "可见性: 后台（" .. reason_text(candidate.reason or "detached") .. "）"
   end
   if candidate.delivery_status then
     lines[#lines + 1] = "接收状态: " .. tostring(candidate.delivery_status_text or candidate.delivery_status)
@@ -185,8 +306,9 @@ local function candidate_preview(candidate)
 end
 
 function M.show()
-  if not cmux.is_enabled() then
-    local msg = "cmux integration is disabled (output.cmux.enabled=false)"
+  local providers = target.providers()
+  if not providers.any then
+    local msg = "target integration is disabled (output.cmux.enabled=false, output.tmux.enabled=false)"
     echo_lines({ msg })
     notify.info(msg)
     return
@@ -203,30 +325,34 @@ function M.show()
   local function open_target_list()
     target.list_candidates({ tabpage = origin_tab }, function(res)
       if not res.ok then
-        local msg = "Failed to read cmux targets: " .. tostring(res.error or "unknown")
+        local msg = "Failed to read targets: " .. tostring(res.error or "unknown")
         echo_lines({ msg })
         notify.error(msg)
         return
       end
       local candidates = res.candidates or {}
       if #candidates == 0 then
-        local msg = "No Claude Code / Pi / OMP cmux targets found"
+        local msg = "No Claude Code / Pi / OMP targets found"
         echo_lines({ msg })
         notify.warn(msg)
         return
       end
       local by_id = {}
       local lines = {}
+      local binding = target.get(origin_tab)
       local line_ctx = {
-        binding = target.get(origin_tab),
+        binding = binding,
+        binding_key = binding and target_identity_key(binding) or nil,
         caller_workspace_id = res.parsed and res.parsed.caller_workspace_id or nil,
+        narrow = vim.o.columns < 100,
       }
       for _, candidate in ipairs(candidates) do
-        by_id[candidate.surface_id] = candidate
+        local key = candidate_key(candidate)
+        by_id[key] = candidate
         lines[#lines + 1] = candidate_line(candidate, line_ctx)
       end
       if #lines == 0 then
-        local msg = "No Claude Code / Pi / OMP cmux targets found"
+        local msg = "No Claude Code / Pi / OMP targets found"
         echo_lines({ msg })
         notify.warn(msg)
         return
@@ -239,8 +365,8 @@ function M.show()
         ["--no-multi"] = true,
       },
       preview = function(selected)
-        local sid = parse_line(selected and selected[1])
-        local candidate = sid and by_id[sid]
+        local key = parse_line(selected and selected[1])
+        local candidate = key and by_id[key]
         if not candidate then
           return "No target"
         end
@@ -248,8 +374,8 @@ function M.show()
       end,
       actions = {
         ["default"] = function(selected)
-          local sid = parse_line(selected and selected[1])
-          local candidate = sid and by_id[sid]
+          local key = parse_line(selected and selected[1])
+          local candidate = key and by_id[key]
           if not candidate then
             return
           end
@@ -285,10 +411,15 @@ function M.show()
             return
           end
           local suffix = ""
-          if not candidate.visible then
-            suffix = string.format(" [隐藏：%s]", cmux.hidden_reason_text(candidate.reason))
+          if candidate_source(candidate) == "cmux" then
+            if not candidate.visible then
+              suffix = string.format(" [隐藏：%s]", cmux.hidden_reason_text(candidate.reason))
+            end
+          elseif not candidate.visible then
+            suffix = string.format(" [后台：%s]", reason_text(candidate.reason or "detached"))
           end
-          local msg = "Bound cmux target: " .. bound.label .. suffix
+          local prefix = candidate_source(candidate) == "cmux" and "Bound cmux target: " or "Bound target: "
+          local msg = prefix .. sanitize_text(bound.label) .. suffix
           echo_lines({ msg })
           notify.info(msg)
           end,
@@ -320,6 +451,11 @@ function M.show()
         notify.warn("Claude 接收插件自动刷新失败：" .. tostring(res.error or "unknown_error"))
       end
     end)
+  end
+
+  if not providers.local_hub then
+    open_target_list()
+    return
   end
 
   receiver_manager.ensure_ready({}, function(ready)
@@ -376,52 +512,99 @@ function M.show()
 end
 
 local function info_report(binding, refreshed, inspect)
+  local source = candidate_source(binding)
   local visible = nil
-  local hidden_reason = nil
+  local background_reason = nil
   if refreshed then
     if refreshed.status == "ok" then
-      visible = true
+      if source == "cmux" then
+        visible = true
+      else
+        visible = refreshed.visible == true
+        if not visible then
+          background_reason = refreshed.reason or "detached"
+        end
+      end
     elseif refreshed.status == "hidden" then
       visible = false
-      hidden_reason = refreshed.reason
+      background_reason = refreshed.reason
     elseif refreshed.status == "unbound" then
-      return { "No cmux target bound for this tab" }
+      return { "No target bound for this tab" }
     end
   elseif binding then
     if binding.preview_status == "ok" then
-      visible = true
+      if source == "cmux" then
+        visible = true
+      else
+        visible = binding.visible ~= false
+        if not visible then
+          background_reason = binding.preview_reason
+        end
+      end
     elseif binding.preview_status == "hidden" then
       visible = false
-      hidden_reason = binding.preview_reason
+      background_reason = binding.preview_reason
     end
   end
   local merged = vim.deepcopy(binding or {})
   local readiness = receiver_manager.readiness_for_target(inspect or {}, merged)
-  local display = receiver_manager.display_readiness(readiness, {
-    visible = visible,
-    hidden_reason = hidden_reason or (binding and binding.preview_reason),
-  })
+  local display
+  if source == "cmux" or readiness.status ~= "connected" then
+    display = receiver_manager.display_readiness(readiness, {
+      visible = source == "cmux" and visible or true,
+      hidden_reason = background_reason or (binding and binding.preview_reason),
+    })
+  else
+    display = {
+      status = readiness.status,
+      status_text = receiver_manager.status_text(readiness.status),
+      reason = readiness.reason or "ok",
+      next_step = readiness.next_step or "可发送 Ctrl+S 填入 / Enter 提交",
+      receiver_status = readiness.status,
+      receiver_ready = readiness.receiver_ready == true,
+      actions = readiness.actions,
+      generation = readiness.generation,
+      capability_reason = readiness.capability_reason,
+    }
+  end
+  local visibility_line
+  if visible == true then
+    visibility_line = "可见"
+  elseif visible == false then
+    if source == "cmux" then
+      visibility_line = "隐藏（" .. cmux.hidden_reason_text(background_reason or "hidden") .. "）"
+    else
+      visibility_line = "后台（" .. reason_text(background_reason or "detached") .. "）"
+    end
+  else
+    visibility_line = "未刷新"
+  end
+  local host = host_text(binding or {})
+  local client = sanitize_text((binding and (binding.agent or binding.kind)) or "unknown")
   local lines = {
     "S2T 目标信息",
-    "标签: " .. tostring((refreshed and refreshed.label) or (binding and binding.label) or "-"),
-    "客户端: " .. tostring((binding and (binding.agent or binding.kind)) or "unknown"),
-    "Surface 短标识: " .. tostring((binding and binding.short_id) or "-"),
+    "标签: " .. sanitize_text((refreshed and refreshed.label) or (binding and binding.label) or "-"),
+    "主机: " .. host,
+    "来源: " .. source,
+    "终端位置: " .. terminal_text(binding or {}),
+    "客户端: " .. client,
+    "Surface 短标识: " .. short_surface_id(binding or {}),
     "会话短标识: " .. session_short(binding and binding.session_id),
     "注册代次: " .. tostring((binding and binding.generation) or "-"),
     "可用动作: " .. actions_text(binding and binding.actions, binding and binding.capability_reason),
-    "可见性: " .. (visible == true and "可见" or (visible == false and ("隐藏（" .. cmux.hidden_reason_text(hidden_reason or "hidden") .. "）") or "未刷新")),
+    "可见性: " .. visibility_line,
     "接收状态: " .. tostring(display.status_text) .. " [" .. tostring(display.status) .. "]",
   }
   if display.reason and display.reason ~= "ok" then
-    lines[#lines + 1] = "阻断原因: " .. tostring(display.reason)
+    lines[#lines + 1] = "阻断原因: " .. sanitize_text(tostring(display.reason))
   end
-  lines[#lines + 1] = "下一步: " .. tostring(display.next_step)
+  lines[#lines + 1] = "下一步: " .. sanitize_text(tostring(display.next_step))
   if inspect and inspect.health then
     local h = inspect.health
     lines[#lines + 1] = string.format("Hub: backend=%s protocol=%s port=%s managed=%s draining=%s",
       tostring(h.backend), tostring(h.protocol), tostring(h.port), tostring(h.managed), tostring(h.draining))
   elseif inspect and inspect.next_step then
-    lines[#lines + 1] = "服务提示: " .. tostring(inspect.next_step)
+    lines[#lines + 1] = "服务提示: " .. sanitize_text(tostring(inspect.next_step))
   end
   return lines
 end
@@ -429,15 +612,16 @@ end
 function M.info(tabpage, opts)
   tabpage = tabpage or vim.api.nvim_get_current_tabpage()
   opts = opts or {}
-  if not cmux.is_enabled() then
-    local msg = "cmux integration is disabled (output.cmux.enabled=false)"
+  local providers = target.providers()
+  if not providers.any then
+    local msg = "target integration is disabled (output.cmux.enabled=false, output.tmux.enabled=false)"
     echo_lines({ msg })
     notify.info(msg)
     return
   end
   local binding = target.get(tabpage)
   if not binding then
-    local msg = "No cmux target bound for this tab"
+    local msg = "No target bound for this tab"
     echo_lines({ msg })
     notify.info(msg)
     return
@@ -474,18 +658,22 @@ end
 
 function M.clear(tabpage)
   tabpage = tabpage or vim.api.nvim_get_current_tabpage()
-  if not cmux.is_enabled() then
-    local msg = "cmux integration is disabled (output.cmux.enabled=false)"
+  local providers = target.providers()
+  if not providers.any then
+    local msg = "target integration is disabled (output.cmux.enabled=false, output.tmux.enabled=false)"
     echo_lines({ msg })
     notify.info(msg)
     return
   end
+  local existing = target.get(tabpage)
+  local source = candidate_source(existing or {})
   local had = target.clear(tabpage)
   local msg
   if had then
-    msg = "Cleared cmux target binding for this tab"
+    msg = source == "cmux" and "Cleared cmux target binding for this tab"
+      or "Cleared target binding for this tab"
   else
-    msg = "No cmux target bound for this tab"
+    msg = "No target bound for this tab"
   end
   echo_lines({ msg })
   notify.info(msg)
