@@ -46,6 +46,7 @@ let submitMode = 'plugin';
 let submitDropReason = 'prompt dropped by hook';
 
 const host = {
+  env: { get: async (name) => process.env[name] },
   http: {
     fetch: async (url, opts = {}) => {
       log('fetch', {

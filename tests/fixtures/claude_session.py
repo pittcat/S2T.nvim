@@ -302,7 +302,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--protocol", choices=["auto", "legacy", "v2"], default="v2")
     parser.add_argument("--bootstrap-token", default="")
     parser.add_argument("--control-token", default="")
-    parser.add_argument("--template-version", default="0.4.0")
+    parser.add_argument("--template-version", default="0.4.1")
     parser.add_argument("--protocol-version", default="2")
     parser.add_argument("--sessions-dir", required=True)
     parser.add_argument("--session-id", required=True)

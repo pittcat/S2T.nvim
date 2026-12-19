@@ -170,7 +170,7 @@ class Agent:
             "--url", hub.url,
             "--protocol", protocol,
             "--bootstrap-token", hub.state["bootstrap_token"],
-            "--template-version", hub.state.get("plugin_template_version", "0.4.0"),
+            "--template-version", hub.state.get("plugin_template_version", "0.4.1"),
             "--sessions-dir", str(hub.sessions_dir),
             "--session-id", session_id,
             "--surface-id", surface_id,
@@ -800,7 +800,7 @@ class TmuxAgent:
             "--url", hub.url,
             "--protocol", "v2",
             "--bootstrap-token", hub.state["bootstrap_token"],
-            "--template-version", hub.state.get("plugin_template_version", "0.4.0"),
+            "--template-version", hub.state.get("plugin_template_version", "0.4.1"),
             "--sessions-dir", str(hub.sessions_dir),
             "--session-id", session_id,
             "--surface-id", "tmux-dummy-surface",
@@ -1537,7 +1537,7 @@ def test_go_binary_metadata(go_binary: str) -> None:
     assert proc.returncode == 0
     info = json.loads(proc.stdout.strip().splitlines()[-1])
     assert info.get("ok") is True and info.get("backend") == "go" and info.get("protocol") == 2
-    assert info.get("template_version") == "0.4.0", info
+    assert info.get("template_version") == "0.4.1", info
     assert info.get("agent_extension_version") == "1.2.0", info
 
 

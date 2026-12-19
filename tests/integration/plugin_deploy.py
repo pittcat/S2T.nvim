@@ -20,7 +20,7 @@ args = sys.argv[1:]
 if args and args[0] == "version":
     print(json.dumps({
         "ok": True, "backend": "go", "protocol": 2, "version": "2.1.0",
-        "template_version": "0.4.0", "agent_extension_version": "1.2.0",
+        "template_version": "0.4.1", "agent_extension_version": "1.2.0",
     }))
     raise SystemExit(0)
 if not args or args[0] != "setup-agent":
@@ -229,7 +229,7 @@ raise SystemExit(0)
                             "--constants-json"], capture_output=True, text=True, timeout=10)
     assert cproc.returncode == 0, (cproc.stdout, cproc.stderr)
     constants = json.loads(cproc.stdout.strip().splitlines()[-1])
-    assert constants["ok"] is True and constants["template_version"] == "0.4.0", constants
+    assert constants["ok"] is True and constants["template_version"] == "0.4.1", constants
     assert constants["extension_version"], constants
 
 

@@ -11,16 +11,27 @@ const PROTOCOL_VERSION = '2'
 
 // Report the terminal location over the signed registration channel. For tmux
 // sessions the hub re-verifies the pane TTY, foreground process group and
-// process ancestry itself; these env values are only locators.
+// process ancestry itself; these env values are only locators. Real Claude
+// Code function-hook workers run without Node globals, so TMUX/TMUX_PANE are
+// read through $.env.get (literal names) at the session.start call site; the
+// Node test harness path falls back to process.env.
+let tmuxEnvRaw = null
+let tmuxPaneRaw = null
+
+function parseTmuxLocation(tmuxValue, paneValue) {
+  if (typeof tmuxValue !== 'string' || typeof paneValue !== 'string') return null
+  const parts = tmuxValue.split(',')
+  const serverPid = parts.length >= 2 ? Number(parts[1]) : 0
+  if (!parts[0] || !(serverPid > 0) || !/^%\d+$/.test(paneValue)) return null
+  return { type: 'tmux', pane_id: paneValue, socket: parts[0], server_pid: serverPid }
+}
+
 function detectTmuxLocation() {
   try {
+    const fromHost = parseTmuxLocation(tmuxEnvRaw, tmuxPaneRaw)
+    if (fromHost) return fromHost
     const env = (typeof process !== 'undefined' && process && process.env) ? process.env : {}
-    if (!env.TMUX || !env.TMUX_PANE) return null
-    const parts = String(env.TMUX).split(',')
-    const serverPid = parts.length >= 2 ? Number(parts[1]) : 0
-    const paneId = String(env.TMUX_PANE)
-    if (!parts[0] || !(serverPid > 0) || !/^%\d+$/.test(paneId)) return null
-    return { type: 'tmux', pane_id: paneId, socket: parts[0], server_pid: serverPid }
+    return parseTmuxLocation(env.TMUX, env.TMUX_PANE)
   } catch (err) {
     return null
   }
@@ -186,6 +197,16 @@ export const register = on => {
   })
 
   on('session.start', async ($, e, next) => {
+      tmuxEnvRaw = null
+      tmuxPaneRaw = null
+      try {
+        const hostTmux = await $.env.get('TMUX')
+        const hostPane = await $.env.get('TMUX_PANE')
+        if (typeof hostTmux === 'string') tmuxEnvRaw = hostTmux
+        if (typeof hostPane === 'string') tmuxPaneRaw = hostPane
+      } catch (err) {
+        // Test harness hosts without $.env fall back to process.env below.
+      }
       const fetchWithTimeout = async (path, payload, role, keyId, secret, timeoutMs) => {
         const rawBody = JSON.stringify(payload)
         const nonce = randomHex(16)

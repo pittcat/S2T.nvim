@@ -200,7 +200,7 @@ def test_real_helper_flow(tmp: Path) -> None:
         fakehub = SimpleNamespace(
             tmp=tmp, url=state.get("url") or f"http://127.0.0.1:{port}",
             state={"bootstrap_token": state["bootstrap_token"],
-                   "plugin_template_version": state.get("plugin_template_version", "0.4.0")},
+                   "plugin_template_version": state.get("plugin_template_version", "0.4.1")},
             sessions_dir=sessions_dir,
         )
         agent = hc.TmuxAgent(fakehub, "remote-helper-session")

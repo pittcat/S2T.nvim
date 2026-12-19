@@ -58,7 +58,8 @@ def wait_event(path: Path, name: str, count: int = 1, timeout: float = 5.0) -> l
 
 class Harness:
     def __init__(self, receiver: Path, sessions_dir: Path, tmp: Path, *,
-                 name: str = "h", cmux: bool = True, initial_draft: str = ""):
+                 name: str = "h", cmux: bool = True, initial_draft: str = "",
+                 env_extra: dict | None = None):
         self.tmp = tmp
         self.events_path = tmp / f"events-{name}.jsonl"
         self.ready_file = tmp / f"ready-{name}.json"
@@ -84,6 +85,8 @@ class Harness:
         # host pane as its location. Explicit tmux plugin tests set these back.
         env.pop("TMUX", None)
         env.pop("TMUX_PANE", None)
+        if env_extra:
+            env.update(env_extra)
         if cmux:
             env["CMUX_SURFACE_ID"] = surface
             env["CMUX_WORKSPACE_ID"] = workspace
@@ -409,6 +412,36 @@ def test_non_cmux_stops_retrying() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+
+
+def test_tmux_location_env_report() -> None:
+    hub = hc.HubProc("python")
+    tmp = Path(tempfile.mkdtemp(prefix="s2t-plugin-js-"))
+    harness = None
+    try:
+        receiver = hub.plugin_dir / "hooks" / "receiver.js"
+        harness = Harness(receiver, hub.sessions_dir, tmp, name="tmuxloc", cmux=False,
+                          env_extra={"TMUX": "/tmp/tmux-1000/default,4321,0", "TMUX_PANE": "%7"})
+        harness.wait_ready()
+
+        def register_body():
+            for ev in harness.fetches():
+                if ev.get("url", "").endswith("/register"):
+                    return json.loads(ev.get("body") or "{}")
+            return None
+        hc.wait_until(lambda: register_body() is not None, 3.0, msg="register fetch body")
+        body = register_body()
+        assert body.get("location") == {
+            "type": "tmux", "pane_id": "%7",
+            "socket": "/tmp/tmux-1000/default", "server_pid": 4321,
+        }, body
+    finally:
+        if harness:
+            harness.stop()
+        hub.cleanup()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser()
     parser.parse_args(argv)
@@ -420,6 +453,7 @@ def main(argv: list[str]) -> int:
         ("backoff_and_recovery", test_backoff_and_recovery),
         ("hung_server_timeout", test_hung_server_timeout),
         ("non_cmux_stops_retrying", test_non_cmux_stops_retrying),
+        ("tmux_location_env_report", test_tmux_location_env_report),
     ]
     failed = False
     for name, fn in tests:
