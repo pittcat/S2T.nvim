@@ -115,6 +115,34 @@ require("s2t").setup({
 nvim --headless -u tests/minimal_init.lua -l tests/run.lua
 ```
 
+## 本机与 SSH tmux 目标（默认关闭）
+
+设置 `output.tmux.enabled = true` 启用 tmux 目标（默认 `false`）。本机提供方由 `output.tmux.local_enabled` 控制（默认 `true`），默认使用用户默认 tmux server，也可用 `output.tmux.socket` 指定命名 socket 或绝对路径。SSH 主机必须显式配置为受信别名，不会自动扫描 SSH 配置：
+
+```lua
+output = {
+  cmux = { enabled = false },
+  tmux = {
+    enabled = true,
+    local_enabled = true,
+    socket = nil,             -- 可选：本机 socket 名或绝对路径
+    dispatch_timeout_ms = 5000,
+    hosts = {
+      { ssh = "Nuc", alias = "Nuc", socket = nil, dispatch_timeout_ms = 15000 },
+    },
+  },
+}
+```
+
+- `:S2TTarget` 并列列出 cmux、本机 tmux 全部窗口/窗格（含非当前窗口与 detached 会话）和已配置 SSH 主机窗格；嵌套会话只出现一次并优先 tmux 行。确认窗始终显示主机、终端位置、客户端与状态；`Tab` 仅临时改投本次请求，下一次恢复默认绑定；`f` 在可见窗格给定位提示、后台只显示位置，不 attach 也不抢焦点。`Clear`/关页会撤销未提交授权。
+- 投递只走 Receiver（禁止 `send-keys`、剪贴板或终端兜底），支持 Ctrl-S 只填入与普通模式 Enter 提交一次。Hub 在注册和发放正文前重查 pane TTY、前台进程组、进程祖先和 tmux server 启动代次；Shell 接管、客户端替换或 server 重建都会使旧目标失效。草稿/忙碌/能力不足/身份失效明确拒绝并保留正文；正文可能写出后若超时、断线或回执不匹配，一律按未知处理并锁定自动重试，需先核对接收端再编辑重发。
+- 本机 tmux 复用本地接收端 Hub 与状态文件；SSH 通过固定 OpenSSH 命令启动用户级 helper（`BatchMode=yes`、严格主机密钥、无 PTY、有长度上限的标准流 JSON 帧、按目的端隔离的连接复用）。代理先返回与请求关联的目标就绪帧，同一通道复核后才写正文；正文与密钥不进入 argv、日志或诊断。Python Hub 仅支持 Claude，并明确提示不支持 Pi/OMP；Pi/OMP 需 Go Hub 的 `multi_agent_v1`。Claude 的 tmux 位置上报依赖 Claude Code 2.1.348+ 的 function hooks（本机 2.1.353 已验证）。
+- 远端维护命令（可选带主机别名；否则从已配置主机选择）：
+  - `:S2TRemoteInstall [host]` 按目标系统/架构构建安装包（Go Hub 交叉编译），经 SSH 标准流传入私有临时目录，校验清单与哈希后暂存、切换、健康检查；失败自动恢复旧版本。
+  - `:S2TRemoteUpdate [host]` 执行同样的校验更新并保留接收端凭据与 `agent_secrets`；`:S2TRemoteDoctor [host]` 为只读诊断（系统、架构、Python、tmux、Hub、插件能力、是否需重启）；`:S2TRemoteUninstall [host]` 先撤销/停止仅由本安装管理的 Hub（不破坏其他客户端），只移除自有文件并保留状态文件与凭据。
+  - 校验失败、架构不兼容或目标路径非自有目录时，原安装保持不变。
+- `tests/e2e/tmux_voice.py` 支持回放（`--mode replay --audio-file` 经真实 Doubao ASR、真实 Neovim 确认窗与匹配回执，并读取会话记录核对独立用户消息增量）与真实麦克风（`--mode live` 说 hello）；`tests/e2e/voice_agents.py` 保留数字口令回归并可用 `--hello` 切换固定口令。
+
 ## 环境变量（可选）
 
 - `S2T_DOUBAO_API_KEY`（新版 REST API）

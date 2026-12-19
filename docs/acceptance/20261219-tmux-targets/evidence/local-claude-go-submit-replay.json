@@ -1,0 +1,35 @@
+{
+  "evidence_class": "REPLAY-ASR",
+  "round": "local-tmux-claude-go-submit",
+  "commit_at_run": "ea7eeb0",
+  "target": {
+    "source": "tmux",
+    "socket": "s2t-live",
+    "pane_id": "%1",
+    "session_id": "360f96e8-1065-4486-8109-c20e2c455eb4",
+    "client": "claude 2.1.353",
+    "hub_backend": "go",
+    "label": "本机 · claude-submit · cd · %1",
+    "visible": false,
+    "background_reason": "detached"
+  },
+  "audio": {"source": "replay TTS hello WAV", "asr_final_text": "Hello."},
+  "confirm": {
+    "border_top": " 待确认 | 本机 · claude-submit · cd · %1 · claude-submit:cd.%1 · claude · 360f96e8 ",
+    "border_bottom": " Enter 提交 | C-s 填入 | Tab 切换目标 | f 重闪 | y 复制 | p 润色 | q 取消 ",
+    "preconfirm_dispatch_count": 0
+  },
+  "action": "submit",
+  "duplicate_enter_result": "提交进行中，已屏蔽重复确认",
+  "receipt": {"ok": true, "status": "submitted", "definite": true, "request_id": "ded54292-c541-4122-855e-aa020fe49dd1", "action": "submit"},
+  "control_session": {
+    "session_id": "b64fa5bf-b295-41e2-b229-52cf8ebe58f1",
+    "pane_id": "%0",
+    "draft_before": "Hello.",
+    "draft_after": "Hello.",
+    "user_msgs_before": 0,
+    "user_msgs_after": 0
+  },
+  "target_user_msgs": {"before": 0, "after": 1, "content": "Hello."},
+  "result": "PASS"
+}

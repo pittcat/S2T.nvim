@@ -1,0 +1,28 @@
+{
+  "evidence_class": "REPLAY-ASR",
+  "round": "local-tmux-claude-go-fill",
+  "commit_at_run": "ea7eeb0",
+  "target": {
+    "source": "tmux",
+    "socket": "s2t-live",
+    "pane_id": "%0",
+    "session_id": "b64fa5bf-b295-41e2-b229-52cf8ebe58f1",
+    "client": "claude 2.1.353",
+    "hub_backend": "go",
+    "label": "本机 · claude-live · cd · %0",
+    "visible": false,
+    "background_reason": "detached"
+  },
+  "audio": {"source": "replay TTS hello WAV", "asr_final_text": "Hello."},
+  "confirm": {
+    "border_top": " 待确认 | 本机 · claude-live · cd · %0 · claude-live:cd.%0 · claude · b64fa5bf ",
+    "border_bottom": " Enter 提交 | C-s 填入 | Tab 切换目标 | f 重闪 | y 复制 | p 润色 | q 取消 ",
+    "preconfirm_dispatch_count": 0
+  },
+  "action": "fill",
+  "receipt": {"ok": true, "status": "filled", "definite": true, "request_id": "5e2d33ae-d304-4386-87df-0c4f2e38e264", "action": "fill"},
+  "target_user_msgs": {"before": 0, "after": 0},
+  "target_draft_after": "Hello.",
+  "note": "Second harness fill round with control session tracked: target user delta 0, control user delta 0, pre-confirm dispatch 0.",
+  "result": "PASS"
+}

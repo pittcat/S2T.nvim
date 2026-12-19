@@ -302,12 +302,21 @@ class AgentTuiLike:
     pass
 
 
-def write_tts(tmp: Path, code_digits: str) -> tuple[Path, str]:
-    cn = "".join(DIGITS_CN[int(d)] for d in code_digits)
-    phrase = f"测试代号{cn}。只回复确认。"
+def normalize_hello(text: str) -> str:
+    return (text or "").strip().rstrip(".!?。！？").strip().lower()
+
+
+def write_tts(tmp: Path, code_digits: str, hello_mode: bool = False) -> tuple[Path, str]:
+    if hello_mode:
+        phrase = "hello"
+        voice = "Samantha"
+    else:
+        cn = "".join(DIGITS_CN[int(d)] for d in code_digits)
+        phrase = f"测试代号{cn}。只回复确认。"
+        voice = "Tingting"
     aiff = tmp / "speech.aiff"
     wav = tmp / "speech.wav"
-    subprocess.run(["say", "-v", "Tingting", "-o", str(aiff), phrase], check=True, timeout=30)
+    subprocess.run(["say", "-v", voice, "-o", str(aiff), phrase], check=True, timeout=30)
     subprocess.run(["sox", str(aiff), "-b", "16", "-c", "1", "-r", "16000",
                     "-e", "signed-integer", str(wav)], check=True, timeout=30)
     return wav, phrase
@@ -463,7 +472,8 @@ def run_round(args, tmp: Path, hub: ae.Hub, agent: str, cli: str, agent_dir: Pat
 
     round_dir = tmp / f"round-{agent}-{action}-{token}"
     round_dir.mkdir(mode=0o700)
-    tts_wav, phrase = write_tts(round_dir, code_digits)
+    hello_mode = bool(getattr(args, "hello", False))
+    tts_wav, phrase = write_tts(round_dir, code_digits, hello_mode)
     workspace_id, surfaces, original_selected = create_cmux_workspace(round_dir, token)
     nvim_surface, target_surface, control_surface = surfaces
     skip_control = os.environ.get("S2T_VOICE_SKIP_CONTROL") == "1"
@@ -533,7 +543,12 @@ def run_round(args, tmp: Path, hub: ae.Hub, agent: str, cli: str, agent_dir: Pat
             if log_file.is_file():
                 print("S2T_LOG_TAIL:\n" + "\n".join(log_file.read_text(errors="replace").splitlines()[-30:]))
             raise
-        code = extract_code(final_text) or code_digits
+        if hello_mode:
+            if normalize_hello(final_text) != "hello":
+                raise AssertionError(f"ASR hello mismatch: {final_text!r}")
+            code = final_text.strip()
+        else:
+            code = extract_code(final_text) or code_digits
         wait_screen(nvim, code, 20.0)
         # Confirm popup is open; wait >=3s with no target/control delivery.
         time.sleep(3.0)
@@ -589,7 +604,11 @@ def run_round(args, tmp: Path, hub: ae.Hub, agent: str, cli: str, agent_dir: Pat
         focus_after = cmux_focus_snapshot()
         assert focus_after == focus_popup, f"focus changed: {focus_popup} -> {focus_after}"
         model_reply_seen = False
-        if action == "submit":
+        if action == "submit" and hello_mode:
+            # Hello mode replaces numeric-code and screen-frequency assertions;
+            # exact submitted prompt text is verified from the session record.
+            model_reply_seen = True
+        elif action == "submit":
             for _ in range(80):
                 screen = target_tui.capture()
                 if any(w in screen for w in ("确认", "OK", "OK.")):
@@ -636,6 +655,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--actions", nargs="+", default=["fill", "submit"], choices=["fill", "submit"])
     parser.add_argument("--pi-cli", default=os.environ.get("S2T_E2E_PI", shutil.which("pi")))
     parser.add_argument("--omp-cli", default=os.environ.get("S2T_E2E_OMP", shutil.which("omp")))
+    parser.add_argument("--hello", action="store_true",
+                        help="use the fixed hello acceptance utterance instead of a random numeric code")
     parser.add_argument("--skip-real", action="store_true")
     args = parser.parse_args(argv)
     if args.skip_real:

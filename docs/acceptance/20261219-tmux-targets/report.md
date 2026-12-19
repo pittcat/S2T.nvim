@@ -1,0 +1,152 @@
+# Local and SSH tmux Targets — Acceptance Report (20261219-tmux-targets)
+
+- **Run ID**: `20261219-tmux-targets`
+- **Date**: 2026-12-19 (Asia/Shanghai)
+- **Starting commit**: `0e13bd6e8138653571a0d39eeb60886cc00793db`
+- **Branch / remote**: `main` → `origin/main` (`https://github.com/pittcat/S2T.nvim`)
+- **Local host**: macOS 15.7.3 (arm64), tmux 3.6a, Python 3.14.7, Node v24.22.1, Go toolchain, sox 14.4.2, Claude Code 2.1.353, OMP 19.8.2, Pi CLI **not installed**, cmux CLI present.
+- **Remote test host**: SSH alias `Nuc` (`pittcat-NUC10i7FNH`, Linux x86_64, tmux 3.4, Python 3.12.7, Claude Code 2.1.347, Pi/OMP **not installed**, Node v20.16.0). Reachable with `BatchMode=yes` and existing host-key trust.
+- **Evidence class legend**: `LIVE-MIC` = physical microphone + real Doubao ASR; `REPLAY-ASR` = isolated recorder replays a fixed `hello` WAV through real Doubao ASR and real Neovim confirm window; `OFFLINE` = unit/integration/protocol fixtures; `SYNTHETIC` = synthetic TTS/simulated ASR or protocol simulator only. Only `LIVE-MIC`/`REPLAY-ASR` + real receiver/client observations are counted for live delivery rows; offline-only or simulated rows are never marked as live PASS.
+
+## 1. Delivery commits (each pushed and verified on origin/main)
+
+| Unit | Commit | Purpose |
+|---|---|---|
+| U1 | `5d738603405522ca1bea88dfee7e7ebc648b2412` | Provider routing/config/identity keys |
+| U2 | `4b665e64d72adf7c3166ca48c3fdb007677e10a9` | Local tmux provider + Python/Go hub tmux verification |
+| U3 | `ba5f2851b5016801281f35520d6041d1afb7598c` | Picker/confirm/doctor tmux host & background presentation |
+| U4 | `9a7801f1cef023f851fe7b6cea16d9562333af75` | SSH stdio helper transport + remote candidate/revalidate |
+| U5 | `3fcb41d55afb0a5de7c7ea23929b5bd46cb26185` | Remote lifecycle, package transfer, rollback, commands |
+| U6 | `0693e4896f4805171e58d9fd2a402a75ff555541` | Pi/OMP extension 1.2.0 + Go tmux multi-agent + Python explicit unsupported |
+| Fix U2 | `0298ae9ce4be4d9f75a1adf924e7afc25e621b72` | Claude real hook `$.env.get` tmux locator + plugin template 0.4.1 |
+| Fix U1 | `8478e6919c282ee25d57aa87cecb2352dcd65aeb` | `deep_merge` empty-map override regression (credentials/defaults) |
+| Fix U4 | `f162a4d0e5f1cd5380ebf349cfe7abed05c39cfc` | Short SSH ControlPath + timeout channel cancellation |
+| Fix U5 | `ea7eeb0a36c54a9065088153b188ccd0e0618c9f` | Find `~/.local/bin/claude` in non-interactive SSH installer |
+| U7 | appended in finalization note at bottom of this report | Acceptance harness/docs/evidence + final report |
+
+## 2. Offline, deployment, and remote lifecycle gates
+
+| Gate | Result | Evidence summary |
+|---|---|---|
+| Neovim headless suite `nvim --headless -u tests/minimal_init.lua -l tests/run.lua` | **PASS** | Final run after all fixes: all registered suites PASS; expected SKIPs only `cmux` offline probe (`S2T_CMUX_PROBE` unset) and live cmux (`S2T_CMUX_LIVE` unset). New/updated suites: target unit + provider routing + picker tmux rows; dispatch unit + tmux identity + boundary timeout; tmux unit; ssh integration (simulator faults, AE3, timeouts, real local lifecycle bootstrap); remote helper protocol/real-helper/lifecycle; hub contract Python & Go (`tmux_targets`, `tmux_multi_agent` on Go); plugin JS incl. host-env tmux location; plugin deploy incl. cross-build script/constants; agent extension TS/rendered/location; agent_extensions Lua incl. single-side uninstall; `go test -race ./...`. |
+| Go tests `cd receiver && go test ./...` | **PASS** | Includes tmux routing hooks, socket validation, capabilities advertisement, existing auth/concurrency/drain/race tests. |
+| Go hub build `./scripts/build-receiver-hub.sh` | **PASS** | Built local `bin/s2t-receiver-hub`; `version` reports `backend=go protocol=2 template_version=0.4.1 agent_extension_version=1.2.0 capabilities=[signed_auth,long_poll,drain,challenge,multi_agent_v1,tmux_v1]`. |
+| Local deploy `./scripts/install-receiver-plugins.sh` + `--verify-only` | **PASS with skip** | Claude plugin 0.4.1 installed/verified; OMP extension template 1.2.0 installed/verified; `pi` skipped `cli_missing` (local Pi CLI absent). Running managed Go hub restarted to 0.4.1/1.2.0 before verification. |
+| Remote install (real SSH `Nuc`) | **PASS (REAL-SSH)** | Cross-built linux/amd64 package digest `92abfc0d…a8a2e8e7`; streamed via bootstrap; installed private `0700/0600` files, ownership marker, state file, Claude plugin; returned `secrets_preserved=true`; evidence `evidence/remote-nuc-lifecycle.json`. |
+| Remote update (real SSH `Nuc`) | **PASS (REAL-SSH)** | Repeated update succeeded, same digest, `secrets_preserved=true`, old active dir cleaned; hub stayed healthy/on-demand. |
+| Remote doctor (real SSH `Nuc`) | **PASS (REAL-SSH, read-only)** | System linux/amd64, Python 3.12.7, tmux 3.4; installed=true, files_private=true, hub binary version 0.4.1/1.2.0, hub_state_present=true, hub_healthy=false (not running), claude_plugin=true, restart_required=false; no files modified. |
+| Remote uninstall (real SSH `Nuc`) | **PASS (REAL-SSH)** | Removed `claude_plugin`, `bin/s2t-remote.py`, `bin/claude_receiver_hub.py`, `bin/claude_plugin`, `bin/s2t-receiver-hub`; state file and control/bootstrap tokens preserved; managed hub shutdown; warnings empty. |
+| Remote update failure rollback | **PASS (OFFLINE)** | `tests/integration/remote_helper.py::lifecycle` simulates incompatible binary/tamper/non-owned/arch failures: old binary/hash/marker/secrets restored; real cross-host rollback injection not executed (see V10). |
+
+## 3. Acceptance matrix V1–V11
+
+Status rules: a row is PASS only when every listed combination/round has the required real delivery evidence. Missing clients/hosts/microphone evidence is BLOCKED; offline-only coverage is explicitly labelled and cannot turn a live row green.
+
+| ID | Evidence class | Combinations / rounds | Request correlation / receipt | A/B/C message deltas & drafts | Focus / visibility | Evidence | Status |
+|---|---|---|---|---|---|---|---|
+| V1 | REPLAY-ASR + OFFLINE | Local tmux Claude Go hub: fill + submit **PASS** (detached pane, real Doubao ASR → real Neovim confirm → real Claude TUI). Local tmux Claude Python hub: OFFLINE contract PASS only. cmux Claude Python/Go live: not run. SSH tmux Claude live: **BLOCKED** (remote Claude 2.1.347 did not load function-hook receiver module; candidate remained unregistered despite plugin installed). | Local fill request `5e2d33ae…` filled definite=true, second harness fill `a7acb204…` filled, submit `ded54292…` submitted definite=true; matched action/rid. | Local submit: target transcript user messages 0→1 (`Hello.`); control draft `Hello.` before/after and 0→0 user messages. Local fill: target users 0→0, draft `Hello.`; harness fill on existing target session: target 1→1, control transcript 0→0. | Detached panes visible=false (background allowed); confirm border showed host/terminal/client/state + 后台；no cmux focus path. | `evidence/local-claude-go-fill-replay.json`, `evidence/local-claude-go-submit-replay.json`, offline suite logs | **BLOCKED** (not all 6 groups/rounds executed) |
+| V2 | OFFLINE | Pi/OMP × cmux/local tmux/SSH tmux Go hub: offline contract `tmux_multi_agent` (Go real tmux Pi+OMP, fill/submit, cross-pane/agent/generation rejection, cross-agent result rejection) PASS; extension TS/Lua guards PASS. Live Pi/OMP: **BLOCKED** (local Pi CLI missing; local OMP 19.8.2 not exercised in live TUI; remote Pi/OMP absent). Python backend explicitly refuses Pi/OMP (`agent_backend_unsupported`) tested. | Offline real-tmux contract: pi fill `tmux-pi-fill` filled, omp submit `tmux-omp-submit` submitted; wrong-agent/wrong-pane/missing-generation requests rejected `target_mismatch`; cross-agent result token rejected. | Offline contract: pi delivered count 1, omp 0 then omp 1, pi unchanged; extension guards preserve draft/attachments/queue/dialog states. | Offline tmux panes same-named windows, separate panes; no live focus run. | Offline suite logs; `tests/integration/hub_contract.py`, `agent_extensions.ts/.lua` | **BLOCKED** |
+| V3 | REPLAY-ASR + OFFLINE | Local tmux Claude detached fill+submit **PASS** (both target panes had `visible=false`, reason `detached`; delivery succeeded). Local/ssh "other window" and SSH detached live rounds not run; cmux visibility rules covered by existing offline tests. | Same receipts as V1; detached target label/top border shows `后台（已分离）`/detached; no attach/flash command issued by tmux provider. | Local submit target 0→1 `Hello.`, control 0→0 and draft unchanged. | Background preview/provider did not attach or change focus; offline tmux unit asserts no focus-changing command. | V1 evidence files; `tests/unit/tmux.lua` | **BLOCKED** (only local detached Claude replay executed) |
+| V4 | OFFLINE | Nested cmux+tmux dedupe unit tests PASS (same session row prefers tmux, outer cmux suppressed); live cmux embedded tmux with two servers/hosts each `%3` + `f` hint not executed. | Offline candidate identity keys distinct for same pane `%3` on local vs HostA/HostB; preview hint uses `display-message` only. | No cross-target change assertions in unit tests. | Offline tests assert preview/status hint uses no select/attach/focus commands; live focus not measured. | `tests/unit/tmux.lua`, `tests/unit/target.lua` | **BLOCKED** (live cmux+tmux control not run) |
+| V5 | OFFLINE | Two-tab bindings, temp Tab target, Clear/close revocation and old-popup rejection PASS in NUI integration tests (real Neovim + NUI popup, mocked dispatch/target transports); live two-tab voice rounds not run. | Offline confirm test: temp Tab same-pane ssh target dispatched `HostB`, next confirm restored default; stale popup after Clear rejected `authorization_revoked` with body editable. | Offline assertions: default binding version unchanged; stale popup keeps body; no inflight request after Clear. | Offline real NUI focus/keymap tests PASS. | `tests/integration/confirm.lua`, `tests/unit/target.lua` | **BLOCKED** (offline only) |
+| V6 | OFFLINE | Draft/busy/queue/dialog/attachments protection for Pi/OMP extension PASS in TS tests; Claude plugin/hub draft/busy guards PASS in plugin JS/hub contract; live real-client two-action rejection matrix not executed. | Offline rejects: `draft_present`, `busy`, `capability_blocked`, `unsupported_action`; receipts matched and no false success. | Offline draft remains unchanged, no extra writes/messages; local control pane observed draft `Hello.` preserved across target submit (live correlated observation, not a rejection attempt on control). | Offline no focus change; live rejections not run. | Offline suite logs; local submit evidence control pane | **BLOCKED** (live rejection matrix not run) |
+| V7 | OFFLINE (real tmux contract) | Real tmux contract (both hubs) PASS: shell takeover after agent exit rejected, replacement session in same pane rejected old target and new target delivered once, server restart invalidated old generation, stale server PID rejected, spoofed registration rejected `pane_mismatch`; live recording rounds for AE2 not run. | Hub contract negative requests returned definite `target_unavailable`/`target_mismatch`/`pane_mismatch`; new session fill/submit matched its rid. | Contract: old target delivered 0; replacement delivered 1; shell pane received no text (`capture-pane` unchanged); old session events unchanged. | Tmux shell pane foreground/ancestry verified; no full live UI capture. | Offline suite `hub_contract.py` `tmux_targets`; `tests/unit/tmux.lua` | **BLOCKED** (real-tmux contract PASS, live recording round not run) |
+| V8 | OFFLINE (simulator) | Simulated SSH slow host timeout (120ms) with local tmux + fastHostA succeeded under 1.2s; slow host child cleaned; remote-only host routing distinct keys; no live two-SSH-host + offline-host run (only one Linux test host exists). | Simulated helper responses correlated by rid/host instance; cross-host same pane `%3` requests never cross-delivered. | Offline: HostA fill only in A messages, HostB submit only in B messages. | Local candidate remained selectable during slow-host timeout; focus not measured live. | `tests/integration/ssh.lua` | **BLOCKED** (offline simulator only; no second real SSH host) |
+| V9 | OFFLINE (simulator + helper) | Simulator fault injection PASS: host-key changed, helper missing, unreachable, garbage, oversize stdout, drop before ready, wrong rid, missing instance, not-ready, deliver reject — all definite failures with zero body written; drop receipt/mismatched receipt/delayed receipt after body → unknown lock, no auto replay, reviewed retry once; real helper protocol/lifecycle channel tests PASS locally. Real cross-host fault injection not executed. | Simulated receipts: wrong version/request id/rid → `receipt_mismatch` unknown; drop receipt → `receipt_lost` unknown. | Host message counts verified 0 for pre-ready faults, 1 for lost receipt, 1 for delayed receipt before reviewed retry, 2 after explicit retry. | Channel child processes cleaned on timeout; pids dir empty. | `tests/integration/ssh.lua`, `tests/integration/remote_helper.py` | **BLOCKED** (offline only) |
+| V10 | REAL-SSH + OFFLINE | Real Nuc: install, doctor, repeated update, uninstall **PASS** (see §2). Offline lifecycle tests: state secrets preservation, incompatible arch, tampered package, non-owned directory refusal, simulated switch failure rollback and old binary health PASS. Real failure-injection rollback on test host and a separate control host check not executed; local deploy verify PASS with `pi` CLI skip. | Lifecycle responses correlated by rid; rollback response `rolled_back=true`; uninstall removed only owned targets. | Credentials/agent_secrets unchanged (state tokens same, pi secret preserved in offline test); unrelated `other-tool` extension preserved; state file kept on uninstall. | N/A (file/service state); hub shutdown recorded true. | `evidence/remote-nuc-lifecycle.json`, `tests/integration/remote_helper.py`, `plugin_deploy.py` | **BLOCKED** (real rollback failure and separate control host not run) |
+| V11 | REPLAY-ASR | Disabled all target providers: real recording replay → real Doubao ASR (`Hello.`) → real Neovim local confirm; copy (`y`) yielded clipboard `Hello.` with source buffer unchanged; cancel (`q`) left buffer unchanged; Enter paste inserted `Hello.` at cursor (`IHello.NITIAL`); target snapshot remained `nil`. | No target dispatch/receipt path invoked; providers disabled so no cross-host requests. | Source buffer unchanged on copy/cancel, expected insert on paste. | Local popup behavior/keymaps unchanged. | `evidence/v11-disabled-local.json` | **PASS** |
+
+### Matrix conclusion
+
+V1–V11 are **not all green**. Only V11 is fully verified with live Neovim/ASR
+replay behavior; local tmux Claude fill/submit (Go hub, detached background,
+real ASR replay, real receiver/Claude TUI, transcript/A-B/C checks) passes as
+partial evidence for V1/V3. All other live combinations are **BLOCKED** for
+missing real microphone utterances, missing Pi CLI/local-remote Pi/OMP live
+clients, missing cmux live workspace matrix, remote Claude Code 2.1.347
+function-hook compatibility (remote target unregistered), absence of a second
+real SSH host, and unexecuted real cross-host failure/rollback injections.
+Offline gates and real Nuc lifecycle operations pass and are listed separately
+above; they are not counted as a substitute for blocked live rows.
+
+## 4. Live procedure observations (sanitized)
+
+### 4.1 Local tmux Claude (REPLAY-ASR, Go hub, detached background)
+- Preparation: dedicated tmux server `-L s2t-live`; two Claude Code 2.1.353 panes (`%0` fill/control, `%1` submit) in `/Users/pittcat` (background detached, `visible=false`), managed Go hub rebuilt/deployed 0.4.1 template / 1.2.0 extension, plugin 0.4.1 user-scope cache.
+- ASR: fixed `hello` WAV replayed via isolated recorder command → real Doubao ASR returned `Hello.`; only case/trailing-punctuation normalization applied; confirm popup text/history record exactly `Hello.`.
+- Fill round: waited 3s before action; pre-confirm dispatch count 0; confirm border top `待确认 | 本机 · claude-live · cd · %0 · claude-live:cd.%0 · claude · b64fa5bf`, bottom included fill/submit/cancel hints; Ctrl-S resulted in `filled` definite=true; target Claude TUI input showed `Hello.`; target transcript user messages stayed 0; control unchanged.
+- Submit round: fresh clean Claude session `%1` session `360f96e8-…`; waited 3s with 0 dispatches; pressed Enter twice; second Enter logged `提交进行中，已屏蔽重复确认`; receipt `submitted` definite=true request `ded54292-…`; independent transcript `~/.claude/projects/-Users-pittcat/<session>.jsonl` gained exactly one user message content `Hello.` (0→1); control pane `%0` retained draft `Hello.` and transcript remained 0 messages.
+- Harness rerun: `tests/e2e/tmux_voice.py --mode replay --action fill ... --control-session-id ...` PASS with target user delta 0, control delta 0, pre-confirm dispatch 0, receipt `a7acb204-…` filled.
+
+### 4.2 Remote Nuc lifecycle and remote live attempt
+- Real SSH lifecycle install/doctor/update/uninstall passed as recorded in §2 and `evidence/remote-nuc-lifecycle.json`; remote Go binary version reported Linux/amd64 0.4.1/1.2.0; state and tokens preserved; uninstall shut down hub and removed only owned targets; temporary remote tmux session, debug log, test directory, and `.claude.json` backup were cleaned/restored.
+- Real remote Claude Code 2.1.347 TUI was started in a remote tmux pane after install; remote helper `list` showed the Claude pane candidate only as `unregistered` (discovered by local registry/process). Remote Claude 2.1.347 debug hooks log showed only command hooks, not function-hook module loading; thus no `location` registration or receiver-ready delivery was possible. No text was sent to the remote Claude session; SSH delivery rounds are BLOCKED by client hook capability/version rather than faked.
+- Remote host had no Pi/OMP CLIs, so remote Pi/OMP rounds are BLOCKED.
+
+### 4.3 Microphone check
+- Real microphone capture works on the local Mac (SoX recording succeeded with permission; ambient RMS observed). Multiple attempts to project TTS `hello` through speakers into the microphone produced either silent-audio ASR errors (`20000003 no valid speech`) or an unrelated ASR phrase, never `hello`; therefore no `LIVE-MIC` round is claimed. `tests/e2e/tmux_voice.py --mode live` is provided for a human operator to speak `hello`; real-mic local and SSH rounds remain BLOCKED pending human voice input.
+
+## 5. Adversarial review (red-team) findings and fixes
+
+Scope reviewed: full diff `0e13bd6..HEAD`, all tests, R1–R9 and KTD1–KTD5. Focus areas: identity verification, authorization revocation, concurrency/timing boundaries, credential isolation, rollback paths. Regression tests were added so tests can detect cross-send, dropped delivery, duplicate delivery, and missing evidence rather than only happy paths.
+
+| # | Finding / reproduction | Impact | Root cause | Fix commit | Regression test & revalidation |
+|---|---|---|---|---|---|
+| 1 | Launching a real Claude Code tmux session registered no hub session; `/register` returned 403 (observed via Claude `--debug` log: register 403 in 265ms). | Real tmux Claude targets stopped as `not_in_cmux`; offline plugin harness passed because it ran in Node with `process.env`. | Claude function-hook worker runtime has **no Node globals** (`typeof process === "undefined"`); tmux locators were read via `process.env`. | `0298ae9` | Read `TMUX`/`TMUX_PANE` via host `$.env.get` at `session.start` call site (static validator-compatible), kept Node fallback; registered `plugin_js.py::tmux_location_env_report`; plugin template bumped 0.4.1 so deployed copies refresh; live tmux Claude then registered with verified pane/tty/foreground location; plugin JS/hub contract/deploy revalidated. |
+| 2 | Loading real user config resulted in empty `doubao`/`deepseek` defaults and missing API key despite valid `credentials.json`. | Real ASR/polish and potentially other map configs wiped; offline suites masked by minimal fixtures. | `deep_merge` list-replacement heuristic (`vim.islist(value) or ...`) treated empty map override sections (e.g. `env_overrides().doubao = {}`) as lists, replacing defaults with `{}`. | `8478e69` | Only replace when both sides are lists; regression test asserts empty map override keeps `doubao.url`/`deepseek.base_url` while explicit `hosts = {}` still clears; real Credentials load and real ASR verified; target suite revalidated. |
+| 3 | First real SSH invocation from a long temp/data directory failed `ssh_failed` with empty stderr; manual reproduction showed OpenSSH `ControlPath too long (>=104 bytes)`. | Every real SSH bootstrap/list/lifecycle failed on hosts with normal-length user data paths. | ControlPath built under full `base_dir`/temp path plus `%r-%C`; OpenSSH Unix socket path limit ~104 bytes. | `f162a4d` | Use short `/tmp/s2t-ssh-<uid>-<homehash>/%C` with ownership/symlink verification; test asserts ControlPath length <100; real `ssh Nuc` bootstrap doctor then passed; ssh/lifecycle suites revalidated. |
+| 4 | Real remote Nuc install would fail to locate Claude CLI in non-interactive SSH (`PATH` lacks `~/.local/bin`). | Remote plugin installation failed despite CLI present. | Remote installer inherited SSH PATH only; `claude` lived in `~/.local/bin`. | `ea7eeb0` | Lifecycle falls back to `$HOME/.local/bin/claude` when `S2T_CLAUDE_CLI` unset and PATH lookup fails; real Nuc install/update/uninstall succeeded; lifecycle tests revalidated. |
+| 5 | Post-body dispatch timeout did not cancel the SSH transport child until its fallback timer. | Timed-out helper/ssh subprocess could linger for ~750ms+; cleanup contract weaker than required. | Dispatch timer called `mark_unknown` without invoking `transport.cancel` on the post-body path. | `f162a4d` | Invoke `transport.cancel` before marking unknown on timeout; SSH test now asserts pid files drain promptly after delayed-receipt timeout; dispatch unit tests and ssh integration revalidated. |
+| 6 | Untracked `deep_merge`/`$.env`/ControlPath issues would have been missed by mocked tests; rule check confirms SSH text never appears in argv/logs, frame caps enforced both directions, non-owned remote dirs/arch/tamper/pre-body faults leave old state/zero writes, and unknown locks keyed by complete target identity including host/pane/session/agent/generation. | Evidence integrity: tests assert zero body writes for all pre-ready faults, exact-once delivered counts for lost/delayed/mismatched receipts, cross-pane/agent/generation rejects, and separate control transcripts. | Review of R1–R9/KTD1–KTD5 against all added tests; no further exploitable issue found after fixes 1–5. | — | Re-ran full offline suite, Go tests, deploy + verify, both hub contracts, ssh/lifecycle simulator and real Nuc lifecycle after fixes. |
+
+Review checklist disposition:
+- **R1/R2/R6**: per-tab complete-identity bindings; picker/confirm/test cover same pane id on different hosts and stable keys; background/detached allowed for tmux; preview uses non-focusing hint only; old config/local behavior unchanged.
+- **R3/R4**: tmux enumerates all windows, dedupes linked windows and nested sessions (tmux preferred, outer cmux suppressed); receiver-only delivery across Claude/Pi/OMP; no send-keys/clipboard fallback; Python explicitly refuses Pi/OMP.
+- **R5/R8**: draft/busy/identity/capability rejections definite with body retained; unknown receipt/timeout/disconnect locks the complete target; late/mismatched receipts rejected; close/clear revoke unsubmitted authorization; host failures isolated per host.
+- **R7/R9**: explicit host alias validation, BatchMode/strict host key/no PTY/isolated ControlPath args, bounded frames, manifest checksums, private temp staging, non-owned refusal, architecture check, version health check, rollback, read-only doctor, owned-only uninstall preserving shared state/credentials; replay/live harness plus real ASR/transcript evidence.
+- **KTD1–KTD5**: provider/transport/dispatch ownership, in-host process+tty+foreground+ancestry+server-generation verification, v2 capability negotiation (`tmux_v1`, explicit upgrade block), in-host helper calling loopback hub with on-demand detached start, pre-body ready/authorization boundary and post-body unknown semantics. Long-term secrets and prompt text never appear in argv/logs/error echoes.
+
+## 6. Remaining blockers and Definition of Done status
+
+**Definition of Done is NOT fully satisfied** because the Verification Contract requires V1–V11 all green with real live evidence for every listed combination/round and no BLOCKED items. The following remain blocked/unexecuted (not counted as PASS):
+
+1. **LIVE-MIC rounds**: no human voice could be delivered to the physical microphone in this automation environment; acoustic TTS→speaker→mic did not yield ASR `hello`. Local tmux and real SSH Claude double live-mic rounds are unexecuted (`BLOCKED`). Replay ASR rounds are labelled separately.
+2. **SSH live Claude delivery**: remote Nuc Claude Code 2.1.347 did not load function-hook receiver modules (real debug log showed no hooks module registration; helper list saw candidate `unregistered`). Needs a test host with Claude Code ≥2.1.348 and a logged-in/trusted session, or upgrading the test client, then rerunning the double fill/submit live rounds with A/B/C controls.
+3. **Pi/OMP live matrix**: Pi CLI absent locally and on Nuc; local OMP 19.8.2/remote Pi/OMP live TUI voice rounds for cmux/local tmux/SSH tmux not run. Offline Go real-tmux Pi/OMP contract and extension guard tests pass.
+4. **cmux live matrix**: cmux provider old behavior and nested dedupe are covered offline; fresh cmux live Python/Go Claude and Pi/OMP double rounds, plus cmux-embedded tmux `%3` live focus checks, were not executed in this run.
+5. **Multi-host SSH/live fault and rollback matrix**: only one Linux SSH host (`Nuc`) was available; two-real-host same-pane routing, offline-host + online-host live run, real cross-host pre/post-body fault injection, and real test-host update-failure rollback + separate control-host check remain unexecuted (simulator and local isolated lifecycle tests cover the code paths).
+6. **Full live two-tab/temporary-Tab/Clear/draft-busy/exit-restart voice matrices** for every client remain unexecuted (offline real NIM/confirm and real-tmux contract tests pass).
+
+Cleanup performed for this run: local live Claude tmux test server/sessions stopped and temporary WAVs/driver scripts removed; Nuc test tmux session/server stopped, remote Claude `.claude.json` restored from backup, remote test `/tmp` directory/debug log/backup removed, remote installation uninstalled with state/credentials preserved (no remote helper/bin left); only sanitized evidence and docs are added to the repository.
+
+## 7. Reproduction commands
+
+```sh
+# Offline and Go gates
+nvim --headless -u tests/minimal_init.lua -l tests/run.lua
+(cd receiver && go test ./...)
+./scripts/build-receiver-hub.sh
+./scripts/install-receiver-plugins.sh
+./scripts/install-receiver-plugins.sh --verify-only
+
+# Hub contracts / deploy / helper tests
+python3 tests/integration/hub_contract.py --backend python
+python3 tests/integration/hub_contract.py --backend go
+python3 tests/integration/plugin_deploy.py
+python3 tests/integration/remote_helper.py
+bun tests/integration/agent_extensions.ts
+
+# Live/replay voice round (requires live target session, real credentials)
+python3 tests/e2e/tmux_voice.py --mode replay --action fill \
+  --session-id <claude-session-id> --tmux-socket <local-socket> \
+  --audio-file /tmp/s2t-hello.wav --control-session-id <control-session-id>
+python3 tests/e2e/tmux_voice.py --mode live --action submit \
+  --session-id <claude-session-id> --tmux-socket <local-socket> \
+  --control-session-id <control-session-id>
+```
+
+## 8. Finalization note
+
+U7 implementation/docs commit and final delivery SHA are recorded in the git
+history immediately following this report; all unit and fix commits listed in
+§1 are verified on `origin/main`. Merge and release remain for the maintainer.

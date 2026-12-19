@@ -1,0 +1,11 @@
+{
+  "evidence_class": "REPLAY-ASR",
+  "round": "v11-disabled-targets-local-behavior",
+  "output_providers": {"cmux": false, "tmux": false},
+  "asr_final_text": "Hello.",
+  "copy": {"clipboard": "Hello.", "buffer_unchanged": true},
+  "paste": {"buffer_after": "IHello.NITIAL", "pasted": true},
+  "cancel": {"buffer_unchanged": true},
+  "target_snapshot": null,
+  "result": "PASS"
+}

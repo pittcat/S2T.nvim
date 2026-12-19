@@ -1,0 +1,23 @@
+{
+  "evidence_class": "REAL-SSH",
+  "host": "Nuc",
+  "hostname": "pittcat-NUC10i7FNH",
+  "system": {"platform": "linux", "arch": "amd64", "python": "3.12.7", "tmux": "tmux 3.4"},
+  "install": {
+    "result": "PASS", "package_digest": "92abfc0d6d6ad0c8fa3e143ff622c7ef1aa68752a40795b07bd13741a8a2e8e7",
+    "template_version": "0.4.1", "extension_version": "1.2.0", "secrets_preserved": true,
+    "installed_files": ["bin/s2t-remote.py", "bin/claude_receiver_hub.py", "bin/claude_plugin", "bin/s2t-receiver-hub"]
+  },
+  "doctor_after_install": {
+    "result": "PASS", "read_only": true, "installed": true, "files_private": true,
+    "hub_binary_version": {"ok": true, "backend": "go", "protocol": 2, "template_version": "0.4.1", "agent_extension_version": "1.2.0", "platform": "linux", "machine": "amd64"},
+    "claude_plugin": true, "hub_state_present": true, "hub_healthy": false, "restart_required": false
+  },
+  "update": {"result": "PASS", "updated_from": "92abfc0d6d6a...", "secrets_preserved": true, "hub_stopped_for_switch": false},
+  "uninstall": {
+    "result": "PASS", "uninstalled": true,
+    "removed": ["claude_plugin", "bin/s2t-remote.py", "bin/claude_receiver_hub.py", "bin/claude_plugin", "bin/s2t-receiver-hub"],
+    "state_preserved": true, "credentials_preserved": true, "hub_shutdown": true, "warnings": []
+  },
+  "blocked_followup": "Remote Claude session (2.1.347) did not load function-hook receiver module; target remained unregistered in remote hub, so SSH live delivery rounds are BLOCKED."
+}

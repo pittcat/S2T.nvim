@@ -115,6 +115,35 @@ See `docs/claude-receiver-protocol.md`, `docs/cmux-compatibility.md`, `docs/acce
 nvim --headless -u tests/minimal_init.lua -l tests/run.lua
 ```
 
+## Local and SSH tmux targets (disabled by default)
+
+Enable tmux targets with `output.tmux.enabled = true` (default `false`). The local provider uses `output.tmux.local_enabled` (default `true`) and the user's default tmux server unless `output.tmux.socket` names one. SSH hosts are configured explicitly as trusted aliases; they are never auto-discovered or taken from arbitrary input:
+
+```lua
+output = {
+  cmux = { enabled = false },
+  tmux = {
+    enabled = true,
+    local_enabled = true,
+    socket = nil,             -- optional local socket name or absolute path
+    dispatch_timeout_ms = 5000,
+    hosts = {
+      { ssh = "Nuc", alias = "Nuc", socket = nil, dispatch_timeout_ms = 15000 },
+    },
+  },
+}
+```
+
+- `:S2TTarget` lists cmux surfaces, all local tmux panes (including other windows and detached sessions), and configured SSH-host panes; nested sessions inside tmux appear once and prefer the tmux row. `:S2TTargetInfo` shows host, source, terminal location, client, visibility/background reason, receiver status and next step. `:S2TTargetClear` removes the tab binding and revokes unsubmitted authorization.
+- Bindings are per tabpage. Confirm windows always display host, terminal location, client and state; `Tab` temporarily switches target for this request only and the next request restores the default binding. Detached/background tmux panes are allowed when the receiver verified their live identity; preview never attaches or steals focus.
+- Delivery is receiver-only (no `send-keys`, clipboard or terminal fallback). The hub re-verifies pane TTY, foreground process group, process ancestry and tmux server generation before registration and delivery; a shell prompt, replaced client or restarted server invalidates the old target. Draft/busy/capability/identity failures are definite rejections with the body preserved. Once body bytes may have been written, timeout, disconnect or receipt mismatch is reported as unknown and locked against automatic retry until the user reviews the receiver and edits the text.
+- Local tmux targets use the same local receiver hub as cmux (state and `claude_receiver` settings are shared). SSH targets run a fixed per-user helper over OpenSSH (`BatchMode=yes`, strict host key checking, no PTY, bounded stdio JSON frames, per-destination ControlPath multiplexing); the confirmed body is only written after a correlated ready frame for that connection-bound binding. Python hub supports Claude only and explicitly reports Pi/OMP as unsupported; Pi/OMP require the Go hub with `multi_agent_v1`. Claude tmux location reporting requires Claude Code 2.1.348+ function hooks (2.1.353 verified locally).
+- Remote maintenance (explicit per configured host, optional host argument or picker):
+  - `:S2TRemoteInstall [host]` builds a package for the host's OS/arch (Go hub cross-built from the local toolchain), streams it over SSH stdio into a private temp directory, verifies the manifest/checksums, stages, switches, checks binary/template health, and rolls back to the previous install on failure.
+  - `:S2TRemoteUpdate [host]` performs the same verified update while preserving receiver credentials and `agent_secrets`; `:S2TRemoteDoctor [host]` is read-only and reports system/arch/Python/tmux, Hub, plugin capabilities and restart requirements; `:S2TRemoteUninstall [host]` revokes/shuts down only the owned managed hub when no other client needs it, removes only owned files and keeps state/credentials.
+  - Any package integrity failure, incompatible architecture or non-owned target directory leaves the existing installation untouched.
+- `tests/e2e/tmux_voice.py --mode replay --action fill|submit --session-id <id> [--tmux-socket <name> | --ssh-host <alias>] --audio-file <wav>` drives real Neovim recording/ASR/confirm/receipt and verifies transcript user-message deltas; `--mode live` uses the real microphone for the fixed `hello` utterance. `tests/e2e/voice_agents.py` retains its numeric-code regression and adds `--hello` for the fixed utterance.
+
 ## 环境变量（可选）
 
 - `S2T_DOUBAO_API_KEY`（新版 REST API）
