@@ -22,7 +22,7 @@
 | Fix U1 | `8478e6919c282ee25d57aa87cecb2352dcd65aeb` | `deep_merge` empty-map override regression (credentials/defaults) |
 | Fix U4 | `f162a4d0e5f1cd5380ebf349cfe7abed05c39cfc` | Short SSH ControlPath + timeout channel cancellation |
 | Fix U5 | `ea7eeb0a36c54a9065088153b188ccd0e0618c9f` | Find `~/.local/bin/claude` in non-interactive SSH installer |
-| U7 | appended in finalization note at bottom of this report | Acceptance harness/docs/evidence + final report |
+| U7 | `4b46eb21d727b00b083eef97e0ad18d2d72e9bcf` | Acceptance harness/docs/evidence + final report |
 
 ## 2. Offline, deployment, and remote lifecycle gates
 
@@ -147,6 +147,9 @@ python3 tests/e2e/tmux_voice.py --mode live --action submit \
 
 ## 8. Finalization note
 
-U7 implementation/docs commit and final delivery SHA are recorded in the git
-history immediately following this report; all unit and fix commits listed in
-§1 are verified on `origin/main`. Merge and release remain for the maintainer.
+U7 delivery commit: `4b46eb21d727b00b083eef97e0ad18d2d72e9bcf` (plus this
+finalization report update). All unit/fix/U7 commits listed in §1 are verified
+on `origin/main`. Full offline suite, Go tests and deployment verification were
+re-run green after the fixes; V1–V11 live matrix remains partially BLOCKED as
+listed in §6 and Definition of Done is not claimed complete. Merge and release
+remain for the maintainer.
