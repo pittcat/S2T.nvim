@@ -1,0 +1,20 @@
+{
+  "evidence_class": "REAL-SSH",
+  "host": "Nuc",
+  "operation": "update_real_failure_rollback",
+  "before_digest": "7b5232320422c1b43a8eecef261fd6e5ae90f667f0b57ef304870fd76f972fa3",
+  "attempted_bad_digest": "79dd792909aae64699707c1f113636c74fe9976f031da3f8126f96db6edcf6b0",
+  "response": {"ok": false, "op": "update", "code": "binary_version_incompatible", "error": "template_9.9.9", "rolled_back": true, "rolling_back_to": "7b5232320422c1b43a8eecef261fd6e5ae90f667f0b57ef304870fd76f972fa3"},
+  "after": {
+    "package_digest": "7b5232320422c1b43a8eecef261fd6e5ae90f667f0b57ef304870fd76f972fa3",
+    "hub_binary_version": {"ok": true, "backend": "go", "protocol": 2, "template_version": "0.4.1", "agent_extension_version": "1.2.0", "platform": "linux", "machine": "amd64"},
+    "hub_binary_mode": "0700",
+    "doctor_installed": true,
+    "doctor_files_private": true,
+    "doctor_hub_binary_matches": true
+  },
+  "control_host_orb": {"checked": true, "owned_bin_absent": true, "changed": false},
+  "local_host": {"deploy_verify_result": "OK"},
+  "uninstall_after_rollback": {"result": "PASS", "state_preserved": true, "credentials_preserved": true},
+  "result": "PASS"
+}
