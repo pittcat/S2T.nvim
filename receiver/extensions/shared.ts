@@ -112,7 +112,7 @@ function nonEmptyCollection(value: any): boolean {
 
 export function createAgentReceiverExtension(config: AgentExtensionConfig) {
   const agent = config.agent;
-  const extensionVersion = config.extensionVersion || "1.1.0";
+  const extensionVersion = config.extensionVersion || "1.2.0";
   const fetchFn = config.fetchImpl || ((...args: any[]) => (globalThis as any).fetch(...args));
   const randomHexFn = config.randomHex || defaultRandomHex;
   const nowFn = config.now || (() => Date.now());

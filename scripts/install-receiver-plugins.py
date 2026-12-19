@@ -29,7 +29,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 HUB_SCRIPT = ROOT / "lua" / "s2t" / "output" / "claude_receiver_hub.py"
 EXT_SOURCE_DIR = ROOT / "receiver" / "extensions"
-EXTENSION_VERSION = "1.1.0"
+EXTENSION_VERSION = "1.2.0"
 PROTOCOL_VERSION = 2
 
 AGENT_SPECS = {

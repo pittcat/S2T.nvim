@@ -2256,6 +2256,16 @@ def make_handler(hub: Hub):
                 return
             assert raw is not None and body is not None
             signed = (self.headers.get("X-S2T-Protocol") or "") == str(PROTOCOL_VERSION)
+            if path == "/agents/register":
+                # Pi/OMP receiver extensions require the Go hub's multi-agent
+                # protocol; the Python hub explicitly refuses rather than
+                # pretending they are unsupported surfaces.
+                self._send_json(403, {
+                    "ok": False,
+                    "error": "agent_backend_unsupported",
+                    "message": "Python Hub 不支持 Pi/OMP 接收端；请切换到 Go Hub 并重启",
+                })
+                return
             if path == "/register":
                 if signed:
                     ok, info, aerr = hub.verify_signed(self.headers, "POST", path, raw, "bootstrap")

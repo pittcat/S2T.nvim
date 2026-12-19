@@ -409,5 +409,32 @@ do
   end
 end
 
+-- 12. Uninstalling one agent revokes only that agent and leaves the other usable.
+do
+  local pi_opts = make_opts("pi")
+  local omp_opts = make_opts("omp")
+  local pi_install = await(function(cb) ae.install("pi", pi_opts, cb) end)
+  local omp_install = await(function(cb) ae.install("omp", omp_opts, cb) end)
+  support.truthy(pi_install.ok and omp_install.ok, "both agents installed before single-side uninstall")
+  calls.setup, calls.hub = {}, {}
+  local pi_un = await(function(cb) ae.uninstall("pi", pi_opts, cb) end)
+  support.truthy(pi_un.ok and pi_un.removed, "pi uninstall ok")
+  support.eq(vim.fn.isdirectory(pi_opts.extensions_dir .. "/s2t-receiver"), 0,
+    "pi extension directory removed")
+  support.eq(#calls.hub, 1, "only one revoke call for single-side uninstall")
+  support.eq(calls.hub[1].payload.agent, "pi", "revoke targeted pi only")
+  support.eq(#calls.setup, 1, "only pi secret removal invoked")
+  support.eq(calls.setup[1].agent, "pi", "secret removal targeted pi only")
+  local pi_st = ae.status("pi", pi_opts)
+  support.eq(pi_st.installed, false, "pi no longer installed")
+  local omp_st = ae.status("omp", omp_opts)
+  support.eq(omp_st.installed, true, "omp extension remains installed")
+  support.eq(omp_st.owned, true, "omp extension remains owned")
+  support.eq(omp_st.files_private, true, "omp extension permissions unchanged")
+  support.truthy(support.read_file(omp_opts.extensions_dir .. "/s2t-receiver/index.ts")
+    :find("AGENT-OMP-SECRET-123", 1, true) ~= nil, "omp extension copy unchanged and usable")
+  await(function(cb) ae.uninstall("omp", omp_opts, cb) end)
+end
+
 vim.fn.delete(tmp, "rf")
 print("PASS agent extensions install/doctor suite")

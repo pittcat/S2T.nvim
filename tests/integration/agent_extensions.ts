@@ -266,7 +266,7 @@ function makeHarness(agent, options = {}) {
     hubUrl: "http://127.0.0.1:1",
     agentSecret: `install-secret-${agent}`,
     clientVersion: agent === "pi" ? "0.73.1" : "19.7.0",
-    extensionVersion: "1.1.0",
+    extensionVersion: "1.2.0",
     fetchImpl: hub.fetch,
     randomHex: (bytes) => {
       counter += 1;
@@ -342,7 +342,7 @@ async function testAgent(agent) {
     eq(reg.body.session_id, "session-1", "register session id");
     eq(reg.body.client_version, agent === "pi" ? "0.73.1" : "19.7.0", "register client version");
     eq(reg.body.protocol_version, "2", "register protocol version");
-    eq(reg.body.extension_version, "1.1.0", "register extension version");
+    eq(reg.body.extension_version, "1.2.0", "register extension version");
     eq(reg.body.capabilities, { fill: true, submit: true }, "register declared capabilities");
     assert(!JSON.stringify(reg.body).includes("install-secret"), "install secret must not be in body");
     await waitFor(() => h.hub.activePolls >= 1 || h.hub.polls.length >= 1, 1000, "poll started");
@@ -618,7 +618,7 @@ async function testAgent(agent) {
     };
     const factory = createAgentReceiverExtension({
       agent, hubUrl: "http://127.0.0.1:1", agentSecret: "secret",
-      clientVersion: agent === "pi" ? "0.73.1" : "19.7.0", extensionVersion: "1.1.0",
+      clientVersion: agent === "pi" ? "0.73.1" : "19.7.0", extensionVersion: "1.2.0",
       fetchImpl: hub.fetch, retryBaseMs: 5,
     });
     factory(pi);
@@ -627,6 +627,46 @@ async function testAgent(agent) {
     eq(hub.registrations[0].body.capabilities, { fill: true, submit: true }, "both capabilities declared");
     await waitFor(() => hub.polls.length >= 1, 1000, "cap poll");
     hub.abortAll();
+  }
+}
+
+
+async function testTmuxLocationReporting() {
+  const savedTmux = process.env.TMUX;
+  const savedPane = process.env.TMUX_PANE;
+  const savedCmuxSurface = process.env.CMUX_SURFACE_ID;
+  const savedCmuxWs = process.env.CMUX_WORKSPACE_ID;
+  try {
+    for (const agent of ["pi", "omp"]) {
+      delete process.env.TMUX;
+      delete process.env.TMUX_PANE;
+      delete process.env.CMUX_SURFACE_ID;
+      delete process.env.CMUX_WORKSPACE_ID;
+      const h = makeHarness(agent);
+      await h.start();
+      await waitFor(() => h.hub.registrations.length === 1, 1000, "non-tmux registration");
+      assert(h.registration().body.location === undefined, "no location outside tmux");
+      await h.shutdown();
+      process.env.TMUX = "/tmp/tmux-1000/default,4321,0";
+      process.env.TMUX_PANE = "%7";
+      const h2 = makeHarness(agent);
+      await h2.start();
+      await waitFor(() => h2.hub.registrations.length === 1, 1000, "tmux registration");
+      eq(h2.registration().body.location, {
+        type: "tmux",
+        pane_id: "%7",
+        socket: "/tmp/tmux-1000/default",
+        server_pid: 4321,
+      }, "extension reports tmux location object");
+      await h2.shutdown();
+      delete process.env.TMUX;
+      delete process.env.TMUX_PANE;
+    }
+  } finally {
+    if (savedTmux === undefined) delete process.env.TMUX; else process.env.TMUX = savedTmux;
+    if (savedPane === undefined) delete process.env.TMUX_PANE; else process.env.TMUX_PANE = savedPane;
+    if (savedCmuxSurface === undefined) delete process.env.CMUX_SURFACE_ID; else process.env.CMUX_SURFACE_ID = savedCmuxSurface;
+    if (savedCmuxWs === undefined) delete process.env.CMUX_WORKSPACE_ID; else process.env.CMUX_WORKSPACE_ID = savedCmuxWs;
   }
 }
 
@@ -641,7 +681,7 @@ async function testRenderedTemplates() {
       entry = entry.replace("__S2T_HUB_URL__", "http://127.0.0.1:9")
         .replace("__S2T_AGENT_SECRET__", `render-secret-${agent}`)
         .replace("__S2T_CLIENT_VERSION__", agent === "pi" ? "0.73.1" : "19.7.0")
-        .replace("__S2T_EXTENSION_VERSION__", "1.1.0");
+        .replace("__S2T_EXTENSION_VERSION__", "1.2.0");
       assert(!entry.includes("__S2T_"), "all placeholders replaced");
       assert(!entry.includes("control_token"), "rendered entry has no control token concept");
       fs.writeFileSync(path.join(dir, "shared.ts"), shared);
@@ -661,6 +701,8 @@ async function main() {
   console.log("PASS agent extension: pi");
   await testAgent("omp");
   console.log("PASS agent extension: omp");
+  await testTmuxLocationReporting();
+  console.log("PASS agent extension: tmux location");
   await testRenderedTemplates();
   console.log("PASS agent extension: rendered templates");
   console.log("PASS agent extensions integration suite");

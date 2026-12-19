@@ -214,7 +214,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--url", required=True)
     parser.add_argument("--agent", choices=["pi", "omp"], required=True)
     parser.add_argument("--client-version", default="19.7.0")
-    parser.add_argument("--extension-version", default="1.1.0")
+    parser.add_argument("--extension-version", default="1.2.0")
     parser.add_argument("--protocol-version", default="2")
     parser.add_argument("--instance-id", default="inst-1")
     parser.add_argument("--session-id", default="")

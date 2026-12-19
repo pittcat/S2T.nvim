@@ -521,7 +521,7 @@ class HubProc:
                         surface_id: str | None = None,
                         workspace_id: str | None = None,
                         client_version: str | None = None,
-                        extension_version: str = "1.1.0",
+                        extension_version: str = "1.2.0",
                         instance_id: str | None = None,
                         secret: str | None = None,
                         env_extra: dict | None = None) -> "AgentExt":
@@ -722,8 +722,11 @@ class TmuxServer:
         self.run(["new-session", "-d", "-s", "base", "-x", "100", "-y", "30", "sleep 600"])
         self.started = True
 
-    def start_command(self, name: str, argv: list[str]) -> str:
-        command = shlex.join(["exec", *argv])
+    def start_command(self, name: str, argv: list[str], extra_env: dict | None = None) -> str:
+        assigns = ""
+        if extra_env:
+            assigns = " ".join(f"{k}={shlex.quote(str(v))}" for k, v in extra_env.items()) + " "
+        command = assigns + "exec " + shlex.join(argv)
         self.run(["new-session", "-d", "-s", name, "-x", "140", "-y", "30", command])
         return self.pane_for_session(name)
 
@@ -1535,7 +1538,161 @@ def test_go_binary_metadata(go_binary: str) -> None:
     info = json.loads(proc.stdout.strip().splitlines()[-1])
     assert info.get("ok") is True and info.get("backend") == "go" and info.get("protocol") == 2
     assert info.get("template_version") == "0.4.0", info
-    assert info.get("agent_extension_version") == "1.1.0", info
+    assert info.get("agent_extension_version") == "1.2.0", info
+
+
+
+class TmuxExt:
+    """Fake Pi/OMP extension executable running inside a real tmux pane."""
+    def __init__(self, hub: "HubProc", agent: str, session_id: str, instance_id: str):
+        self.hub = hub
+        self.agent = agent
+        self.session_id = session_id
+        tag = uuid.uuid4().hex[:8]
+        self.events_path = hub.tmp / f"tmux-{agent}-events-{tag}.jsonl"
+        self.info_path = hub.tmp / f"tmux-{agent}-info-{tag}.json"
+        bindir = hub.tmp / f"tmuxbin-{agent}-{tag}"
+        bindir.mkdir(mode=0o700)
+        self.exec_path = bindir / agent
+        shutil.copyfile(ROOT / "tests" / "fixtures" / "agent_tmux_session.py", self.exec_path)
+        os.chmod(self.exec_path, 0o755)
+        secret = hub.state.get("agent_secrets", {}).get(agent, "")
+        self.argv = [
+            str(self.exec_path),
+            "--url", hub.url,
+            "--agent", agent,
+            "--session-id", session_id,
+            "--instance-id", instance_id,
+            "--extension-version", hub.state.get("agent_extension_version", "1.2.0"),
+            "--events", str(self.events_path),
+            "--info-file", str(self.info_path),
+            "--result-delay-ms", "250",
+        ]
+        self.env = {"S2T_AGENT_SECRET": secret}
+
+    def wait_info(self, timeout: float = 8.0) -> dict:
+        wait_until(lambda: self.info_path.is_file(), timeout, msg=f"{self.agent} tmux ext info")
+        data = read_json(self.info_path)
+        assert data, f"{self.agent} info empty"
+        return data
+
+    def events(self) -> list[dict]:
+        if not self.events_path.exists():
+            return []
+        out = []
+        for line in self.events_path.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                try:
+                    out.append(json.loads(line))
+                except Exception:
+                    pass
+        return out
+
+    def wait_event(self, name: str, count: int = 1, timeout: float = 5.0) -> list[dict]:
+        def check():
+            evs = [e for e in self.events() if e.get("event") == name]
+            return evs if len(evs) >= count else None
+        return wait_until(check, timeout, msg=f"{self.agent} tmux event {name} x{count}")
+
+
+def test_tmux_multi_agent(hub: HubProc) -> None:
+    tmux_bin = find_tmux_binary()
+    if not tmux_bin:
+        print("SKIP tmux multi-agent contract tests (tmux not installed)")
+        return
+    st, health, _ = send_health(hub.port)
+    assert st == 200 and "tmux_v1" in (health.get("capabilities") or []), health
+    assert "multi_agent_v1" in (health.get("capabilities") or []), health
+    server = TmuxServer(tmux_bin, prefix="s2t-agent-tmux-")
+    try:
+        server.start()
+        pi = TmuxExt(hub, "pi", "tmux-shared-session", "inst-pi-tmux")
+        omp = TmuxExt(hub, "omp", "tmux-shared-session", "inst-omp-tmux")
+        pane_pi = server.start_command("pi-sess", pi.argv, extra_env=pi.env)
+        pane_omp = server.start_command("omp-sess", omp.argv, extra_env=omp.env)
+        server.run(["rename-window", "-t", pane_pi, "same-name"])
+        server.run(["rename-window", "-t", pane_omp, "same-name"])
+        pi_info = pi.wait_info()
+        omp_info = omp.wait_info()
+        box = {}
+        def live_rows():
+            st_, data_ = hub.status()
+            if st_ != 200 or not data_:
+                return False
+            rows = [s for s in data_.get("sessions", []) if s.get("session_id") == "tmux-shared-session"]
+            if len(rows) >= 2 and all(r.get("live") for r in rows):
+                box["rows"] = rows
+                return True
+            return False
+        wait_until(live_rows, 6.0, msg="tmux pi/omp sessions live")
+        rows = box["rows"]
+        pi_row = next(r for r in rows if r.get("agent") == "pi")
+        omp_row = next(r for r in rows if r.get("agent") == "omp")
+        assert pi_row["location"]["pane_id"] == pane_pi, (pi_row, pane_pi)
+        assert omp_row["location"]["pane_id"] == pane_omp, (omp_row, pane_omp)
+        assert pi_row["location"]["socket"] == omp_row["location"]["socket"]
+        assert pi_row["generation"] != omp_row["generation"]
+        assert sorted(pi_row.get("actions") or []) == ["fill", "submit"], pi_row
+        assert pi_row.get("capability_reason") in (None, ""), pi_row
+        pi_target = {"session_id": "tmux-shared-session", "agent": "pi",
+                     "generation": pi_row["generation"], "location": pi_row["location"]}
+        omp_target = {"session_id": "tmux-shared-session", "agent": "omp",
+                      "generation": omp_row["generation"], "location": omp_row["location"]}
+        variants = [
+            ({**pi_target, "location": omp_row["location"]}, "target_mismatch"),
+            ({**pi_target, "agent": "omp"}, "target_mismatch"),
+            ({**pi_target, "generation": omp_row["generation"]}, "target_mismatch"),
+            ({k: v for k, v in pi_target.items() if k != "generation"}, "target_mismatch"),
+        ]
+        for i, (target, code) in enumerate(variants):
+            st, reply = signed_request(hub.port, "/request", {
+                "request_id": f"tmux-wrong-{i}", "target_version": 1, "action": "fill",
+                "text": f"must-not-arrive-{i}", "target": target, "timeout_ms": 120,
+            }, "control", hub.state["control_token"], timeout=4.0)
+            assert st == 200 and reply.get("ok") is False and reply.get("code") == code, (i, reply)
+        assert not [e for e in pi.events() if e.get("event") == "delivered"]
+        assert not [e for e in omp.events() if e.get("event") == "delivered"]
+        pi_req = {}
+        def send_pi():
+            pi_req["reply"] = signed_request(hub.port, "/request", {
+                "request_id": "tmux-pi-fill", "target_version": 11, "action": "fill",
+                "text": "pi fill payload", "target": pi_target, "timeout_ms": 2500,
+            }, "control", hub.state["control_token"], timeout=6.0)
+        t_pi = threading.Thread(target=send_pi, daemon=True)
+        t_pi.start()
+        pi_del = pi.wait_event("delivered", 1, timeout=4.0)
+        assert pi_del[0]["text"] == "pi fill payload" and pi_del[0]["request_id"] == "tmux-pi-fill", pi_del
+        assert not [e for e in omp.events() if e.get("event") == "delivered"]
+        st, cross = signed_request(hub.port, "/result", {
+            "request_id": "tmux-pi-fill", "target_version": 11, "action": "fill",
+            "ok": True, "status": "filled", "definite": True,
+        }, "session", omp_info["session_secret"], key_id=omp_info["key_id"], timeout=2.0)
+        assert st == 200 and cross.get("ok") is False, (st, cross)
+        t_pi.join(timeout=4.0)
+        assert t_pi.is_alive() is False
+        st, reply = pi_req.get("reply", (0, None))
+        assert st == 200 and reply.get("ok") is True and reply.get("status") == "filled", (st, reply)
+        assert len([e for e in pi.events() if e.get("event") == "delivered"]) == 1
+        omp_req = {}
+        def send_omp():
+            omp_req["reply"] = signed_request(hub.port, "/request", {
+                "request_id": "tmux-omp-submit", "target_version": 12, "action": "submit",
+                "text": "omp submit payload", "target": omp_target, "timeout_ms": 2500,
+            }, "control", hub.state["control_token"], timeout=6.0)
+        t_omp = threading.Thread(target=send_omp, daemon=True)
+        t_omp.start()
+        omp_del = omp.wait_event("delivered", 1, timeout=4.0)
+        assert omp_del[0]["text"] == "omp submit payload" and omp_del[0]["request_id"] == "tmux-omp-submit"
+        t_omp.join(timeout=4.0)
+        st, reply = omp_req.get("reply", (0, None))
+        assert st == 200 and reply.get("ok") is True and reply.get("status") == "submitted", (st, reply)
+        assert len([e for e in pi.events() if e.get("event") == "delivered"]) == 1
+        assert len([e for e in omp.events() if e.get("event") == "delivered"]) == 1
+    finally:
+        try:
+            server.cleanup()
+        except Exception:
+            pass
 
 
 def test_legacy_compat(hub: HubProc) -> None:
@@ -1616,7 +1773,7 @@ def test_multi_agent_capabilities_and_isolation(hub: HubProc, go_binary: str) ->
     nonce = secrets.token_hex(16)
     ts = str(now_ms())
     replay_body = {"session_id": "replay-session", "instance_id": "replay-inst",
-                   "client_version": "0.73.1", "extension_version": "1.1.0",
+                   "client_version": "0.73.1", "extension_version": "1.2.0",
                    "protocol_version": "2", "capabilities": {"fill": True}}
     first = pi.signed("/agents/register", replay_body, role="agent", secret=pi_secret,
                       agent="pi", nonce=nonce, ts=ts)
@@ -1939,7 +2096,7 @@ def test_multi_agent_capabilities_and_isolation(hub: HubProc, go_binary: str) ->
     # Old secret no longer accepted by the reloaded hub.
     old_after = pi.signed("/agents/register", {"session_id": "x", "instance_id": "i",
                                                "client_version": "19.7.0",
-                                               "extension_version": "1.1.0",
+                                               "extension_version": "1.2.0",
                                                "protocol_version": "2"},
                           role="agent", secret=omp_secret, agent="omp")
     assert old_after["status"] == 401 and old_after["data"]["error"] == "agent_auth_failed", old_after
@@ -2022,7 +2179,8 @@ def test_python_hub_remains_claude_only(hub: HubProc) -> None:
     assert "multi_agent_v1" not in health.get("capabilities", []), "python hub must not advertise multi-agent"
     st, raw, _ = http_request(hub.port, "POST", "/agents/register", body=b"{}",
                               headers={"Content-Type": "application/json"})
-    assert st in (401, 404), (st, raw)
+    assert st == 403 and isinstance(raw, dict) and raw.get("error") == "agent_backend_unsupported", (st, raw)
+    assert "Go Hub" in str(raw.get("message", "")), raw
     st, data = signed_request(hub.port, "/control/revoke_agent", {"agent": "pi"}, "control",
                               hub.state["control_token"], timeout=2.0)
     assert st in (404, 401), (st, data)
@@ -2263,6 +2421,12 @@ def run_backend(backend: str, binary: str | None) -> list[str]:
             hub_agents = make()
             test_multi_agent_capabilities_and_isolation(hub_agents, binary)
             passed.append("multi_agent_protocol_and_isolation")
+            hub_tmux_agents = make()
+            try:
+                test_tmux_multi_agent(hub_tmux_agents)
+                passed.append("tmux_multi_agent")
+            finally:
+                hub_tmux_agents.cleanup()
             hub_agents.cleanup()
         else:
             hub_py = make()

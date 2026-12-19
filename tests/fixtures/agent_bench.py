@@ -126,7 +126,7 @@ def main(argv: list[str]) -> int:
                 "session_id": args.session_id,
                 "instance_id": f"bench-{os.getpid()}",
                 "client_version": client_version,
-                "extension_version": "1.1.0",
+                "extension_version": "1.2.0",
                 "protocol_version": "2",
                 "capabilities": {"fill": True, "submit": True},
                 "surface_id": args.surface_id,

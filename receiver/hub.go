@@ -509,7 +509,7 @@ func tmuxLocationLive(s *Session) bool {
 	return locationKey(loc) == locationKey(s.Location)
 }
 
-const agentExtensionVersion = "1.1.0"
+const agentExtensionVersion = "1.2.0"
 const agentExtensionProtocolVersion = "2"
 
 const capMultiAgent = "multi_agent_v1"
