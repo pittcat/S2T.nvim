@@ -131,4 +131,3 @@ clear when finished, and treat `pending` or `failed` cleanup as an unproven
 cleanup warning rather than success. Capture authorization does not grant
 arbitrary execution or input, and a UI capture scope does not grant `debug_ui`
 input permission.
-
