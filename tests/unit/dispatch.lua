@@ -633,3 +633,112 @@ support.eq(tick_res.code, "busy", "ok=true status=failed code preserved")
 target_mod.reset()
 dispatch.reset()
 print("PASS dispatch unit suite")
+
+-- 13. U1 tmux/ssh target identity routing: complete target keys, per-host locks, receipt correlation.
+local function tmux_target_full(overrides)
+  local base = {
+    source = "tmux",
+    location = {
+      type = "tmux", pane_id = "%3", socket = "/tmp/tmux-501/default",
+      server_pid = 4242, server_start = "Mon Dec 19 10:00:00 2026",
+      session_id = "$1", window_id = "@2",
+    },
+    pane_id = "%3",
+    session_id = "sess-tmux",
+    version = 1,
+    agent = "claude",
+    generation = 5,
+  }
+  return vim.tbl_extend("force", base, overrides or {})
+end
+local missing_loc = tmux_target_full()
+missing_loc.location = nil
+local ml_res = await_request({
+  target = missing_loc, action = "fill", text = "x", transport = make_transport(), timeout_ms = 100,
+})
+support.eq(ml_res.ok, false, "tmux target without location rejected")
+support.eq(ml_res.code, "invalid_target", "location missing code")
+local bad_ssh = tmux_target_full({ source = "ssh", host = "-oProxyCommand=x" })
+local bs_res = await_request({
+  target = bad_ssh, action = "fill", text = "x", transport = make_transport(), timeout_ms = 100,
+})
+support.eq(bs_res.ok, false, "unsafe ssh host rejected")
+support.eq(bs_res.code, "invalid_host", "unsafe ssh host code")
+
+local tr_tm = make_transport()
+local tm_done, tm_res = false, nil
+local htm = dispatch.request({
+  target = tmux_target_full(), action = "fill", text = "tmux text",
+  transport = tr_tm, timeout_ms = 500,
+}, function(r) tm_done, tm_res = true, r end)
+support.wait(function() return tr_tm.count == 1 end, 500)
+support.eq(tr_tm.requests[1].target.source, "tmux", "tmux source forwarded")
+support.eq(tr_tm.requests[1].target.location.pane_id, "%3", "tmux location forwarded")
+support.eq(tr_tm.requests[1].target.location.server_start, "Mon Dec 19 10:00:00 2026", "server start forwarded")
+-- Wrong pane/host receipts are ignored; matching one completes.
+tr_tm.pending[htm.request_id].respond({
+  request_id = htm.request_id, target_version = 1, action = "fill", ok = true,
+  pane_id = "%4",
+})
+tr_tm.pending[htm.request_id].respond({
+  request_id = htm.request_id, target_version = 1, action = "fill", ok = true,
+  location = { type = "tmux", pane_id = "%4" },
+})
+vim.wait(60)
+support.eq(tm_done, false, "wrong pane receipt ignored")
+tr_tm.respond(htm.request_id, { ok = true, status = "filled" })
+support.wait(function() return tm_done end, 1000)
+support.eq(tm_res.status, "filled", "matching tmux receipt completes")
+
+-- Same pane number on two hosts must not cross-lock or cross-complete.
+local tr_x = make_transport()
+local tx_done, tx_res = false, nil
+local hist = { submit = function()
+  local handle = dispatch.request({
+    target = tmux_target_full({ source = "ssh", host = "HostA", session_id = "sess-a" }),
+    action = "submit", text = "a", transport = tr_x, timeout_ms = 40,
+  }, function(r) tx_done, tx_res = true, r end)
+  return handle
+end }
+local host_a = tmux_target_full({ source = "ssh", host = "HostA", session_id = "sess-a" })
+local host_b = tmux_target_full({ source = "ssh", host = "HostB", session_id = "sess-b" })
+local ha_done, ha_res = false, nil
+local hb_done, hb_res = false, nil
+local hold_transport = make_transport()
+hold_transport.request = function(req, respond)
+  hold_transport.count = hold_transport.count + 1
+  hold_transport.pending[req.request_id] = { req = req, respond = respond }
+end
+local hha = dispatch.request({
+  target = host_a, action = "submit", text = "a", transport = hold_transport, timeout_ms = 40,
+}, function(r) ha_done, ha_res = true, r end)
+support.wait(function() return ha_done end, 1000)
+support.eq(ha_res.status, "unknown", "host A timeout unknown")
+support.eq(dispatch.has_unknown_lock(host_a), true, "host A locked")
+support.eq(dispatch.has_unknown_lock(host_b), false, "same pane id on host B not locked")
+support.eq(dispatch.has_unknown_lock(tmux_target_full()), false, "local pane %3 not locked by ssh host A")
+local lock_a = await_request({
+  target = host_a, action = "submit", text = "a again", transport = hold_transport, timeout_ms = 50,
+})
+support.eq(lock_a.code, "unknown_requires_review", "host A replay blocked")
+local hb_done2, hb_res2 = false, nil
+local hhb = dispatch.request({
+  target = host_b, action = "fill", text = "b", transport = hold_transport, timeout_ms = 500,
+}, function(r) hb_done2, hb_res2 = true, r end)
+support.wait(function() return hold_transport.count == 2 end, 500)
+-- A receipt for host A cannot complete host B request even with same request id shape.
+hold_transport.pending[hhb.request_id].respond({
+  request_id = hhb.request_id, target_version = 1, action = "fill", ok = true, host = "HostA",
+})
+vim.wait(60)
+support.eq(hb_done2, false, "cross-host receipt ignored")
+hold_transport.respond(hhb.request_id, { ok = true, status = "filled", host = "HostB" })
+support.wait(function() return hb_done2 end, 1000)
+support.eq(hb_res2.status, "filled", "host B request completes with its own receipt")
+-- New registration generation is a distinct target identity.
+local gen6 = tmux_target_full({ generation = 6 })
+support.truthy(dispatch.target_key(gen6) ~= dispatch.target_key(tmux_target_full()),
+  "generation changes target identity key")
+target_mod.reset()
+dispatch.reset()
+print("PASS dispatch unit suite (tmux identity)")

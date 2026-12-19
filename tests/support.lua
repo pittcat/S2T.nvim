@@ -27,6 +27,13 @@ function M.configure(opts)
         cli = root .. "/missing-cmux-cli",
         dispatch_timeout_ms = 300,
       },
+      tmux = {
+        enabled = false,
+        local_enabled = true,
+        socket = nil,
+        dispatch_timeout_ms = 300,
+        hosts = {},
+      },
     },
     history = { max_items = 50 },
     system_notify = { enabled = false },

@@ -16,7 +16,12 @@ local function deep_merge(dst, src)
   end
   for key, value in pairs(src) do
     if type(value) == "table" and type(dst[key]) == "table" then
-      deep_merge(dst[key], value)
+      if vim.islist(value) or vim.islist(dst[key]) then
+        -- Lists (e.g. output.tmux.hosts) are replaced wholesale, never index-merged.
+        dst[key] = vim.deepcopy(value)
+      else
+        deep_merge(dst[key], value)
+      end
     else
       dst[key] = value
     end

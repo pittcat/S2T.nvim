@@ -19,6 +19,12 @@ local uid_cache = nil
 
 local STATUS_TEXT = {
   disabled = "集成已禁用",
+  provider_disabled = "目标提供方未启用",
+  tmux_disabled = "本机 tmux 目标已禁用",
+  tmux_local_disabled = "本机 tmux 目标未启用",
+  host_not_configured = "SSH 主机未配置",
+  invalid_host = "SSH 主机别名无效",
+  provider_unavailable = "目标提供方不可用",
   unconfigured = "未配置",
   state_insecure = "状态文件权限不安全",
   state_corrupt = "状态文件损坏",
@@ -41,7 +47,7 @@ local STATUS_TEXT = {
 }
 
 local NEXT_STEPS = {
-  disabled = "设置 output.cmux.enabled = true 并重启 Neovim",
+  disabled = "设置 output.cmux.enabled = true 或 output.tmux.enabled = true（本机）并重启 Neovim",
   unconfigured = "运行 :S2TClaudeInstall 完成一次性用户级安装",
   state_insecure = "修正状态文件权限为 0600、所在目录为 0700，再重试",
   state_corrupt = "检查状态文件内容；不要覆盖凭据，必要时运行 :S2TClaudeRotate 重新生成",
@@ -181,7 +187,13 @@ function M.settings(opts)
     state_path = fs.join(cfg.paths.base_dir, "claude-receiver.json")
   end
   state_path = expand_path(state_path)
-  local enabled = cmux_cfg.enabled == true
+  local tmux_cfg = (cfg.output and cfg.output.tmux) or {}
+  local tmux_enabled = tmux_cfg.enabled == true
+  local tmux_local = tmux_enabled and tmux_cfg.local_enabled ~= false
+  local tmux_remote = tmux_enabled and type(tmux_cfg.hosts) == "table" and #tmux_cfg.hosts > 0
+  -- Local hub is used by cmux and/or local tmux targets. Remote-only setups do
+  -- not start a local hub (KTD4: the remote helper manages the remote hub).
+  local enabled = cmux_cfg.enabled == true or tmux_local
   local dispatch_timeout = cmux_cfg.dispatch_timeout_ms or 5000
   local hub_timeout = rc.timeout_ms
   if not hub_timeout then
@@ -223,6 +235,15 @@ function M.settings(opts)
     managed_by_config = (rc.url == nil and rc.token == nil),
     config = cfg,
     cmux = cmux_cfg,
+    tmux = tmux_cfg,
+    tmux_enabled = tmux_enabled,
+    tmux_local_enabled = tmux_local,
+    tmux_remote_enabled = tmux_remote,
+    providers = {
+      cmux = cmux_cfg.enabled == true,
+      tmux_local = tmux_local,
+      tmux_remote = tmux_remote,
+    },
   }
   if legacy then
     local state = {}
@@ -1178,7 +1199,7 @@ function M.ensure_ready(opts, cb)
       error = "disabled",
       reason = "disabled",
       definite = true,
-      message = "cmux integration is disabled",
+      message = "local receiver integration is disabled (cmux/tmux targets not enabled)",
     })
   end
   if settings.legacy then

@@ -40,7 +40,16 @@ local function configure(state_file, opts)
   if opts.compatibility then
     cmux.claude_receiver.compatibility = opts.compatibility
   end
-  support.configure({ output = { cmux = cmux } })
+  support.configure({
+    output = {
+      cmux = cmux,
+      tmux = {
+        enabled = opts.tmux_enabled == true,
+        local_enabled = opts.tmux_local ~= false,
+        hosts = opts.hosts or {},
+      },
+    },
+  })
 end
 
 local function write_json_private(path, obj)
@@ -786,11 +795,57 @@ local function test_go_manager(live_go_bin)
   stop_hub(manual_file)
 end
 
+-- ---------- U1 provider routing: local tmux only starts hub; remote only does not ----------
+local function test_provider_routing()
+  -- local tmux only (cmux disabled): local hub manager is enabled and starts on demand.
+  local tmux_file, tmux_state = setup_state("tmux-only", nil)
+  configure(tmux_file, { enabled = false, tmux_enabled = true, tmux_local = true, backend = "python" })
+  local st = manager.settings()
+  support.eq(st.enabled, true, "tmux-only enables local hub manager")
+  support.eq(st.providers.cmux, false, "tmux-only provider cmux off")
+  support.eq(st.providers.tmux_local, true, "tmux-only provider tmux local on")
+  local ready = await(function(cb) manager.ensure_ready(cb) end, 7000, "tmux-only ensure_ready")
+  support.eq(ready.ok, true, "tmux-only starts local hub")
+  support.eq(ready.started, true, "tmux-only hub started by manager")
+  support.truthy(vim.fn.filereadable(tmux_file .. ".runtime.json") == 1,
+    "tmux-only hub wrote runtime state")
+  local info = await(function(cb) manager.inspect(cb) end, 4000, "tmux-only inspect")
+  support.eq(info.status, "verified", "tmux-only hub verified")
+  stop_hub(tmux_file)
+
+  -- remote only: no local hub start at all; remote helper owns the remote hub (KTD4).
+  local remote_file = setup_state("remote-only", nil)
+  configure(remote_file, {
+    enabled = false, tmux_enabled = true, tmux_local = false,
+    hosts = { { ssh = "Nuc" } }, backend = "python",
+  })
+  local rst = manager.settings()
+  support.eq(rst.enabled, false, "remote-only disables local hub manager")
+  support.eq(rst.providers.tmux_remote, true, "remote-only reports remote host")
+  local rinfo = await(function(cb) manager.inspect(cb) end, 2000, "remote-only inspect")
+  support.eq(rinfo.status, "disabled", "remote-only inspect disabled")
+  local rready = await(function(cb) manager.ensure_ready(cb) end, 2000, "remote-only ensure_ready")
+  support.eq(rready.ok, false, "remote-only ensure_ready refused")
+  support.eq(rready.error, "disabled", "remote-only ensure error disabled")
+  support.truthy(vim.fn.filereadable(remote_file .. ".runtime.json") == 0,
+    "remote-only never created local runtime state")
+
+  -- mixed: enabled again.
+  configure(tmux_file, { enabled = true, tmux_enabled = true, tmux_local = true,
+    hosts = { { ssh = "Nuc" } }, backend = "python" })
+  local mst = manager.settings()
+  support.eq(mst.enabled, true, "mixed enables local hub manager")
+  support.eq(mst.providers.tmux_remote, true, "mixed reports remote host")
+  -- restore global defaults for later suites
+  configure(remote_file, { enabled = false, tmux_enabled = false, tmux_local = true, hosts = {} })
+end
+
 local function main()
   test_disabled_zero_start()
   test_state_and_listener_diagnostics()
   test_two_neovim_shared_hub()
   test_delivery_and_cleanup()
+  test_provider_routing()
   local go_bin = test_root .. "/s2t-receiver-hub"
   local built, build_err = go_build(go_bin)
   test_go_manager(built and go_bin or nil)

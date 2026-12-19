@@ -23,15 +23,55 @@ local function short(s, n)
   return compact:sub(1, n or 8)
 end
 
+local function target_source(target)
+  if type(target) ~= "table" then
+    return "cmux"
+  end
+  if target.source == "tmux" or target.source == "ssh" then
+    return target.source
+  end
+  if type(target.location) == "table" and target.location.type == "tmux" then
+    return target.host and "ssh" or "tmux"
+  end
+  return "cmux"
+end
+
+--- Full target identity key: source/host/server instance/pane/session/agent/
+--- generation for tmux-family targets; historical workspace/surface/session for
+--- cmux targets (kept compatible with existing locks and tests).
 local function target_key(target)
   if type(target) ~= "table" then
     return "?"
   end
+  local source = target_source(target)
+  if source == "cmux" then
+    return table.concat({
+      tostring(target.workspace_id or ""),
+      tostring(target.surface_id or ""),
+      tostring(target.session_id or ""),
+    }, ":")
+  end
+  local loc = type(target.location) == "table" and target.location or {}
   return table.concat({
-    tostring(target.workspace_id or ""),
-    tostring(target.surface_id or ""),
+    source,
+    tostring(target.host or "local"),
+    tostring(loc.socket or ""),
+    tostring(loc.server_pid or ""),
+    tostring(loc.server_start or ""),
+    tostring(loc.pane_id or target.pane_id or ""),
     tostring(target.session_id or ""),
+    tostring(target.agent or target.kind or ""),
+    tostring(target.generation or ""),
   }, ":")
+end
+
+local function target_log_id(target)
+  if type(target) ~= "table" then
+    return "00000000"
+  end
+  local loc = type(target.location) == "table" and target.location or nil
+  local raw = (loc and loc.pane_id) or target.pane_id or target.surface_id
+  return short(raw)
 end
 
 local function safe_log(level, phase, fields)
@@ -139,6 +179,14 @@ function M.action_allowed(target, action)
 end
 
 function M.adapter_for(target)
+	local source = target_source(target)
+	if source == "ssh" then
+		local ok, ssh = pcall(require, "s2t.output.ssh")
+		if ok and type(ssh) == "table" then
+			return ssh
+		end
+		return nil
+	end
 	local agent = target and (target.agent or target.kind)
 	if agent == "claude" or agent == "pi" or agent == "omp" then
 		return require("s2t.output.claude")
@@ -198,19 +246,64 @@ local function is_authorized(opts, target)
 end
 
 local function clean_target(target)
+	local loc = type(target.location) == "table" and vim.deepcopy(target.location) or nil
 	return {
+		source = target_source(target),
+		host = target.host,
+		host_label = target.host_label,
 		workspace_id = target.workspace_id,
 		surface_id = target.surface_id,
 		session_id = target.session_id,
+		location = loc,
 		workspace_title = target.workspace_title,
 		surface_title = target.surface_title,
+		session_title = target.session_title,
+		session_name = target.session_name,
+		window_title = target.window_title,
+		window_name = target.window_name,
+		pane_id = target.pane_id,
 		short_id = target.short_id,
+		label = target.label,
 		version = target.version,
 		target_version = target.version,
 		agent = target.agent or target.kind,
 		generation = target.generation,
 		auth_id = target.auth_id,
 	}
+end
+
+local function valid_target(target)
+	if type(target) ~= "table" then
+		return false, "invalid_target"
+	end
+	local source = target_source(target)
+	if source == "cmux" then
+		if type(target.surface_id) ~= "string" or target.surface_id == ""
+			or type(target.workspace_id) ~= "string" or target.workspace_id == "" then
+			return false, "invalid_target"
+		end
+		return true, nil
+	end
+	local loc = target.location
+	if type(loc) ~= "table" or loc.type ~= "tmux"
+		or type(loc.pane_id) ~= "string" or loc.pane_id == ""
+		or type(loc.socket) ~= "string" or loc.socket == ""
+		or type(loc.server_pid) ~= "number"
+		or type(loc.server_start) ~= "string" or loc.server_start == "" then
+		return false, "invalid_target"
+	end
+	if type(target.session_id) ~= "string" or target.session_id == "" then
+		return false, "invalid_target"
+	end
+	if source == "ssh" then
+		local ok, target_mod = pcall(require, "s2t.core.target")
+		if not ok or type(target_mod) ~= "table"
+			or type(target_mod.is_valid_ssh_alias) ~= "function"
+			or not target_mod.is_valid_ssh_alias(target.host) then
+			return false, "invalid_host"
+		end
+	end
+	return true, nil
 end
 
 local function finish_entry(entry)
@@ -241,7 +334,7 @@ local function complete(entry, result)
   safe_log(result.ok and "info" or "debug", "request completed", {
     phase = result.status,
     latency_ms = elapsed,
-    target = short(entry.target.surface_id),
+    target = target_log_id(entry.target),
     request = short(entry.request_id),
     action = entry.action,
     version = entry.target_version,
@@ -271,7 +364,7 @@ local function mark_review_required(entry, status, code, message)
 	safe_log("warn", status == "accepted" and "request accepted" or "request unknown", {
 		phase = status,
 		latency_ms = elapsed,
-		target = short(entry.target.surface_id),
+		target = target_log_id(entry.target),
 		request = short(entry.request_id),
 		action = entry.action,
 		version = entry.target_version,
@@ -309,7 +402,7 @@ local function process_receipt(entry, receipt)
     safe_log("debug", "stale receipt ignored", {
       phase = "stale_receipt",
       request = short(receipt.request_id),
-      target = short(entry.target.surface_id),
+      target = target_log_id(entry.target),
     })
     return
   end
@@ -318,7 +411,7 @@ local function process_receipt(entry, receipt)
       phase = "stale_receipt",
       request = short(receipt.request_id),
       expected = short(entry.request_id),
-      target = short(entry.target.surface_id),
+      target = target_log_id(entry.target),
     })
     return
   end
@@ -327,7 +420,7 @@ local function process_receipt(entry, receipt)
     safe_log("warn", "stale receipt ignored", {
       phase = "stale_version",
       request = short(entry.request_id),
-      target = short(entry.target.surface_id),
+      target = target_log_id(entry.target),
     })
     return
   end
@@ -335,7 +428,35 @@ local function process_receipt(entry, receipt)
     safe_log("warn", "stale receipt ignored", {
       phase = "stale_action",
       request = short(entry.request_id),
-      target = short(entry.target.surface_id),
+      target = target_log_id(entry.target),
+    })
+    return
+  end
+  local entry_source = target_source(entry.target)
+  local entry_loc = type(entry.target.location) == "table" and entry.target.location or nil
+  if receipt.source ~= nil and tostring(receipt.source) ~= entry_source then
+    safe_log("warn", "stale receipt ignored", {
+      phase = "stale_source",
+      request = short(entry.request_id),
+      target = target_log_id(entry.target),
+    })
+    return
+  end
+  if receipt.host ~= nil and tostring(receipt.host) ~= tostring(entry.target.host or "") then
+    safe_log("warn", "stale receipt ignored", {
+      phase = "stale_host",
+      request = short(entry.request_id),
+      target = target_log_id(entry.target),
+    })
+    return
+  end
+  local receipt_loc = type(receipt.location) == "table" and receipt.location or nil
+  local receipt_pane = receipt.pane_id or (receipt_loc and receipt_loc.pane_id)
+  if receipt_pane ~= nil and entry_loc ~= nil and tostring(receipt_pane) ~= tostring(entry_loc.pane_id) then
+    safe_log("warn", "stale receipt ignored", {
+      phase = "stale_pane",
+      request = short(entry.request_id),
+      target = target_log_id(entry.target),
     })
     return
   end
@@ -481,7 +602,7 @@ function M.request(opts, cb)
     safe_log("debug", "request rejected before send", {
       phase = "rejected",
       request = short(request_id),
-      target = short(type(target) == "table" and target.surface_id or ""),
+      target = target_log_id(target),
       action = action,
       error_code = code,
     })
@@ -496,10 +617,10 @@ function M.request(opts, cb)
   if not text_ok then
     return reject(text_code, text_msg, "failed", true)
   end
-  if type(target) ~= "table"
-    or type(target.surface_id) ~= "string" or target.surface_id == ""
-    or type(target.workspace_id) ~= "string" or target.workspace_id == "" then
-    return reject("invalid_target", "目标信息不完整", "failed", true)
+  local target_valid, target_err = valid_target(target)
+  if not target_valid then
+    local msg = target_err == "invalid_host" and "SSH 主机别名无效或未配置" or "目标信息不完整"
+    return reject(target_err or "invalid_target", msg, "failed", true)
   end
   local target_version = target.version or target.target_version
   if target_version == nil or target_version == "" then
@@ -574,7 +695,13 @@ function M.request(opts, cb)
   local timeout_ms = opts.timeout_ms
   if not timeout_ms then
     local cfg = require("s2t.config").get()
-    timeout_ms = (cfg.output and cfg.output.cmux and cfg.output.cmux.dispatch_timeout_ms) or 5000
+    local source = target_source(target)
+    if source ~= "cmux" and cfg.output and cfg.output.tmux
+      and type(cfg.output.tmux.dispatch_timeout_ms) == "number" then
+      timeout_ms = cfg.output.tmux.dispatch_timeout_ms
+    else
+      timeout_ms = (cfg.output and cfg.output.cmux and cfg.output.cmux.dispatch_timeout_ms) or 5000
+    end
   end
   if type(timeout_ms) ~= "number" or timeout_ms <= 0 then
     timeout_ms = 5000
@@ -594,7 +721,7 @@ function M.request(opts, cb)
 
   safe_log("info", "request sending", {
     phase = "sending",
-    target = short(target.surface_id),
+    target = target_log_id(target),
     request = short(request_id),
     action = action,
     version = target_version,

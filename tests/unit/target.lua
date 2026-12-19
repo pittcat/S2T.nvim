@@ -842,3 +842,171 @@ end
 target.reset()
 dispatch.reset()
 print("PASS target unit suite")
+
+-- 11. U1 provider routing matrix (five rows), CLI/hub isolation and full target identity.
+local schema = require("s2t.config.schema")
+local rm_mod = require("s2t.output.receiver_manager")
+local function tmux_target(overrides)
+  local base = {
+    source = "tmux",
+    location = {
+      type = "tmux", pane_id = "%3", socket = "/tmp/tmux-501/default",
+      server_pid = 4242, server_start = "Mon Dec 19 10:00:00 2026",
+      session_id = "$1", window_id = "@2",
+    },
+    pane_id = "%3",
+    session_id = "sess-tmux-1",
+    session_title = "work",
+    window_title = "claude",
+    agent = "claude",
+    generation = 5,
+    label = "local · work · claude · %3",
+  }
+  return vim.tbl_extend("force", base, overrides or {})
+end
+local function ssh_target(host, overrides)
+  local loc = {
+    type = "tmux", pane_id = "%3", socket = "/tmp/tmux-1000/default",
+    server_pid = 5555, server_start = "Mon Dec 19 10:01:00 2026",
+    session_id = "$1", window_id = "@2",
+  }
+  local base = {
+    source = "ssh",
+    host = host,
+    host_label = host,
+    location = loc,
+    pane_id = "%3",
+    session_id = "sess-ssh-1",
+    session_title = "remote",
+    window_title = "claude",
+    agent = "claude",
+    generation = 9,
+    label = host .. " · remote · claude · %3",
+  }
+  return vim.tbl_extend("force", base, overrides or {})
+end
+-- schema rejects unsafe SSH aliases and accepts safe configured hosts.
+local bad_cfgs = {
+  { ssh = "-oProxyCommand=x" }, { ssh = "host name" }, { ssh = "host\nname" },
+  { ssh = "host;rm" }, { ssh = "" },
+}
+for _, bad in ipairs(bad_cfgs) do
+  local errs = schema.validate_config({ output = { tmux = { enabled = true, hosts = { bad } } } })
+  support.truthy(#errs > 0, "unsafe ssh alias rejected: " .. vim.inspect(bad))
+end
+support.eq(#schema.validate_config({ output = { tmux = { enabled = true, hosts = { { ssh = "Nuc", socket = "custom" } } } } }), 0,
+  "safe tmux host config accepted")
+
+local function configure_matrix(opts)
+  support.configure({
+    output = {
+      cmux = { enabled = opts.cmux == true, cli = fixture_cli, dispatch_timeout_ms = 300 },
+      tmux = {
+        enabled = opts.tmux == true,
+        local_enabled = opts.local_on ~= false,
+        hosts = opts.hosts or {},
+        dispatch_timeout_ms = 300,
+      },
+    },
+  })
+end
+
+-- row 1: both disabled -> local only, no probe
+configure_matrix({ cmux = false, tmux = false })
+target.reset()
+local p1 = target.providers()
+support.eq(p1.any, false, "both disabled: no providers")
+support.eq(p1.local_hub, false, "both disabled: no local hub")
+support.eq(rm_mod.settings().enabled, false, "both disabled: receiver disabled")
+local tab_only = vim.api.nvim_get_current_tabpage()
+support.eq(target.snapshot(tab_only), nil, "both disabled: snapshot nil")
+
+-- row 2: cmux only -> legacy behavior
+configure_matrix({ cmux = true, tmux = false })
+local p2 = target.providers()
+support.eq(p2.cmux, true, "cmux only enabled")
+support.eq(p2.tmux_local, false, "cmux only local tmux off")
+support.eq(rm_mod.settings().enabled, true, "cmux only receiver enabled")
+local cmux_b = assert(target.bind(tab_only, c1))
+support.truthy(cmux_b.source == "cmux", "cmux binding source")
+support.truthy(target.snapshot(tab_only).auth_id ~= nil, "cmux only snapshot works")
+
+-- row 3: local tmux only -> local hub enabled, zero cmux CLI calls
+configure_matrix({ cmux = false, tmux = true, local_on = true })
+reset_log()
+local p3 = target.providers()
+support.eq(p3.cmux, false, "local tmux only: cmux off")
+support.eq(p3.tmux_local, true, "local tmux only: tmux local on")
+support.eq(p3.tmux_remote, false, "local tmux only: no remote")
+support.eq(rm_mod.settings().enabled, true, "local tmux only: local hub enabled")
+support.eq(rm_mod.settings().providers.cmux, false, "settings provider cmux off")
+local tmux_b = assert(target.bind(tab_only, tmux_target()))
+support.truthy(tmux_b.source == "tmux", "local tmux binding source")
+support.truthy(target.snapshot(tab_only).auth_id ~= nil, "local tmux snapshot works")
+local tmux_snap = target.snapshot(tab_only)
+support.eq(tmux_snap.location.pane_id, "%3", "snapshot preserves pane identity")
+target.clear(tab_only)
+support.eq(target.is_authorized(tab_only, tmux_snap.auth_id), false, "tmux clear revokes auth")
+support.eq(support.read_file(log_path), nil, "local tmux only produced zero cmux CLI calls")
+
+-- row 4: remote only -> local hub disabled, remote target still snapshotable
+configure_matrix({ cmux = false, tmux = true, local_on = false, hosts = { { ssh = "Nuc" } } })
+target.reset()
+local p4 = target.providers()
+support.eq(p4.tmux_remote, true, "remote only: host configured")
+support.eq(p4.tmux_local, false, "remote only: local tmux off")
+support.eq(p4.local_hub, false, "remote only: no local hub")
+support.eq(rm_mod.settings().enabled, false, "remote only: receiver disabled")
+local ssh_b = assert(target.bind(tab_only, ssh_target("Nuc")))
+support.eq(ssh_b.host, "Nuc", "ssh binding host")
+support.truthy(target.snapshot(tab_only).auth_id ~= nil, "remote only snapshot works")
+local bad_host, bad_host_err = target.bind(tab_only, ssh_target("OtherHost"))
+support.eq(bad_host, nil, "unconfigured ssh host refused")
+support.eq(bad_host_err, "host_not_configured", "unconfigured host reason")
+local bad_alias, bad_alias_err = target.bind(tab_only, ssh_target("-oProxyCommand=x"))
+support.eq(bad_alias, nil, "unsafe ssh alias refused")
+support.eq(bad_alias_err, "invalid_host", "unsafe alias reason")
+
+-- row 5: mixed cmux + local tmux + remote
+configure_matrix({ cmux = true, tmux = true, local_on = true, hosts = { { ssh = "Nuc" } } })
+local p5 = target.providers()
+support.eq(p5.cmux and p5.tmux_local and p5.tmux_remote, true, "mixed all providers")
+support.eq(rm_mod.settings().enabled, true, "mixed receiver enabled")
+target.reset()
+local c_tab = assert(target.bind(tab_only, c1))
+support.eq(c_tab.source, "cmux", "mixed binds cmux")
+
+-- 12. Two tabpages with same pane id on different hosts keep independent bindings and identities.
+target.reset()
+local tabA = vim.api.nvim_get_current_tabpage()
+vim.cmd("tabnew")
+local tabB = vim.api.nvim_get_current_tabpage()
+local t_local = tmux_target({ session_id = "sess-local" })
+local t_remote = ssh_target("Nuc", { session_id = "sess-remote" })
+assert(target.bind(tabA, t_local))
+assert(target.bind(tabB, t_remote))
+local bindA, bindB = target.get(tabA), target.get(tabB)
+support.eq(bindA.location.pane_id, bindB.location.pane_id, "both panes named %3")
+support.truthy(target.target_identity_key(bindA) ~= target.target_identity_key(bindB),
+  "complete target identity keys differ across hosts")
+support.truthy(target.target_identity_key(bindA):find("sess-local", 1, true) ~= nil,
+  "identity includes session")
+local snapA = assert(target.snapshot(tabA))
+local snapB = assert(target.snapshot(tabB))
+target.clear(tabA)
+support.eq(target.get(tabA), nil, "clearing tabA removes only its binding")
+support.eq(target.get(tabB).session_id, "sess-remote", "tabB binding untouched")
+support.eq(target.is_authorized(tabB, snapB.auth_id), true, "tabB auth preserved")
+target.clear(tabB)
+support.eq(target.is_authorized(tabB, snapA.auth_id), false, "tabA auth cannot authorize tabB")
+vim.api.nvim_set_current_tabpage(tabA)
+if #vim.api.nvim_list_tabpages() > 1 then
+  vim.cmd("tabclose")
+end
+if vim.api.nvim_tabpage_is_valid(tabB) and #vim.api.nvim_list_tabpages() > 1 then
+  vim.api.nvim_set_current_tabpage(tabB)
+  vim.cmd("tabclose")
+end
+target.reset()
+support.configure({ output = { cmux = { enabled = false, cli = fixture_cli, dispatch_timeout_ms = 300 } } })
+print("PASS target unit suite (provider routing)")

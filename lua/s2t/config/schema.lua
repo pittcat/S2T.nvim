@@ -99,6 +99,58 @@ function M.validate_config(cfg)
     end
   end
 
+  if cfg.output and cfg.output.tmux ~= nil then
+    local tmux = cfg.output.tmux
+    if type(tmux) ~= "table" then
+      table.insert(errors, "output.tmux must be a table")
+    else
+      for _, key in ipairs({ "enabled", "local_enabled" }) do
+        if tmux[key] ~= nil and type(tmux[key]) ~= "boolean" then
+          table.insert(errors, "output.tmux." .. key .. " must be a boolean")
+        end
+      end
+      if tmux.socket ~= nil and (type(tmux.socket) ~= "string" or tmux.socket == ""
+        or tmux.socket:find("[%s%c]")) then
+        table.insert(errors, "output.tmux.socket must be a non-empty string without whitespace or control characters")
+      end
+      if tmux.dispatch_timeout_ms ~= nil
+        and (type(tmux.dispatch_timeout_ms) ~= "number" or tmux.dispatch_timeout_ms <= 0) then
+        table.insert(errors, "output.tmux.dispatch_timeout_ms must be a positive number")
+      end
+      if tmux.hosts ~= nil then
+        if type(tmux.hosts) ~= "table" then
+          table.insert(errors, "output.tmux.hosts must be a table")
+        else
+          for i, host in ipairs(tmux.hosts) do
+            local prefix = "output.tmux.hosts[" .. tostring(i) .. "]"
+            if type(host) ~= "table" then
+              table.insert(errors, prefix .. " must be a table")
+            else
+              if type(host.ssh) ~= "string" or host.ssh == ""
+                or host.ssh:sub(1, 1) == "-"
+                or host.ssh:find("[%s%c]") ~= nil
+                or not host.ssh:match("^[%w][%w%._@:%-]*$") then
+                table.insert(errors, prefix .. ".ssh must be a safe SSH alias (no option prefix, whitespace or control characters)")
+              end
+              if host.alias ~= nil and (type(host.alias) ~= "string" or host.alias == ""
+                or host.alias:find("[%c]")) then
+                table.insert(errors, prefix .. ".alias must be a string without control characters")
+              end
+              if host.socket ~= nil and (type(host.socket) ~= "string" or host.socket == ""
+                or host.socket:find("[%s%c]")) then
+                table.insert(errors, prefix .. ".socket must be a non-empty string without whitespace or control characters")
+              end
+              if host.dispatch_timeout_ms ~= nil
+                and (type(host.dispatch_timeout_ms) ~= "number" or host.dispatch_timeout_ms <= 0) then
+                table.insert(errors, prefix .. ".dispatch_timeout_ms must be a positive number")
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
   if cfg.system_notify then
     if cfg.system_notify.backend ~= nil and not is_nonempty_string(cfg.system_notify.backend) then
       table.insert(errors, "system_notify.backend must be a non-empty string")

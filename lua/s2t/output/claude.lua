@@ -267,7 +267,7 @@ function M.request(req, cb)
   local settings = receiver_manager.settings()
   if not settings.enabled then
     schedule_reject(cb, req, "cmux_disabled",
-      "cmux 集成已关闭（output.cmux.enabled=false），未发送", true)
+      "本地接收端未启用（cmux 与本机 tmux 均已关闭），未发送", true)
     return
   end
   if settings.legacy then
@@ -289,6 +289,8 @@ function M.request(req, cb)
         workspace_id = target.workspace_id,
         agent = target.agent,
         generation = target.generation,
+        source = target.source,
+        location = target.location,
       },
       timeout_ms = settings.hub_timeout_ms,
     }
@@ -338,6 +340,8 @@ function M.request(req, cb)
         workspace_id = target.workspace_id,
         agent = target.agent,
         generation = target.generation,
+        source = target.source,
+        location = target.location,
       },
       timeout_ms = active.hub_timeout_ms,
     }

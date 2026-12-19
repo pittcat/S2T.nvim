@@ -48,6 +48,13 @@ function M.get()
           omp_cli = "omp",
         },
       },
+      tmux = {
+        enabled = false,       -- 默认关闭；开启后按 local_enabled / hosts 选择目标来源
+        local_enabled = true,  -- 仅 output.tmux.enabled=true 时生效
+        socket = nil,          -- 可选：本地命名 socket（名称或路径）；nil 使用用户默认 tmux server
+        dispatch_timeout_ms = 5000,
+        hosts = {},            -- { { ssh = "别名", alias = "显示名", socket = nil } }
+      },
     },
     audio = {
       sox = "sox",

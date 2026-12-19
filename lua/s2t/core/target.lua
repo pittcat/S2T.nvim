@@ -4,7 +4,7 @@ local uuid = require("s2t.util.uuid")
 local M = {}
 
 local bindings = {} -- tabpage -> binding
-local pending_auth = {} -- tabpage -> { [auth_id] = true }
+local pending_auth = {} -- tabpage -> { [auth_id] = { version, target_key } }
 local listeners = {}
 local refresh_seq = {}
 local next_binding_version = 0
@@ -18,6 +18,125 @@ end
 
 local function cmux()
   return require("s2t.output.cmux")
+end
+
+local function tmux_config()
+  local ok, cfg_mod = pcall(require, "s2t.config")
+  if not ok or type(cfg_mod) ~= "table" or type(cfg_mod.get) ~= "function" then
+    return {}
+  end
+  local cfg = cfg_mod.get()
+  local tmux = cfg and cfg.output and cfg.output.tmux
+  if type(tmux) ~= "table" then
+    return {}
+  end
+  return tmux
+end
+
+--- Validate an SSH alias from trusted configuration (KTD5): reject option
+--- prefixes, whitespace and control characters; only safe alias characters.
+function M.is_valid_ssh_alias(alias)
+  if type(alias) ~= "string" or alias == "" or #alias > 255 then
+    return false
+  end
+  if alias:sub(1, 1) == "-" then
+    return false
+  end
+  if alias:find("[%s%c]") ~= nil then
+    return false
+  end
+  return alias:match("^[%w][%w%._@:%-]*$") ~= nil
+end
+
+--- Normalized configured SSH hosts (only safe, unique entries are kept).
+function M.tmux_hosts()
+  local cfg = tmux_config()
+  local hosts = {}
+  if cfg.enabled ~= true then
+    return hosts
+  end
+  for _, host in ipairs(type(cfg.hosts) == "table" and cfg.hosts or {}) do
+    if type(host) == "table" and M.is_valid_ssh_alias(host.ssh) then
+      local entry = {
+        ssh = host.ssh,
+        alias = type(host.alias) == "string" and host.alias ~= "" and host.alias or host.ssh,
+        socket = type(host.socket) == "string" and host.socket ~= "" and host.socket or nil,
+        dispatch_timeout_ms = host.dispatch_timeout_ms,
+      }
+      hosts[#hosts + 1] = entry
+    end
+  end
+  return hosts
+end
+
+--- Provider routing table (KTD1). Never invokes external CLIs.
+function M.providers()
+  local cmux_enabled = false
+  local ok_cmux, cmux_mod = pcall(cmux)
+  if ok_cmux and type(cmux_mod) == "table" and type(cmux_mod.is_enabled) == "function" then
+    cmux_enabled = cmux_mod.is_enabled() == true
+  end
+  local cfg = tmux_config()
+  local tmux_enabled = cfg.enabled == true
+  local local_tmux = tmux_enabled and cfg.local_enabled ~= false
+  local hosts = tmux_enabled and M.tmux_hosts() or {}
+  local remote = #hosts > 0
+  return {
+    cmux = cmux_enabled,
+    tmux = tmux_enabled,
+    tmux_local = local_tmux,
+    tmux_remote = remote,
+    any = cmux_enabled or local_tmux or remote,
+    local_hub = cmux_enabled or local_tmux,
+    hosts = hosts,
+  }
+end
+
+function M.source_of(target)
+  if type(target) ~= "table" then
+    return "cmux"
+  end
+  if target.source == "tmux" or target.source == "ssh" then
+    return target.source
+  end
+  if type(target.location) == "table" and target.location.type == "tmux" then
+    return target.host and "ssh" or "tmux"
+  end
+  return "cmux"
+end
+
+--- Whether the configured providers allow a target of this source/host.
+function M.provider_enabled_for(target)
+  local source = M.source_of(target)
+  local providers = M.providers()
+  if source == "cmux" then
+    return providers.cmux == true, "cmux_disabled"
+  end
+  if source == "tmux" then
+    if not providers.tmux then
+      return false, "tmux_disabled"
+    end
+    if not providers.tmux_local then
+      return false, "tmux_local_disabled"
+    end
+    return true, nil
+  end
+  if source == "ssh" then
+    if not providers.tmux then
+      return false, "tmux_disabled"
+    end
+    local host = target and target.host
+    if not M.is_valid_ssh_alias(host) then
+      return false, "invalid_host"
+    end
+    for _, configured in ipairs(providers.hosts) do
+      if configured.ssh == host then
+        return true, nil
+      end
+    end
+    return false, "host_not_configured"
+  end
+  return false, "unsupported_source"
 end
 
 local function emit(event)
@@ -61,8 +180,58 @@ local function revoke_tab_auth(tabpage)
   end)
 end
 
+local function session_short(value)
+  if type(value) ~= "string" or value == "" then
+    return nil
+  end
+  local compact = value:gsub("[^%w]", "")
+  if compact == "" then
+    return nil
+  end
+  return compact:sub(1, 8)
+end
+
+local function target_identity_key(target)
+  if type(target) ~= "table" then
+    return "?"
+  end
+  local source = M.source_of(target)
+  if source == "cmux" then
+    return table.concat({
+      "cmux", tostring(target.workspace_id or ""), tostring(target.surface_id or ""),
+      tostring(target.session_id or ""), tostring(target.agent or ""),
+      tostring(target.generation or ""),
+    }, ":")
+  end
+  local loc = type(target.location) == "table" and target.location or {}
+  return table.concat({
+    source,
+    tostring(target.host or "local"),
+    tostring(loc.socket or ""),
+    tostring(loc.server_pid or ""),
+    tostring(loc.server_start or ""),
+    tostring(loc.pane_id or target.pane_id or ""),
+    tostring(target.session_id or ""),
+    tostring(target.agent or ""),
+    tostring(target.generation or ""),
+  }, ":")
+end
+
+M.target_identity_key = target_identity_key
+
+local function format_tmux_label(target)
+  local host = target.host_label or target.alias or target.host
+  local host_prefix = (type(host) == "string" and host ~= "") and (host .. " · ") or ""
+  local session = target.session_title or target.session_name or "?"
+  local window = target.window_title or target.window_name or "?"
+  local pane = target.pane_id or target.location and target.location.pane_id or "?"
+  return string.format("%s%s · %s · %s", host_prefix, tostring(session), tostring(window), tostring(pane))
+end
+
 local function normalize_binding_fields(candidate)
+  local source = M.source_of(candidate)
   local target = {
+    source = source,
     surface_id = candidate.surface_id,
     workspace_id = candidate.workspace_id,
     session_id = candidate.session_id,
@@ -77,24 +246,90 @@ local function normalize_binding_fields(candidate)
     version = candidate.version,
     window_id = candidate.window_id,
     pane_id = candidate.pane_id,
+    host = candidate.host,
+    host_label = candidate.host_label or candidate.alias,
+    location = type(candidate.location) == "table" and copy(candidate.location) or nil,
+    session_name = candidate.session_name,
+    session_title = candidate.session_title,
+    session_status = candidate.session_status,
+    window_title = candidate.window_title,
+    window_name = candidate.window_name,
+    window_index = candidate.window_index,
+    pane_index = candidate.pane_index,
+    pane_tty = candidate.pane_tty,
+    tty = candidate.tty,
+    attached = candidate.attached,
+    visible = candidate.visible,
+    hidden_reason = candidate.hidden_reason,
+    terminal = type(candidate.terminal) == "table" and copy(candidate.terminal) or nil,
+    server_pid = candidate.server_pid,
+    server_start = candidate.server_start,
+    socket = candidate.socket,
   }
-  if not target.short_id and type(target.surface_id) == "string" then
-    local compact = target.surface_id:gsub("-", ""):lower()
-    target.short_id = compact:sub(1, 8)
+  if not target.short_id then
+    if type(target.surface_id) == "string" and target.surface_id ~= "" then
+      local compact = target.surface_id:gsub("-", ""):lower()
+      target.short_id = compact:sub(1, 8)
+    elseif source ~= "cmux" then
+      local pane = target.location and target.location.pane_id or target.pane_id
+      if type(pane) == "string" and pane ~= "" then
+        target.short_id = pane
+      elseif type(target.session_id) == "string" and target.session_id ~= "" then
+        target.short_id = session_short and session_short(target.session_id) or target.session_id:sub(1, 8)
+      end
+    end
   end
   if not target.label then
-    target.label = cmux().format_label(target)
+    if source == "cmux" then
+      target.label = cmux().format_label(target)
+    else
+      target.label = format_tmux_label(target)
+    end
   end
   return target
+end
+
+local function valid_location(location)
+  if type(location) ~= "table" then
+    return false
+  end
+  return location.type == "tmux"
+    and type(location.pane_id) == "string" and location.pane_id ~= ""
+    and type(location.socket) == "string" and location.socket ~= ""
+    and type(location.server_pid) == "number"
+    and type(location.server_start) == "string" and location.server_start ~= ""
 end
 
 --- Bind a target to a tabpage. Returns a copy of the stored binding.
 function M.bind(tabpage, candidate)
   tabpage = tabpage or vim.api.nvim_get_current_tabpage()
-  if type(candidate) ~= "table"
-    or type(candidate.surface_id) ~= "string" or candidate.surface_id == ""
-    or type(candidate.workspace_id) ~= "string" or candidate.workspace_id == "" then
+  if type(candidate) ~= "table" then
     return nil, "invalid_target"
+  end
+  local source = M.source_of(candidate)
+  if source == "cmux" then
+    if type(candidate.surface_id) ~= "string" or candidate.surface_id == ""
+      or type(candidate.workspace_id) ~= "string" or candidate.workspace_id == "" then
+      return nil, "invalid_target"
+    end
+  else
+    if not valid_location(candidate.location) then
+      return nil, "invalid_target"
+    end
+    if type(candidate.session_id) ~= "string" or candidate.session_id == "" then
+      return nil, "invalid_target"
+    end
+    if source == "ssh" and not M.is_valid_ssh_alias(candidate.host) then
+      return nil, "invalid_host"
+    end
+    if source == "tmux" and candidate.host ~= nil and candidate.host ~= "" then
+      return nil, "invalid_target"
+    end
+  end
+  local enabled, why = M.provider_enabled_for(candidate)
+  if not enabled and not (source == "cmux" and not M.providers().any) then
+    -- Binding disabled providers is refused so stale bindings cannot arm delivery.
+    return nil, why or "provider_disabled"
   end
   revoke_tab_auth(tabpage)
   local binding = normalize_binding_fields(candidate)
@@ -122,20 +357,24 @@ function M.list_bindings()
 end
 
 --- Snapshot the current tab binding for one request and issue a pending
---- remote authorization token. Does not call cmux when disabled or unbound.
+--- remote authorization token. Does not probe or start any provider/hub.
 function M.snapshot(tabpage)
   tabpage = tabpage or vim.api.nvim_get_current_tabpage()
-  if not cmux().is_enabled() then
-    return nil
-  end
   local binding = bindings[tabpage]
   if not binding then
+    return nil
+  end
+  local enabled = M.provider_enabled_for(binding)
+  if not enabled then
     return nil
   end
   local snap = copy(binding)
   local auth_id = uuid.v4()
   pending_auth[tabpage] = pending_auth[tabpage] or {}
-  pending_auth[tabpage][auth_id] = true
+  pending_auth[tabpage][auth_id] = {
+    version = binding.version,
+    target_key = target_identity_key(binding),
+  }
   snap.auth_id = auth_id
   snap.version = binding.version
   return snap
@@ -146,7 +385,7 @@ function M.is_authorized(tabpage, auth_id)
     return false
   end
   local tokens = pending_auth[tabpage]
-  return tokens ~= nil and tokens[auth_id] == true
+  return tokens ~= nil and tokens[auth_id] ~= nil
 end
 
 function M.release_auth(tabpage, auth_id)
@@ -262,16 +501,72 @@ local function normalized_info(binding, status, visible, reason, label, target)
   }
 end
 
-local function resolve_binding_parsed(tabpage, binding, parsed, emit_update)
-  local resolved = cmux().resolve_binding(parsed, binding)
+local function tmux_provider()
+  local ok, mod = pcall(require, "s2t.output.tmux")
+  if ok and type(mod) == "table" then
+    return mod
+  end
+  return nil
+end
+
+local function load_provider_state(source, binding, opts, cb)
+  if source == "cmux" then
+    return load_topology(opts, cb)
+  end
+  local mod = tmux_provider()
+  if not mod or type(mod.fetch_state) ~= "function" then
+    vim.schedule(function()
+      cb({ ok = false, error = "provider_unavailable" })
+    end)
+    return nil
+  end
+  local invoked, proc = pcall(mod.fetch_state, binding, opts, function(res)
+    cb({
+      ok = res and res.ok == true,
+      error = res and res.error or nil,
+      state = res and (res.state or res) or nil,
+    })
+  end)
+  if not invoked then
+    vim.schedule(function()
+      cb({ ok = false, error = "provider_error" })
+    end)
+    return nil
+  end
+  return proc
+end
+
+local function resolve_provider_binding(source, state, binding)
+  if source == "cmux" then
+    return cmux().resolve_binding(state, binding)
+  end
+  local mod = tmux_provider()
+  if not mod or type(mod.resolve_binding) ~= "function" then
+    return { status = "error", reason = "provider_unavailable", visible = false }
+  end
+  local ok, resolved = pcall(mod.resolve_binding, state, binding)
+  if not ok or type(resolved) ~= "table" then
+    return { status = "error", reason = "provider_error", visible = false }
+  end
+  return resolved
+end
+
+local function resolve_binding_parsed(tabpage, binding, parsed, emit_update, source)
+  local resolved = resolve_provider_binding(source or "cmux", parsed, binding)
   local res_status = resolved.status
   if res_status == "ok" or res_status == "hidden" then
     local target = resolved.target
     if target then
-      binding.workspace_title = target.workspace_title or binding.workspace_title
-      binding.surface_title = target.surface_title or binding.surface_title
-      binding.short_id = target.short_id or binding.short_id
-      binding.label = target.label or binding.label
+      for _, field in ipairs({
+        "workspace_title", "surface_title", "short_id", "label",
+        "session_title", "session_name", "window_title", "window_name",
+        "window_index", "pane_index", "pane_tty", "tty", "attached", "visible",
+        "hidden_reason", "server_pid", "server_start", "socket", "pane_id",
+      }) do
+        if target[field] ~= nil then
+          binding[field] = target[field]
+        end
+      end
     end
     binding.preview_status = res_status
     binding.preview_reason = resolved.reason
@@ -308,7 +603,18 @@ function M.refresh(tabpage, opts, cb)
   refresh_seq[tabpage] = (refresh_seq[tabpage] or 0) + 1
   local seq = refresh_seq[tabpage]
   local bound_version = binding.version
-  return load_topology(opts, function(res)
+  local source = M.source_of(binding)
+  local enabled, why = M.provider_enabled_for(binding)
+  if not enabled then
+    binding.preview_status = "error"
+    binding.preview_reason = why or "provider_disabled"
+    vim.schedule(function()
+      cb(normalized_info(binding, "error", false, why or "provider_disabled",
+        binding.label, nil))
+    end)
+    return nil
+  end
+  return load_provider_state(source, binding, opts, function(res)
     local current = bindings[tabpage]
     if not current then
       cb({ bound = false, status = "unbound", visible = false, reason = "unbound" })
@@ -323,7 +629,8 @@ function M.refresh(tabpage, opts, cb)
       cb(info)
       return
     end
-    if not res.ok or not res.parsed then
+    local state = res.state or res.parsed
+    if not res.ok or not state then
       local reason = res.error or "invalid_topology"
       current.preview_status = "error"
       current.preview_reason = reason
@@ -331,7 +638,7 @@ function M.refresh(tabpage, opts, cb)
       cb(normalized_info(current, "error", false, reason, current.label, nil))
       return
     end
-    local info = resolve_binding_parsed(tabpage, current, res.parsed, true)
+    local info = resolve_binding_parsed(tabpage, current, state, true, source)
     cb(info)
   end)
 end
@@ -356,6 +663,39 @@ function M.preview(target, opts, cb)
       })
     end)
     return nil
+  end
+
+  local source = M.source_of(target)
+  if source ~= "cmux" then
+    local enabled, why = M.provider_enabled_for(target)
+    if not enabled then
+      vim.schedule(function()
+        cb({
+          status = "error",
+          visible = false,
+          flashed = false,
+          error = why or "provider_disabled",
+          reason = why or "provider_disabled",
+          label = target.label or format_tmux_label(target),
+        })
+      end)
+      return nil
+    end
+    local mod = tmux_provider()
+    if not mod or type(mod.preview) ~= "function" then
+      vim.schedule(function()
+        cb({
+          status = "error",
+          visible = false,
+          flashed = false,
+          error = "provider_unavailable",
+          reason = "provider_unavailable",
+          label = target.label or format_tmux_label(target),
+        })
+      end)
+      return nil
+    end
+    return mod.preview(target, opts, cb)
   end
 
   local function finish_from_parsed(parsed)
@@ -701,7 +1041,31 @@ function M.revalidate(target_snapshot, opts, cb)
   end
   opts = opts or {}
   cb = cb or function() end
-  if type(target_snapshot) ~= "table" or type(target_snapshot.surface_id) ~= "string" then
+  if type(target_snapshot) ~= "table" then
+    vim.schedule(function()
+      cb({ ok = false, status = "error", reason = "invalid_target" })
+    end)
+    return
+  end
+  local source = M.source_of(target_snapshot)
+  if source ~= "cmux" then
+    local enabled, why = M.provider_enabled_for(target_snapshot)
+    if not enabled then
+      vim.schedule(function()
+        cb({ ok = false, status = "error", reason = why or "provider_disabled" })
+      end)
+      return
+    end
+    local mod = tmux_provider()
+    if not mod or type(mod.revalidate) ~= "function" then
+      vim.schedule(function()
+        cb({ ok = false, status = "error", reason = "provider_unavailable" })
+      end)
+      return
+    end
+    return mod.revalidate(target_snapshot, opts, cb)
+  end
+  if type(target_snapshot.surface_id) ~= "string" then
     vim.schedule(function()
       cb({ ok = false, status = "error", reason = "invalid_target" })
     end)
