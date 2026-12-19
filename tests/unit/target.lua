@@ -899,6 +899,25 @@ end
 support.eq(#schema.validate_config({ output = { tmux = { enabled = true, hosts = { { ssh = "Nuc", socket = "custom" } } } } }), 0,
   "safe tmux host config accepted")
 
+-- Empty map overrides must not erase map defaults (credentials/env regression),
+-- while explicit list replacement still clears configured hosts.
+do
+  local cfg_mod = require("s2t.config")
+  support.configure({
+    output = { cmux = { enabled = false }, tmux = { enabled = true, hosts = { { ssh = "Nuc" } } } },
+  })
+  local first = cfg_mod.get()
+  support.truthy(type(first.doubao) == "table" and type(first.doubao.url) == "string",
+    "empty map override did not wipe doubao defaults")
+  support.truthy(type(first.deepseek) == "table" and first.deepseek.base_url ~= nil,
+    "empty map override did not wipe deepseek defaults")
+  support.eq(#require("s2t.core.target").tmux_hosts(), 1, "hosts configured before clear")
+  support.configure({ output = { tmux = { hosts = {} } } })
+  support.eq(#require("s2t.core.target").tmux_hosts(), 0, "explicit empty list clears hosts")
+  support.truthy(type(cfg_mod.get().doubao) == "table" and cfg_mod.get().doubao.url ~= nil,
+    "list clear left unrelated map defaults intact")
+end
+
 local function configure_matrix(opts)
   support.configure({
     output = {

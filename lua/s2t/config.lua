@@ -16,8 +16,10 @@ local function deep_merge(dst, src)
   end
   for key, value in pairs(src) do
     if type(value) == "table" and type(dst[key]) == "table" then
-      if vim.islist(value) or vim.islist(dst[key]) then
-        -- Lists (e.g. output.tmux.hosts) are replaced wholesale, never index-merged.
+      if vim.islist(value) and vim.islist(dst[key]) then
+        -- Lists (e.g. output.tmux.hosts) are replaced wholesale, never
+        -- index-merged. Empty map-shaped override sections (e.g. an empty
+        -- env_overrides().doubao table) must not erase map defaults.
         dst[key] = vim.deepcopy(value)
       else
         deep_merge(dst[key], value)
