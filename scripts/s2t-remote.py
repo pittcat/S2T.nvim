@@ -1716,6 +1716,10 @@ def lifecycle_install(op: str, package_dir: Path, data: Path, rid: str) -> dict:
                "--data-dir", str(data), "--state-file", str(state_file),
                "--go-binary", str(data / "bin" / "s2t-receiver-hub"), "--json"]
         env = dict(os.environ)
+        if not env.get("S2T_CLAUDE_CLI") and shutil.which("claude") is None:
+            local_claude = Path.home() / ".local" / "bin" / "claude"
+            if local_claude.is_file() and os.access(local_claude, os.X_OK):
+                env["S2T_CLAUDE_CLI"] = str(local_claude)
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180,
                               stdin=subprocess.DEVNULL, env=env)
         if proc.returncode != 0:
