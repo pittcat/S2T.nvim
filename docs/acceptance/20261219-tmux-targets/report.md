@@ -23,6 +23,7 @@
 | Fix U4 | `f162a4d0e5f1cd5380ebf349cfe7abed05c39cfc` | Short SSH ControlPath + timeout channel cancellation |
 | Fix U5 | `ea7eeb0a36c54a9065088153b188ccd0e0618c9f` | Find `~/.local/bin/claude` in non-interactive SSH installer |
 | U7 | `4b46eb21d727b00b083eef97e0ad18d2d72e9bcf` | Acceptance harness/docs/evidence + final report |
+| U7 live evidence | `39ee32a88004af34e5e5061efe8a57de635389cc` | Acoustic cue live-mic harness support, local/SSH Claude live fill+submit evidence, updated PASS/BLOCKED report |
 
 ## 2. Offline, deployment, and remote lifecycle gates
 
@@ -150,8 +151,7 @@ python3 tests/e2e/tmux_voice.py --mode live --action submit \
 
 ## 8. Finalization note
 
-U7 delivery commit: `4b46eb21d727b00b083eef97e0ad18d2d72e9bcf` (plus this
-finalization report update). All unit/fix/U7 commits listed in §1 are verified
+U7 delivery commits: `4b46eb21d727b00b083eef97e0ad18d2d72e9bcf` and live evidence/follow-up `39ee32a88004af34e5e5061efe8a57de635389cc` (plus this finalization report update). All unit/fix/U7 commits listed in §1 are verified
 on `origin/main`. Full offline suite, Go tests and deployment verification were
 re-run green after the fixes; V1–V11 live matrix remains partially BLOCKED as
 listed in §6 and Definition of Done is not claimed complete. Merge and release
