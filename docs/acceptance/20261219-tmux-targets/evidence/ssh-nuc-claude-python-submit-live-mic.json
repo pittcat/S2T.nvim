@@ -1,0 +1,34 @@
+{
+  "mode": "live",
+  "action": "submit",
+  "ssh_host": "Nuc",
+  "audio_source": "live microphone (acoustic TTS cue)",
+  "session_id": "d716e93d-384b-406e-8a8c-aef3db48a995",
+  "final_text": "Hello.",
+  "bound": {
+    "label": "Nuc · s2t-live-remote-7b · cd · %1",
+    "visible": false,
+    "agent": "claude",
+    "source": "ssh",
+    "session_id": "d716e93d-384b-406e-8a8c-aef3db48a995",
+    "pane": "%1",
+    "host": "Nuc"
+  },
+  "border": {
+    "bottom": " Enter 提交 | C-s 填入 | Tab 切换目标 | f 重闪 | y 复制 | p 润色 | q 取消 ",
+    "top": " 待确认 | Nuc · s2t-live-remote-7b · cd · %1 · s2t-claude2:cd.%1 · claude · d716e93d "
+  },
+  "pre_confirm_dispatch": 0,
+  "history_id": "d147ba8f-6da9-4603-978e-94eb1cbb7d0d",
+  "receipt": {
+    "definite": true,
+    "status": "submitted",
+    "action": "submit",
+    "ok": true,
+    "request_id": "b808d464-8c76-457d-8886-5732fe15b477"
+  },
+  "target_user_msgs_before": 0,
+  "target_user_msgs_after": 1,
+  "target_user_delta": 1,
+  "control_user_delta": 0
+}
