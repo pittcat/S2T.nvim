@@ -40,6 +40,10 @@ function log(event, fields = {}) {
 
 const state = { draft: initialDraft, fills: [], submits: [], busy: false };
 const hooks = {};
+// PromptSubmitResult shape controls: "plugin" (origin kind plugin), "no_origin"
+// (success result without origin), "drop" (hook veto with drop reason), "unverified".
+let submitMode = 'plugin';
+let submitDropReason = 'prompt dropped by hook';
 
 const host = {
   http: {
@@ -71,7 +75,16 @@ const host = {
       log('submit', { text, asUser, wait });
       state.submits.push(text);
       state.draft = '';
-      return { origin: { kind: 'plugin', name: 's2t-claude-receiver' } };
+      if (submitMode === 'no_origin') {
+        return { text };
+      }
+      if (submitMode === 'drop') {
+        return { drop: submitDropReason };
+      }
+      if (submitMode === 'unverified') {
+        return {};
+      }
+      return { text, origin: { kind: 'plugin', name: 's2t-claude-receiver', asUser: true } };
     },
   },
 };
@@ -97,6 +110,10 @@ rl.on('line', async line => {
     if (cmd.cmd === 'set_draft') {
       state.draft = String(cmd.text ?? '');
       log('draft_set', { text: state.draft });
+    } else if (cmd.cmd === 'set_submit_result') {
+      submitMode = String(cmd.mode ?? 'plugin');
+      if (typeof cmd.reason === 'string') submitDropReason = cmd.reason;
+      log('submit_result_set', { mode: submitMode, reason: submitDropReason });
     } else if (cmd.cmd === 'turn_start' && hooks['turn.start']) {
       await hooks['turn.start'](host, {}, identity);
       log('turn_started');

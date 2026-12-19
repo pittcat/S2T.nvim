@@ -24,6 +24,7 @@ end
 
 expect_ok("hub_contract.py", { "python3", "tests/integration/hub_contract.py" }, 240000)
 expect_ok("plugin_js.py", { "python3", "tests/integration/plugin_js.py" }, 120000)
+expect_ok("plugin_deploy.py", { "python3", "tests/integration/plugin_deploy.py" }, 120000)
 if vim.fn.executable("bun") == 1 then
   expect_ok("agent_extensions.ts", { "bun", "tests/integration/agent_extensions.ts" }, 120000)
 else

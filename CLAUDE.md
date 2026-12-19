@@ -5,6 +5,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## 强制规则
 
 - **未经用户明确允许，绝对禁止创建新分支**（包括 `git checkout -b`、`git switch -c`、`git worktree` 创建新分支等任何形式）。默认只在当前分支上工作；`main` 上可以直接提交。需要分支时先询问用户并获得明确同意。
+- **接收端插件改动后必须脚本部署并校验**：凡修改 `lua/s2t/output/claude_plugin/**`、`receiver/extensions/**`、Claude receiver hub 安装逻辑或 `scripts/install-receiver-plugins.*`，测试通过后必须运行 `./scripts/install-receiver-plugins.sh`，完成本机 Claude Code 插件与 Pi/OMP 扩展的安装/更新以及模板一致性、权限、密钥隔离和 Hub 校验（可再用 `--verify-only` 复核）。不要在交付时要求用户进入 Neovim 手动执行 `:S2TClaudeUpdate` / `:S2TPiInstall` / `:S2TOmpInstall`。若修改了 `receiver/*.go` 或 Go Hub，先运行 `./scripts/build-receiver-hub.sh`。
+- **脚本与 Neovim 安装命令必须保持同一套安装约定**：两者共用安装目录、`.s2t-install.json` 所有权标记和密钥策略；更新时必须复用已有 Pi/OMP agent secret（`setup-agent --ensure`），拒绝覆盖非自有目录，Claude 插件刷新不得丢弃 `agent_secrets`，避免重复安装、凭据无故轮换或两边冲突。
 
 ## Project Overview
 

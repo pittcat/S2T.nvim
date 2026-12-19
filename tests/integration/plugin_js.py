@@ -220,6 +220,33 @@ def test_plugin_interaction() -> None:
         all_wire = json.dumps(harness.fetches(), ensure_ascii=False)
         assert hub.state["bootstrap_token"] not in all_wire
         assert hub.state["control_token"] not in all_wire
+
+        # 4) PromptSubmitResult handling: success without origin is still submitted;
+        # a drop is a definite failure with its reason; unknown shape stays unknown.
+        harness.send({"cmd": "turn_complete"})
+        wait_event(harness.events_path, "turn_completed", 2)
+        harness.send({"cmd": "set_submit_result", "mode": "no_origin"})
+        wait_event(harness.events_path, "submit_result_set", 1)
+        rid6, st, data = control_fill_request(hub, target, "submit", "no origin success")
+        assert st == 200 and data["ok"] is True and data["status"] == "submitted", data
+
+        harness.send({"cmd": "turn_complete"})
+        wait_event(harness.events_path, "turn_completed", 3)
+        harness.send({"cmd": "set_submit_result", "mode": "drop", "reason": "policy removed prompt"})
+        wait_event(harness.events_path, "submit_result_set", 2)
+        rid7, st, data = control_fill_request(hub, target, "submit", "dropped prompt")
+        assert st == 200 and data["ok"] is False, data
+        assert data["status"] == "failed" and data["definite"] is True, data
+        assert data["code"] == "submit_dropped" and data["message"] == "policy removed prompt", data
+
+        harness.send({"cmd": "turn_complete"})
+        wait_event(harness.events_path, "turn_completed", 4)
+        harness.send({"cmd": "set_submit_result", "mode": "unverified"})
+        wait_event(harness.events_path, "submit_result_set", 3)
+        rid8, st, data = control_fill_request(hub, target, "submit", "unverified shape")
+        assert st == 200 and data["ok"] is False, data
+        assert data["status"] == "unknown" and data["definite"] is False, data
+        assert data["code"] == "submit_unverified", data
     finally:
         if harness:
             harness.stop()

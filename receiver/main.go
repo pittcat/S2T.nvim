@@ -279,6 +279,7 @@ func cmdSetupAgent(args []string) int {
 	stateArg := fs.String("state-file", "", "state file path")
 	agent := fs.String("agent", "", "agent name (pi|omp)")
 	remove := fs.Bool("remove", false, "remove the agent secret and disable the extension")
+	ensure := fs.Bool("ensure", false, "reuse the existing agent secret instead of rotating it")
 	_ = fs.Bool("json", false, "emit machine-readable JSON (default)")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -286,6 +287,9 @@ func cmdSetupAgent(args []string) int {
 	name := strings.TrimSpace(*agent)
 	if name != "pi" && name != "omp" {
 		return fail("invalid_agent", "agent must be pi or omp")
+	}
+	if *remove && *ensure {
+		return fail("invalid_flags", "--ensure cannot be combined with --remove")
 	}
 	statePath, err := normalizeStatePath(*stateArg)
 	if err != nil {
@@ -316,23 +320,29 @@ func cmdSetupAgent(args []string) int {
 		_ = json.Unmarshal(existing, &secrets)
 	}
 	secret := ""
+	reused := false
 	if *remove {
 		delete(secrets, name)
+	} else if *ensure && secrets[name] != "" {
+		secret = secrets[name]
+		reused = true
 	} else {
 		secret = randomHex(24)
 		secrets[name] = secret
 	}
-	encodedSecrets, err := json.Marshal(secrets)
-	if err != nil {
-		return fail("state_corrupt", err.Error())
-	}
-	doc["agent_secrets"] = encodedSecrets
-	out, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		return fail("state_corrupt", err.Error())
-	}
-	if err := writePrivate(statePath, append(out, '\n')); err != nil {
-		return fail("state_write_failed", err.Error())
+	if !reused {
+		encodedSecrets, err := json.Marshal(secrets)
+		if err != nil {
+			return fail("state_corrupt", err.Error())
+		}
+		doc["agent_secrets"] = encodedSecrets
+		out, err := json.MarshalIndent(doc, "", "  ")
+		if err != nil {
+			return fail("state_corrupt", err.Error())
+		}
+		if err := writePrivate(statePath, append(out, '\n')); err != nil {
+			return fail("state_write_failed", err.Error())
+		}
 	}
 	reply := map[string]any{
 		"ok":         true,

@@ -136,7 +136,7 @@ for _, agent in ipairs({ "pi", "omp" }) do
   support.truthy(index:find("BOOT-TOKEN-MUST-NOT-LEAK", 1, true) == nil,
     "bootstrap token not rendered into extension")
   support.eq(#calls.setup, 1, "setup-agent called once")
-  support.eq(calls.setup[1].action, "rotate", "setup-agent rotates/creates secret")
+  support.eq(calls.setup[1].action, "ensure", "setup-agent ensures secret without unnecessary rotation")
   support.eq(#calls.hub, 1, "hub enable called once")
   support.eq(calls.hub[1].path, "/control/enable_agent", "hub enable path")
   support.eq(calls.hub[1].payload.agent, agent, "hub enable agent")

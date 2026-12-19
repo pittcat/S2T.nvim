@@ -1679,6 +1679,15 @@ def test_multi_agent_capabilities_and_isolation(hub: HubProc, go_binary: str) ->
     rotated_secret = setup["secret"]
     assert rotated_secret != omp_secret
     assert hub.state["control_token"] not in proc.stdout and hub.state["bootstrap_token"] not in proc.stdout
+    # --ensure reuses the existing secret on install/update without rewriting it.
+    state_before_ensure = read_json(hub.state_file)
+    proc_ensure = subprocess.run([go_binary, "setup-agent", "--state-file", str(hub.state_file),
+                                  "--agent", "omp", "--ensure", "--json"],
+                                 capture_output=True, text=True, timeout=10)
+    assert proc_ensure.returncode == 0, proc_ensure.stderr
+    ensured = json.loads(proc_ensure.stdout.strip().splitlines()[-1])
+    assert ensured["ok"] is True and ensured["secret"] == rotated_secret, ensured
+    assert read_json(hub.state_file) == state_before_ensure, "ensure rewrote state"
     state_now = read_json(hub.state_file)
     assert state_now["control_token"] == hub.state["control_token"]
     assert state_now["bootstrap_token"] == hub.state["bootstrap_token"]

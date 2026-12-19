@@ -462,6 +462,10 @@ def state_with_defaults(base: dict, port: int, bootstrap_token: str, control_tok
     ):
         if key in base:
             new_state[key] = base[key]
+    # Claude plugin setup/update/rotate must not drop Pi/OMP install secrets;
+    # those are owned by Go setup-agent and survive Claude credential changes.
+    if isinstance(base.get("agent_secrets"), dict) and base["agent_secrets"]:
+        new_state["agent_secrets"] = dict(base["agent_secrets"])
     if "claude_sessions_dir" in base:
         new_state["claude_sessions_dir"] = base["claude_sessions_dir"]
     elif "S2T_CLAUDE_SESSIONS_DIR" in os.environ:
@@ -487,7 +491,7 @@ def setup_state(args: argparse.Namespace, *, acquire_lock: bool = True) -> tuple
         except ValueError as exc:
             return 2, str(exc)
         if getattr(args, "rotate", False):
-            state = {k: v for k, v in state.items() if k in ("claude_sessions_dir",)}
+            state = {k: v for k, v in state.items() if k in ("claude_sessions_dir", "agent_secrets")}
         port = int(getattr(args, "port", None) or state.get("port") or 39271)
         bootstrap_token = state.get("bootstrap_token") or secrets.token_hex(24)
         control_token = state.get("control_token") or secrets.token_hex(24)
@@ -1709,6 +1713,7 @@ CODE_MESSAGES = {
     "fill_unverified": "填入后校验不一致，结果未知；请先核对接收端",
     "submit_error": "提交结果未知，请先核对接收端；禁止自动重试",
     "submit_unverified": "提交结果未知，请先核对接收端；禁止自动重试",
+    "submit_dropped": "提交被接收端拒绝，未发送",
     "unsupported_action": "接收端不支持该动作",
     "receipt_lost": "等待接收回执超时，结果未知；请先核对接收端，禁止自动重试",
     "target_timeout": "等待目标会话接收超时，未确认写入",

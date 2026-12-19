@@ -201,6 +201,9 @@ cmux target integration (default off):
     per-session guards, matched receipts, unknown-result no-retry). One-time
     explicit install: :S2TClaudeInstall or
       python3 lua/s2t/output/claude_receiver_hub.py install
+    Standalone deploy/update + verify (no Neovim needed):
+      ./scripts/install-receiver-plugins.sh [--agents claude,pi,omp]
+      [--verify-only] [--json]
     Manual compatibility: claude_receiver_hub.py setup, serve --state-file ...
     and claude --plugin-dir <rendered-plugin-dir> still work. Optional Go
     backend: scripts/build-receiver-hub.sh, then backend = "go". See

@@ -180,6 +180,8 @@ local function run_setup_agent(settings, secret_action, opts)
   }
   if secret_action == "remove" then
     table.insert(cmd, "--remove")
+  elseif secret_action == "ensure" then
+    table.insert(cmd, "--ensure")
   end
   local res = run_command(cmd, 10000)
   if res.code ~= 0 then
@@ -498,7 +500,10 @@ function M.install(agent, opts, cb)
         detail = marker_err })
     end
   end
-  local setup = run_setup_agent(settings, "rotate", opts)
+  -- Reuse an existing agent secret on update so re-running the installer
+  -- (from Neovim or scripts/install-receiver-plugins.sh) does not rotate
+  -- credentials or invalidate a live client needlessly.
+  local setup = run_setup_agent(settings, "ensure", opts)
   if not setup.ok then
     return cb({ ok = false, error = setup.error or "setup_agent_failed", detail = setup.detail })
   end

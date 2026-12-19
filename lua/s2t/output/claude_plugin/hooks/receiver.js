@@ -297,7 +297,16 @@ export const register = on => {
           busy = true
           try {
             const submitted = await $.prompt.submit({ text: reqItem.text, asUser: true, wait: false })
-            if (submitted && submitted.origin && submitted.origin.kind === 'plugin') {
+            // PromptSubmitResult from the mod API: success resolves { text, context?, origin? }
+            // (origin is optional), while a veto resolves { drop: reason }.
+            if (submitted && typeof submitted.drop === 'string') {
+              busy = false
+              reply.ok = false
+              reply.status = 'failed'
+              reply.definite = true
+              reply.code = 'submit_dropped'
+              reply.message = submitted.drop
+            } else if (submitted && typeof submitted.text === 'string') {
               reply.ok = true
               reply.status = 'submitted'
               reply.definite = true

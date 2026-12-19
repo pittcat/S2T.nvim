@@ -539,6 +539,53 @@ local function main()
     support.wait(function() return not h_acc.is_alive() end, 1000)
     support.eq(ev_acc.results[1].result.status, "accepted", "on_result received accepted status")
 
+    -- Scenario E2b: a pre-existing review lock rejects a new request locally; the popup
+    -- reports that this request was not sent, keeps text/target, and only resends after
+    -- editing the text with explicit ack.
+    for _, prior_case in ipairs({
+      { code = "unknown_requires_review", status = "unknown", state = "unknown",
+        message = "结果未知，请先核对接收端；禁止自动重试" },
+      { code = "accepted_requires_review", status = "accepted", state = "accepted",
+        message = "目标已受理待核对，请先核对接收端；禁止自动重发" },
+    }) do
+      local ft_lock = make_fake_target({ t1, t2 })
+      local fd_lock = make_fake_dispatch()
+      local lock_text = "new text blocked by prior " .. prior_case.code
+      local h_lock = open_remote({
+        text = lock_text, target = t1, dispatch = fd_lock, target_mod = ft_lock,
+      })
+      focus(h_lock)
+      support.wait(function() return #ft_lock.preview_calls >= 1 end, 1000)
+      complete_preview(ft_lock.preview_calls[1])
+      settle(30)
+      keys("<CR>")
+      support.wait(function() return #fd_lock.requests == 1 end, 1000)
+      fd_lock.respond(1, {
+        ok = false, status = prior_case.status, definite = false,
+        code = prior_case.code, message = prior_case.message,
+      })
+      support.wait(function() return h_lock.get_state() == prior_case.state end, 1000)
+      support.eq(h_lock.get_buf_text(), lock_text, prior_case.code .. " retains current text")
+      support.truthy(h_lock.is_alive(), prior_case.code .. " popup stays open")
+      support.truthy(tostring(h_lock.get_failure_reason()):find("本次未发送", 1, true) ~= nil,
+        prior_case.code .. " reason says current request not sent")
+      support.truthy(h_lock.get_border_text().bottom:find("本次未发送", 1, true) ~= nil,
+        prior_case.code .. " border says current request not sent")
+      keys("<CR>")
+      settle(40)
+      support.eq(#fd_lock.requests, 1, prior_case.code .. " repeat confirm blocked")
+      keys("i!<Esc>")
+      vim.api.nvim_exec_autocmds("TextChangedI", { buffer = h_lock.bufnr })
+      support.wait(function() return h_lock.get_state() == "pending" end, 1000)
+      keys("<CR>")
+      support.wait(function() return #fd_lock.requests == 2 end, 1000)
+      support.eq(fd_lock.requests[2].opts.acknowledge_unknown, true,
+        prior_case.code .. " explicit edit ack required for resend")
+      fd_lock.respond(2, { ok = true, status = "submitted" })
+      support.wait(function() return h_lock.get_state() == "submitted" end, 1000)
+      support.wait(function() return not h_lock.is_alive() end, 1000)
+    end
+
     -- Scenario E3: disabled action is refused in Lua before dispatch and shown in border.
     local t_fill_only = make_candidate("ffff0004-0000-4000-8000-000000000014", "OMP", "omp")
     t_fill_only.session_id = "native-omp-14"

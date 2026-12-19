@@ -238,6 +238,7 @@ function M._open_remote(opts, remote)
   local pending_tab_presses = 0
   local unknown_text = nil
   local need_ack_unknown = false
+  local blocked_previous = false
   local augroup = nil
 
   local function label_for(target)
@@ -328,9 +329,17 @@ function M._open_remote(opts, remote)
     elseif state == "sending" then
       border_bottom = " 正在发送，等待接收端回执；请勿重复确认或改投目标 "
     elseif state == "accepted" then
-      border_bottom = " 已受理待核对：请先核对接收端，禁止自动重发；编辑正文后可重新确认 "
+      if blocked_previous then
+        border_bottom = " 上次请求待核对，本次未发送：请先核对接收端，禁止自动重发；编辑正文后可重新确认 "
+      else
+        border_bottom = " 已受理待核对：请先核对接收端，禁止自动重发；编辑正文后可重新确认 "
+      end
     elseif state == "unknown" then
-      border_bottom = " 结果未知：请先核对接收端，禁止自动重试；编辑正文后可重新确认 "
+      if blocked_previous then
+        border_bottom = " 上次请求待核对，本次未发送：请先核对接收端，禁止自动重试；编辑正文后可重新确认 "
+      else
+        border_bottom = " 结果未知：请先核对接收端，禁止自动重试；编辑正文后可重新确认 "
+      end
     elseif state == "failed" then
       local reason = tostring(failure_reason or "失败")
       if #reason > 60 then
@@ -490,6 +499,7 @@ function M._open_remote(opts, remote)
     failure_reason = nil
     unknown_text = nil
     need_ack_unknown = false
+    blocked_previous = false
     update_border()
   end
 
@@ -550,6 +560,7 @@ function M._open_remote(opts, remote)
         state = "pending"
         unknown_text = nil
         need_ack_unknown = true
+        blocked_previous = false
         failure_reason = nil
         update_border()
         notify.info("正文已修改，可重新确认；请确认已核对接收端")
@@ -560,6 +571,7 @@ function M._open_remote(opts, remote)
   local function finish_failure(message)
     state = "failed"
     failure_reason = message
+    blocked_previous = false
     set_modifiable(true)
     update_border()
   end
@@ -624,6 +636,7 @@ function M._open_remote(opts, remote)
     local snapshot_target = vim.deepcopy(selected_target)
     state = "sending"
     failure_reason = nil
+    blocked_previous = false
     set_modifiable(false)
     update_border()
 
@@ -656,24 +669,40 @@ function M._open_remote(opts, remote)
             pcall(target_mod.preview, snapshot_target, { flash = true }, function() end)
           end
         elseif result and result.status == "accepted" then
+          local prior_blocked = result.code == "accepted_requires_review"
           state = "accepted"
-          failure_reason = result.message or "目标已受理但未确认完成，请先核对接收端；禁止自动重发"
+          blocked_previous = prior_blocked
+          failure_reason = prior_blocked
+            and "该目标有上一次待核对的请求，本次未发送；请先核对接收端，编辑正文后可重新确认"
+            or (result.message or "目标已受理但未确认完成，请先核对接收端；禁止自动重发")
           unknown_text = snapshot_text
           need_ack_unknown = false
           set_modifiable(true)
           update_border()
-          notify.warn(string.format("S2T 已受理待核对：%s", tostring(failure_reason)))
+          if prior_blocked then
+            notify.warn(string.format("S2T 本次未发送：%s", tostring(failure_reason)))
+          else
+            notify.warn(string.format("S2T 已受理待核对：%s", tostring(failure_reason)))
+          end
           if remote.on_result then
             pcall(remote.on_result, result, action, snapshot_text)
           end
         elseif result and result.status == "unknown" then
+          local prior_blocked = result.code == "unknown_requires_review"
           state = "unknown"
-          failure_reason = result.message or "写入结果未知，请先核对接收端；禁止自动重试"
+          blocked_previous = prior_blocked
+          failure_reason = prior_blocked
+            and "该目标有上一次未核对的请求，本次未发送；请先核对接收端，编辑正文后可重新确认"
+            or (result.message or "写入结果未知，请先核对接收端；禁止自动重试")
           unknown_text = snapshot_text
           need_ack_unknown = false
           set_modifiable(true)
           update_border()
-          notify.warn(string.format("S2T 结果未知：%s", tostring(failure_reason)))
+          if prior_blocked then
+            notify.warn(string.format("S2T 本次未发送：%s", tostring(failure_reason)))
+          else
+            notify.warn(string.format("S2T 结果未知：%s", tostring(failure_reason)))
+          end
           if remote.on_result then
             pcall(remote.on_result, result, action, snapshot_text)
           end

@@ -223,7 +223,7 @@ s2t-receiver-v2
 ### 回执规范化
 
 失败码默认消息表：`busy, draft_present, composer_unavailable, fill_failed, fill_unverified,
-submit_error, submit_unverified, unsupported_action, receipt_lost, target_timeout, in_flight,
+submit_error, submit_unverified, submit_dropped, unsupported_action, receipt_lost, target_timeout, in_flight,
 hub_draining, identity_invalid, accepted, agent_revoked, request_id_conflict`。
 `ok=true` 时 `status` 归并为 `filled`（fill）或 `submitted`（submit）、`definite=true`、
 无 `code`；`definite=false` 且非 unknown 时归一为 `unknown`。

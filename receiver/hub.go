@@ -1878,6 +1878,7 @@ var codeMessages = map[string]string{
 	"fill_unverified":      "填入后校验不一致，结果未知；请先核对接收端",
 	"submit_error":         "提交结果未知，请先核对接收端；禁止自动重试",
 	"submit_unverified":    "提交结果未知，请先核对接收端；禁止自动重试",
+	"submit_dropped":       "提交被接收端拒绝，未发送",
 	"unsupported_action":   "接收端不支持该动作",
 	"receipt_lost":         "等待接收回执超时，结果未知；请先核对接收端，禁止自动重试",
 	"target_timeout":       "等待目标会话接收超时，未确认写入",
