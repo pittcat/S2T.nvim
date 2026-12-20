@@ -48,7 +48,8 @@
   `$.env.get("TMUX_PANE")` 读取；extension 通过进程环境读取）；Hub 在注册、`/request` 排队和
   `/poll` 发放正文前重新观测并校验：
   1. socket 为当前用户所有的 socket 文件，不跟随符号链接；server PID 属于当前用户且
-     `ps -o lstart=` 启动标识与绑定一致（跨代重启拒绝）。
+     `ps -o lstart=` 启动标识与绑定一致（跨代重启拒绝；观测方统一强制 C locale，避免
+     不同 `LANG`/`LC_*` 产生本地化日期格式导致身份不匹配）。
   2. 经 `tmux -S <socket> display-message/list-panes` 查询 server PID、所有 pane 的 TTY 与
      会话/窗口 ID；agent 进程 TTY 必须唯一匹配一个 pane（多个候选拒绝 `ambiguous_pane`）。
   3. agent 进程必须位于该 pane shell 的进程祖先链内，且属于 pane 的终端前台进程组
@@ -142,7 +143,7 @@ s2t-receiver-v2
   仍可注册为诊断会话，但 `actions=[]` 且带 `capability_reason`（`protocol_version_unverified` /
   `plugin_version_unverified` / `no_verified_declared_action`）。Hub 与 Lua 双方拒绝禁用动作。
 - 会话增加 `generation`（注册代次，替换/重注册时递增；同身份刷新保留）和进程启动标识绑定
-  （连接进程的 `ps -o lstart=`；PID 复用会因启动标识不同而被视为新会话并移除旧记录）。
+  （连接进程的 `ps -o lstart=`，统一强制 C locale；PID 复用会因启动标识不同而被视为新会话并移除旧记录）。
 
 ### POST /agents/register（Go；角色 `agent`）
 

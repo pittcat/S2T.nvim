@@ -771,8 +771,9 @@ class TmuxServer:
         return int(out.splitlines()[0])
 
     def server_start(self) -> str:
+        env = {**os.environ, "LC_ALL": "C", "LC_TIME": "C", "LANG": "C"}
         proc = subprocess.run(["/bin/ps", "-o", "lstart=", "-p", str(self.server_pid())],
-                              capture_output=True, text=True, timeout=3)
+                              capture_output=True, text=True, timeout=3, env=env)
         return " ".join(proc.stdout.split())
 
     def kill_pane(self, pane: str) -> None:

@@ -150,7 +150,11 @@ func pidAlive(pid int) bool {
 func psRun(timeout time.Duration, name string, args ...string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, name, args...).Output()
+	cmd := exec.CommandContext(ctx, name, args...)
+	// ps -o lstart= is locale-dependent; force the C locale so process start
+	// identities match Neovim, Python and remote helpers across locales.
+	cmd.Env = append(os.Environ(), "LC_ALL=C", "LC_TIME=C", "LANG=C")
+	out, err := cmd.Output()
 	if err != nil {
 		return ""
 	}

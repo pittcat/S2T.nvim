@@ -1173,6 +1173,14 @@ support.truthy(preview_text:find("终端位置", 1, true) ~= nil, "preview shows
 support.truthy(preview_text:find("客户端", 1, true) ~= nil, "preview shows client")
 support.truthy(preview_text:find("工作目录: " .. vim.env.HOME .. "/Dev/lua/S2T.nvim", 1, true) ~= nil,
   "preview shows full Claude working directory")
+support.truthy(preview_text:find("完整 Surface UUID", 1, true) == nil,
+  "tmux preview omits empty cmux surface UUID")
+support.truthy(preview_text:find("完整 Workspace UUID", 1, true) == nil,
+  "tmux preview omits empty cmux workspace UUID")
+support.truthy(preview_text:find("nil", 1, true) == nil, "tmux preview does not print nil fields")
+support.truthy(preview_text:find("tmux 会话:", 1, true) ~= nil, "tmux preview shows tmux session")
+support.truthy(preview_text:find("tmux 窗口:", 1, true) ~= nil, "tmux preview shows tmux window")
+support.truthy(preview_text:find("tmux 窗格: %3", 1, true) ~= nil, "tmux preview shows tmux pane")
 support.truthy((preview_text:gsub("\n", "")):find("[%c]") == nil, "preview text sanitized")
 
 -- Narrow window prioritizes host and short id.
@@ -1203,10 +1211,95 @@ for _, line in ipairs(after_bind.lines) do
   end
 end
 
+-- Connected tmux target in a background pane keeps its ready badge instead of
+-- being reported as hidden (tmux allows background delivery).
+local connected_bg = vim.deepcopy(picker_local)
+connected_bg.receiver_status = "connected"
+connected_bg.receiver_reason = "ok"
+connected_bg.receiver_ready = true
+connected_bg.receiver_status_text = "已连接"
+connected_bg.delivery_status = "connected"
+connected_bg.delivery_status_text = "已连接"
+connected_bg.delivery_reason = "ok"
+connected_bg.delivery_next_step = "可发送 Ctrl+S 填入 / Enter 提交"
+connected_bg.actions = { fill = true, submit = true }
+connected_bg.visible = false
+connected_bg.reason = "pane_background"
+target.list_candidates = function(_, cb)
+  vim.schedule(function() cb({ ok = true, candidates = { connected_bg } }) end)
+end
+local bg_capture = show_and_capture()
+local bg_display = bg_capture.lines[1]:match("\t(.*)$")
+support.truthy(bg_display:find("可绑定", 1, true) ~= nil, "background connected tmux row stays bindable")
+support.truthy(bg_display:find("后台", 1, true) ~= nil, "background connected tmux row marked background")
+support.truthy(bg_display:find("隐藏", 1, true) == nil, "background connected tmux row not marked hidden")
+
 rm_picker.ensure_ready = orig_ensure_picker
 target.list_candidates = orig_list_picker
 package.loaded["fzf-lua"] = had_fzf_picker
 target.reset()
+support.configure({
+  output = {
+    cmux = { enabled = false, dispatch_timeout_ms = 300 },
+    tmux = { enabled = false, local_enabled = true, hosts = {}, dispatch_timeout_ms = 300 },
+  },
+})
+
+-- Disabled-provider message explains the actual reason instead of hardcoding
+-- both switches as false.
+local function disabled_echoes(opts)
+  support.configure({
+    output = {
+      cmux = { enabled = opts.cmux == true, dispatch_timeout_ms = 300 },
+      tmux = {
+        enabled = opts.tmux == true,
+        local_enabled = opts.local_on ~= false,
+        hosts = opts.hosts or {},
+        dispatch_timeout_ms = 300,
+      },
+    },
+  })
+  local saved_tmux = vim.env.TMUX
+  local saved_cmux_surface = vim.env.CMUX_SURFACE_ID
+  vim.env.TMUX = opts.runtime == "tmux" and "/tmp/tmux-501/default,123,0" or nil
+  vim.env.CMUX_SURFACE_ID = opts.runtime == "cmux" and "surface-current" or nil
+  local echoed = {}
+  local original_echo = vim.api.nvim_echo
+  vim.api.nvim_echo = function(chunks)
+    local text = ""
+    for _, chunk in ipairs(chunks or {}) do text = text .. tostring(chunk[1] or "") end
+    echoed[#echoed + 1] = text
+  end
+  local ok, err = pcall(function() require("s2t.ui.fzf.targets").show() end)
+  vim.api.nvim_echo = original_echo
+  vim.env.TMUX = saved_tmux
+  vim.env.CMUX_SURFACE_ID = saved_cmux_surface
+  if not ok then error(err) end
+  return table.concat(echoed, "\n")
+end
+
+local msg_both_disabled = disabled_echoes({ cmux = false, tmux = false, runtime = "none" })
+support.truthy(msg_both_disabled:find("output.cmux.enabled=false", 1, true) ~= nil,
+  "both disabled message reports cmux flag")
+support.truthy(msg_both_disabled:find("output.tmux.enabled=false", 1, true) ~= nil,
+  "both disabled message reports tmux flag")
+
+local msg_tmux_hides_cmux = disabled_echoes({ cmux = true, tmux = false, runtime = "tmux" })
+support.truthy(msg_tmux_hides_cmux:find("tmux", 1, true) ~= nil,
+  "tmux runtime message mentions tmux")
+support.truthy(msg_tmux_hides_cmux:find("output.cmux.enabled=false", 1, true) == nil,
+  "tmux runtime message does not falsely report cmux flag disabled")
+support.truthy(msg_tmux_hides_cmux:find("output.tmux.enabled=false", 1, true) ~= nil,
+  "tmux runtime message reports tmux flag disabled")
+
+local msg_cmux_hides_tmux = disabled_echoes({ cmux = false, tmux = true, runtime = "cmux" })
+support.truthy(msg_cmux_hides_tmux:find("cmux", 1, true) ~= nil,
+  "cmux runtime message mentions cmux")
+support.truthy(msg_cmux_hides_tmux:find("output.tmux.enabled=false", 1, true) == nil,
+  "cmux runtime message does not falsely report tmux flag disabled")
+support.truthy(msg_cmux_hides_tmux:find("output.cmux.enabled=false", 1, true) ~= nil,
+  "cmux runtime message reports cmux flag disabled")
+
 support.configure({
   output = {
     cmux = { enabled = false, dispatch_timeout_ms = 300 },

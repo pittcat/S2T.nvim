@@ -158,6 +158,23 @@ support.eq(by_pane["%2"].source, "tmux", "local candidate source tmux")
 support.eq(by_pane["%4"].session_id, "sess-local-4", "linked window local candidate single row")
 support.truthy(by_pane["%4"].label:find("linked%-a") ~= nil, "linked window label uses attached session")
 
+-- Hub-only non-Claude sessions (OMP/Pi) must still surface from Hub location even
+-- when local Claude discovery has no matching tty entry.
+local omp_hub_sessions = {
+  {
+    session_id = "sess-hub-omp", location = hub_loc("%3"), agent = "omp", generation = 7,
+    actions = { "fill", "submit" }, live = true, pid = 8100,
+  },
+}
+local omp_candidates = tmux.build_candidates(state, {
+  hub_sessions = omp_hub_sessions, local_sessions = local_sessions,
+})
+local omp_by_pane = {}
+for _, c in ipairs(omp_candidates) do omp_by_pane[c.pane_id] = c end
+support.truthy(omp_by_pane["%3"] ~= nil, "hub-only omp candidate listed without local claude session")
+support.eq(omp_by_pane["%3"].agent, "omp", "hub omp agent carried")
+support.eq(omp_by_pane["%3"].session_id, "sess-hub-omp", "hub omp session mapped by location")
+
 -- 4. Provider routing through target.list_candidates (tmux-only, no cmux CLI).
 support.configure({
   output = {
@@ -400,6 +417,22 @@ for _, c in ipairs(nested_res.candidates) do
   if c.surface_id == "cmux-shared" then saw_cmux = true end
 end
 support.eq(saw_cmux, false, "outer cmux row suppressed for nested session")
+
+-- Locale-independent ps start identity: zh_CN LANG must still yield C-locale ps output.
+do
+  local keys = { "LANG", "LC_ALL", "LC_TIME", "LC_CTYPE" }
+  local saved = {}
+  for _, k in ipairs(keys) do saved[k] = vim.env[k] end
+  vim.env.LANG = "zh_CN.UTF-8"
+  vim.env.LC_ALL = nil
+  vim.env.LC_TIME = nil
+  vim.env.LC_CTYPE = nil
+  local start = tmux.server_start_for(vim.fn.getpid())
+  for _, k in ipairs(keys) do vim.env[k] = saved[k] end
+  support.truthy(type(start) == "string" and start ~= "", "server start observed for live pid")
+  support.truthy(start:match("^[A-Z][a-z][a-z]%s+[A-Z][a-z][a-z]%s+%d+") ~= nil,
+    "server start uses locale-independent C format")
+end
 
 -- Reset config for subsequent suites.
 support.configure({

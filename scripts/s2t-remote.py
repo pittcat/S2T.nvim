@@ -240,8 +240,10 @@ def get_status(state: dict, state_file: Path):
 
 # ---------- process / tmux observation ----------
 def ps_run(args: list[str], timeout: float = 1.5) -> str:
+    # Keep process start identities locale-independent (see hub.go psRun).
+    env = {**os.environ, "LC_ALL": "C", "LC_TIME": "C", "LANG": "C"}
     try:
-        return subprocess.run(args, capture_output=True, text=True, timeout=timeout).stdout
+        return subprocess.run(args, capture_output=True, text=True, timeout=timeout, env=env).stdout
     except Exception:
         return ""
 

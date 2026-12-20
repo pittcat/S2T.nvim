@@ -20,6 +20,43 @@ local function has_fzf()
   return pcall(require, "fzf-lua")
 end
 
+local function cmux_configured()
+  if type(cmux) == "table" and type(cmux.is_enabled) == "function" then
+    local ok, enabled = pcall(cmux.is_enabled)
+    return ok and enabled == true
+  end
+  return false
+end
+
+--- Explain why no target provider is available, reflecting the actual
+--- configuration and the current terminal environment instead of assuming
+--- both switches are off.
+local function disabled_message(providers)
+  providers = type(providers) == "table" and providers or {}
+  local runtime = providers.runtime or "none"
+  local reasons = {}
+  if cmux_configured() then
+    if runtime == "tmux" then
+      reasons[#reasons + 1] = "cmux targets are hidden inside tmux (output.cmux.enabled=true)"
+    end
+  else
+    reasons[#reasons + 1] = "output.cmux.enabled=false"
+  end
+  if providers.tmux == true then
+    if runtime == "cmux" then
+      reasons[#reasons + 1] = "local tmux targets are hidden inside cmux (output.tmux.enabled=true)"
+    elseif providers.tmux_local ~= true and providers.tmux_remote ~= true then
+      reasons[#reasons + 1] = "no local tmux or SSH hosts available"
+    end
+  else
+    reasons[#reasons + 1] = "output.tmux.enabled=false"
+  end
+  if #reasons == 0 then
+    reasons[1] = "no provider available"
+  end
+  return "target integration is disabled (" .. table.concat(reasons, "; ") .. ")"
+end
+
 local function parse_line(line)
   if type(line) ~= "string" then
     return nil
@@ -171,7 +208,10 @@ end
 
 local function state_badge(candidate, bound)
   local function connected_badge()
-    if candidate.visible == false then
+    -- tmux delivers to background/detached panes; only cmux treats
+    -- invisibility as blocking, so the row can keep its ready badge and the
+    -- caller appends the background marker separately.
+    if candidate.visible == false and candidate_source(candidate) == "cmux" then
       return "隐藏: " .. reason_text(candidate.reason or "hidden")
     end
     -- Receiver readiness is not the same as this tab's binding: an unbound
@@ -274,10 +314,10 @@ local function candidate_line(candidate, ctx)
     if badge then
       parts[#parts + 1] = sanitize_text(badge)
     end
-    if candidate.visible == false and candidate.reason
-      and not (badge and (badge:find("隐藏", 1, true) or badge:find("后台", 1, true))) then
-      parts[#parts + 1] = "后台: " .. reason_text(candidate.reason)
-    end
+  end
+  if candidate.visible == false and candidate.reason
+    and not (badge and (badge:find("隐藏", 1, true) or badge:find("后台", 1, true))) then
+    parts[#parts + 1] = "后台: " .. reason_text(candidate.reason)
   end
   local prefix = bound and "● " or ""
   return string.format("%s\t%s%s", candidate_key(candidate), prefix,
@@ -292,12 +332,27 @@ local function candidate_preview(candidate, bound)
     "终端位置: " .. terminal_text(candidate),
     "工作目录: " .. (sanitize_text(candidate.cwd or "") ~= "" and sanitize_text(candidate.cwd) or "-"),
     "客户端: " .. (sanitize_text(candidate.agent or "") ~= "" and sanitize_text(candidate.agent) or "unknown"),
-    "工作区: " .. sanitize_text(candidate.workspace_title or ""),
-    "终端: " .. sanitize_text(candidate.surface_title or ""),
-    "短标识: " .. short_surface_id(candidate),
-    "类型: " .. sanitize_text(candidate.agent or "unknown"),
-    "会话短标识: " .. session_short(candidate.session_id),
   }
+  if source == "cmux" then
+    lines[#lines + 1] = "工作区: " .. sanitize_text(candidate.workspace_title or "")
+    lines[#lines + 1] = "终端: " .. sanitize_text(candidate.surface_title or "")
+  else
+    local loc = type(candidate.location) == "table" and candidate.location or {}
+    local tmux_session = sanitize_text(candidate.session_name or candidate.session_title or "")
+    local tmux_window = sanitize_text(candidate.window_name or candidate.window_title or "")
+    if tmux_session ~= "" then
+      lines[#lines + 1] = "tmux 会话: " .. tmux_session
+    end
+    if tmux_window ~= "" then
+      lines[#lines + 1] = "tmux 窗口: " .. tmux_window
+    end
+    if type(loc.pane_id) == "string" and loc.pane_id ~= "" then
+      lines[#lines + 1] = "tmux 窗格: " .. sanitize_text(loc.pane_id)
+    end
+  end
+  lines[#lines + 1] = "短标识: " .. short_surface_id(candidate)
+  lines[#lines + 1] = "类型: " .. sanitize_text(candidate.agent or "unknown")
+  lines[#lines + 1] = "会话短标识: " .. session_short(candidate.session_id)
   if candidate.session_id then
     lines[#lines + 1] = "会话标识: " .. tostring(candidate.session_id)
   end
@@ -339,15 +394,19 @@ local function candidate_preview(candidate, bound)
       end
     end
   end
-  lines[#lines + 1] = "完整 Surface UUID: " .. tostring(candidate.surface_id)
-  lines[#lines + 1] = "完整 Workspace UUID: " .. tostring(candidate.workspace_id)
+  if type(candidate.surface_id) == "string" and candidate.surface_id ~= "" then
+    lines[#lines + 1] = "完整 Surface UUID: " .. sanitize_text(candidate.surface_id)
+  end
+  if type(candidate.workspace_id) == "string" and candidate.workspace_id ~= "" then
+    lines[#lines + 1] = "完整 Workspace UUID: " .. sanitize_text(candidate.workspace_id)
+  end
   return table.concat(lines, "\n")
 end
 
 function M.show()
   local providers = target.providers()
   if not providers.any then
-    local msg = "target integration is disabled (output.cmux.enabled=false, output.tmux.enabled=false)"
+    local msg = disabled_message(providers)
     echo_lines({ msg })
     notify.info(msg)
     return
@@ -655,7 +714,7 @@ function M.info(tabpage, opts)
   opts = opts or {}
   local providers = target.providers()
   if not providers.any then
-    local msg = "target integration is disabled (output.cmux.enabled=false, output.tmux.enabled=false)"
+    local msg = disabled_message(providers)
     echo_lines({ msg })
     notify.info(msg)
     return
@@ -701,7 +760,7 @@ function M.clear(tabpage)
   tabpage = tabpage or vim.api.nvim_get_current_tabpage()
   local providers = target.providers()
   if not providers.any then
-    local msg = "target integration is disabled (output.cmux.enabled=false, output.tmux.enabled=false)"
+    local msg = disabled_message(providers)
     echo_lines({ msg })
     notify.info(msg)
     return

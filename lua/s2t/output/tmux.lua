@@ -112,8 +112,12 @@ local function run(argv, timeout_ms, cb)
   end
 end
 
-local function run_sync(argv, timeout_ms)
-  local ok, proc = pcall(vim.system, argv, { text = true, timeout = timeout_ms or 1500 })
+local function run_sync(argv, timeout_ms, env)
+  local opts = { text = true, timeout = timeout_ms or 1500 }
+  if type(env) == "table" then
+    opts.env = env
+  end
+  local ok, proc = pcall(vim.system, argv, opts)
   if not ok or not proc then
     return nil, nil
   end
@@ -155,11 +159,16 @@ local function visibility(attached_n, window_active, pane_active)
   return true, nil
 end
 
+-- `ps -o lstart=` is locale-dependent (zh_CN prints a localized weekday/date,
+-- en_US prints English). The Hub and remote helpers compare this string for
+-- identity, so force the C locale to keep one canonical format everywhere.
+local PS_LOCALE_ENV = { LC_ALL = "C", LC_TIME = "C", LANG = "C" }
+
 local function server_start_for(pid, opts)
   if opts and type(opts.server_start) == "string" and opts.server_start ~= "" then
     return opts.server_start
   end
-  local code, stdout = run_sync({ "ps", "-o", "lstart=", "-p", tostring(pid) }, 1200)
+  local code, stdout = run_sync({ "ps", "-o", "lstart=", "-p", tostring(pid) }, 1200, PS_LOCALE_ENV)
   if code ~= 0 then
     return ""
   end
@@ -169,6 +178,8 @@ local function server_start_for(pid, opts)
   end
   return start
 end
+
+M.server_start_for = server_start_for
 
 --- Parse raw tmux command outputs into a normalized state table.
 ---@param display_out string
