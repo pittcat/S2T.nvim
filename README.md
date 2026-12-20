@@ -56,6 +56,7 @@ Neovim 内一键录音（SoX）→ 豆包 ASR 转写（Python bridge）→（可
 ```lua
 require("s2t").setup({
   output = {
+    target_scope = "context", -- "context": same cmux workspace or same working directory; "all": no filtering
     cmux = {
       enabled = false,          -- enable target selection/preview inside cmux
       cli = "cmux",
@@ -83,7 +84,7 @@ Commands available when enabled:
 - `:S2TPiInstall` / `:S2TPiUninstall` / `:S2TOmpInstall` / `:S2TOmpUninstall`: explicitly install or disable/remove the Pi / OMP receiver extension. Requires a Go hub (`output.cmux.claude_receiver.backend = "go"`); install renders a private `0700/0600` copy with only that agent's install secret, and uninstall revokes pending deliveries for that agent without affecting the other clients. Compatibility is gated by protocol, template version and live capability probes; client version is diagnostic only. Opening `:S2TTarget` auto-refreshes owned stale extension/plugin copies (restart the client session to load them) and never auto-installs missing extensions.
 - Shell deployment (no Neovim needed): `./scripts/install-receiver-plugins.sh` installs/updates the Claude Code plugin and available Pi/OMP extensions, reuses existing extension secrets, and verifies rendered copies against the current repository templates, `0700/0600` permissions, secret isolation, and the running Go hub. Use `--verify-only` to re-check, `--agents claude,omp` to narrow targets, and `--json` for machine output; rebuild Go changes with `./scripts/build-receiver-hub.sh` first. The script and Neovim commands share the same install directories, `.s2t-install.json` marker, and secret lifecycle.
 - `:S2TDoctor`: read-only diagnostics (receiver state, blocking reason, next step, hub instance and registered sessions; never starts a service or prints secrets; visible even when `ui.notify=false`)
-- `:S2TTarget`: choose and bind a Claude Code / Pi / OMP terminal target for the current tabpage (shows workspace, terminal name, short id, and receiver readiness; Codex support is dropped, so Codex rows are diagnostic-only and refuse delivery; hidden/unregistered/stale targets keep their row for troubleshooting and are blocked from mis-delivery; bindings are per tabpage and cleaned up when a tab closes)
+- `:S2TTarget`: choose and bind a Claude Code / Pi / OMP terminal target for the current tabpage (shows workspace, terminal name, short id, and receiver readiness; Codex support is dropped, so Codex rows are diagnostic-only and refuse delivery; hidden/unregistered/stale targets keep their row for troubleshooting and are blocked from mis-delivery; bindings are per tabpage and cleaned up when a tab closes). With `output.target_scope = "context"` (default), the selector lists only targets in the current cmux workspace or the same canonical working directory (exact path match); `"all"` restores the unfiltered list. An already bound out-of-scope target stays pinned with a marker, unknown working directories stay visible, and configured SSH targets are never filtered by local directory.
 - `:S2TTargetInfo`: show the current tabpage target, visibility, receiver status, blocking reason, and next step
 - `:S2TTargetClear`: clear the current tabpage binding and revoke unsubmitted remote authorization for that page
 
@@ -121,6 +122,7 @@ Enable tmux targets with `output.tmux.enabled = true` (default `false`). The loc
 
 ```lua
 output = {
+  target_scope = "context", -- "context": same cmux workspace or same working directory; "all": no filtering
   cmux = { enabled = false },
   tmux = {
     enabled = true,
@@ -134,7 +136,7 @@ output = {
 }
 ```
 
-- `:S2TTarget` lists cmux surfaces, all local tmux panes (including other windows and detached sessions), and configured SSH-host panes; nested sessions inside tmux appear once and prefer the tmux row. `:S2TTargetInfo` shows host, source, terminal location, client, visibility/background reason, receiver status and next step. `:S2TTargetClear` removes the tab binding and revokes unsubmitted authorization.
+- `:S2TTarget` lists cmux surfaces in the current workspace or same directory, local tmux panes whose working directory matches Neovim's current directory (including other windows and detached sessions), and configured SSH-host panes; nested sessions inside tmux appear once and prefer the tmux row. Directory matching uses canonicalized exact paths (symlinks resolved, no ancestor/subdirectory match), and `output.target_scope = "all"` disables filtering. `:S2TTargetInfo` shows host, source, terminal location, client, visibility/background reason, receiver status and next step. `:S2TTargetClear` removes the tab binding and revokes unsubmitted authorization.
 - Bindings are per tabpage. Confirm windows always display host, terminal location, client and state; `Tab` temporarily switches target for this request only and the next request restores the default binding. Detached/background tmux panes are allowed when the receiver verified their live identity; preview never attaches or steals focus.
 - Delivery is receiver-only (no `send-keys`, clipboard or terminal fallback). The hub re-verifies pane TTY, foreground process group, process ancestry and tmux server generation before registration and delivery; a shell prompt, replaced client or restarted server invalidates the old target. Draft/busy/capability/identity failures are definite rejections with the body preserved. Once body bytes may have been written, timeout, disconnect or receipt mismatch is reported as unknown and locked against automatic retry until the user reviews the receiver and edits the text.
 - Local tmux targets use the same local receiver hub as cmux (state and `claude_receiver` settings are shared). SSH targets run a fixed per-user helper over OpenSSH (`BatchMode=yes`, strict host key checking, no PTY, bounded stdio JSON frames, per-destination ControlPath multiplexing); the confirmed body is only written after a correlated ready frame for that connection-bound binding. Python hub supports Claude only and explicitly reports Pi/OMP as unsupported; Pi/OMP require the Go hub with `multi_agent_v1`. Claude tmux location reporting requires Claude Code 2.1.348+ function hooks (2.1.353 verified locally).

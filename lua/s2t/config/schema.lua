@@ -37,6 +37,13 @@ function M.validate_config(cfg)
   end
 
 
+  if cfg.output and cfg.output.target_scope ~= nil then
+    if type(cfg.output.target_scope) ~= "string"
+      or (cfg.output.target_scope ~= "context" and cfg.output.target_scope ~= "all") then
+      table.insert(errors, "output.target_scope must be 'context' or 'all'")
+    end
+  end
+
   if cfg.output and cfg.output.cmux then
     local cmux = cfg.output.cmux
     if cmux.enabled ~= nil and type(cmux.enabled) ~= "boolean" then

@@ -199,6 +199,69 @@ end
 support.truthy(c1_has_cwd, "claude1 candidate was listed with cwd")
 support.truthy(found_hidden, "hidden target present for explicit selection")
 
+-- 2b. Context scope: same cmux workspace or exact same directory; unknown cwd
+-- stays fail-open, bound out-of-scope target stays visible, "all" disables.
+local scope_sessions = {
+  { agent = "claude", surface_id = ids.claude1, session_id = "sess-c1", status = "idle",
+    name = "one", cwd = "/tmp/s2t-scope/other" },
+  { agent = "claude", surface_id = ids.claude2, session_id = "sess-c2", status = "idle",
+    name = "two", cwd = "/tmp/s2t-scope/current/sub" },
+  { agent = "codex", surface_id = ids.hidden, session_id = "pid:100", status = "unknown",
+    cwd = "/tmp/s2t-scope/current/sub" },
+  { agent = "codex", surface_id = ids.inactive, session_id = "pid:101", status = "unknown",
+    cwd = "/tmp/s2t-scope/current" },
+}
+local scope_ctx = { parsed = parsed, sessions = scope_sessions, force = true,
+  current_cwd = "/tmp/s2t-scope/current" }
+local scoped_res = await(function(cb)
+  target.list_candidates(scope_ctx, cb)
+end)
+support.eq(scoped_res.ok, true, "scoped cmux list ok")
+support.eq(#scoped_res.candidates, 3, "same workspace or same directory candidates kept")
+local scoped_ids = {}
+for _, c in ipairs(scoped_res.candidates) do scoped_ids[c.surface_id] = c end
+support.truthy(scoped_ids[ids.claude1] ~= nil, "same-workspace target kept despite different cwd")
+support.truthy(scoped_ids[ids.inactive] ~= nil, "different-workspace same-directory target kept")
+support.eq(scoped_ids[ids.hidden], nil, "different workspace and subdirectory target filtered")
+support.eq(scoped_res.scope_hidden_count, 1, "out-of-scope cmux target counted")
+
+local all_res = await(function(cb)
+  target.list_candidates(vim.tbl_extend("force", scope_ctx, { target_scope = "all" }), cb)
+end)
+support.eq(#all_res.candidates, 4, "target_scope=all returns every cmux candidate")
+support.eq(all_res.scope_hidden_count, 0, "target_scope=all hides nothing")
+
+local hidden_candidate = nil
+for _, c in ipairs(all_res.candidates) do
+  if c.surface_id == ids.hidden then hidden_candidate = c end
+end
+assert(hidden_candidate, "hidden candidate present in all-mode result")
+local pinned_res = await(function(cb)
+  target.list_candidates(vim.tbl_extend("force", scope_ctx, { binding = hidden_candidate }), cb)
+end)
+local pinned = nil
+for _, c in ipairs(pinned_res.candidates) do
+  if c.surface_id == ids.hidden then pinned = c end
+end
+support.truthy(pinned ~= nil, "bound out-of-scope target pinned into scoped list")
+support.eq(pinned.out_of_scope, true, "pinned out-of-scope target marked")
+support.eq(pinned_res.scope_hidden_count, 0, "pinned bound target not counted as hidden")
+
+support.configure({ output = { target_scope = "all" } })
+local cfg_all_res = await(function(cb)
+  target.list_candidates({ parsed = parsed, sessions = scope_sessions, force = true,
+    current_cwd = "/tmp/s2t-scope/current" }, cb)
+end)
+support.eq(#cfg_all_res.candidates, 4, "output.target_scope=all config disables scope filter")
+support.configure({ output = { target_scope = "context" } })
+
+local fallback_topo = topology()
+fallback_topo.caller = { surface_id = ids.self }
+fallback_topo.active = { surface_id = ids.self }
+local fallback_parsed = assert(cmux.parse_topology(fallback_topo))
+support.eq(fallback_parsed.caller_workspace_id, "11111111-aaaa-4aaa-8aaa-000000000001",
+  "caller workspace derived from caller surface when topology omits workspace id")
+
 local function candidate_for(surface_id)
   local res = await(function(cb)
     target.list_candidates({ parsed = parsed, sessions = sessions, force = true }, cb)
@@ -906,6 +969,12 @@ for _, bad in ipairs(bad_cfgs) do
 end
 support.eq(#schema.validate_config({ output = { tmux = { enabled = true, hosts = { { ssh = "Nuc", socket = "custom" } } } } }), 0,
   "safe tmux host config accepted")
+support.eq(#schema.validate_config({ output = { target_scope = "context" } }), 0,
+  "target_scope context accepted")
+support.eq(#schema.validate_config({ output = { target_scope = "all" } }), 0,
+  "target_scope all accepted")
+support.truthy(#schema.validate_config({ output = { target_scope = "workspace" } }) > 0,
+  "unknown target_scope rejected")
 
 -- Empty map overrides must not erase map defaults (credentials/env regression),
 -- while explicit list replacement still clears configured hosts.

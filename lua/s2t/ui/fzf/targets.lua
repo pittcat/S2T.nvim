@@ -315,6 +315,9 @@ local function candidate_line(candidate, ctx)
       parts[#parts + 1] = sanitize_text(badge)
     end
   end
+  if candidate.out_of_scope then
+    parts[#parts + 1] = "范围外（当前绑定）"
+  end
   if candidate.visible == false and candidate.reason
     and not (badge and (badge:find("隐藏", 1, true) or badge:find("后台", 1, true))) then
     parts[#parts + 1] = "后台: " .. reason_text(candidate.reason)
@@ -429,8 +432,17 @@ function M.show()
         return
       end
       local candidates = res.candidates or {}
+      local hidden_scope = tonumber(res.scope_hidden_count) or 0
+      local function no_targets_message()
+        if hidden_scope > 0 then
+          return string.format(
+            "当前工作区/目录没有可用的 Claude Code / Pi / OMP 目标（另有 %d 个范围外目标已隐藏；设置 output.target_scope = \"all\" 可显示全部）",
+            hidden_scope)
+        end
+        return "No Claude Code / Pi / OMP targets found"
+      end
       if #candidates == 0 then
-        local msg = "No Claude Code / Pi / OMP targets found"
+        local msg = no_targets_message()
         echo_lines({ msg })
         notify.warn(msg)
         return
@@ -450,19 +462,25 @@ function M.show()
         lines[#lines + 1] = candidate_line(candidate, line_ctx)
       end
       if #lines == 0 then
-        local msg = "No Claude Code / Pi / OMP targets found"
+        local msg = no_targets_message()
         echo_lines({ msg })
         notify.warn(msg)
         return
       end
-      fzf.fzf_exec(lines, {
-      prompt = "S2T Target (● 当前绑定)> ",
-      fzf_opts = {
+      local fzf_opts = {
         ["--with-nth"] = "2..",
         ["--delimiter"] = "\t",
         ["--no-multi"] = true,
         ["--preview-window"] = "down:50%",
-      },
+      }
+      if hidden_scope > 0 then
+        fzf_opts["--header"] = string.format(
+          "已隐藏 %d 个范围外目标（仅显示当前 workspace / 同目录；output.target_scope = \"all\" 显示全部）",
+          hidden_scope)
+      end
+      fzf.fzf_exec(lines, {
+      prompt = "S2T Target (● 当前绑定)> ",
+      fzf_opts = fzf_opts,
       preview = function(selected)
         local key = parse_line(selected and selected[1])
         local candidate = key and by_id[key]

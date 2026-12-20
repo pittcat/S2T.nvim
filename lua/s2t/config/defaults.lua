@@ -33,6 +33,7 @@ function M.get()
       replace_selection = false,
       yank_register = "+",
       yank = false,
+      target_scope = "context", -- "context": 只显示当前 cmux workspace 或同目录目标；"all": 显示全部
       cmux = {
         enabled = false, -- 默认关闭；关闭时不调用 cmux CLI，保持本地工作流
         cli = "cmux",

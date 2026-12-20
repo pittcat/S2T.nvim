@@ -170,6 +170,7 @@ Environment variables:
 cmux target integration (default off):
   require("s2t").setup({
     output = {
+      target_scope = "context", -- "context": current cmux workspace or same directory; "all": no filtering
       cmux = {
         enabled = false,          -- when false no cmux CLI calls are made
         cli = "cmux",
@@ -190,6 +191,12 @@ cmux target integration (default off):
     :S2TPiInstall, :S2TPiUninstall, :S2TOmpInstall, :S2TOmpUninstall.
   - Per-tabpage bindings store workspace/surface UUID, session identity and
     display labels; closing a tabpage clears its binding and pending auth.
+  - output.target_scope (default "context") limits :S2TTarget and Tab target
+    switching to the current cmux workspace or the same canonical working
+    directory; "all" disables filtering. Exact path matching is used (no
+    ancestor/subdirectory match). A bound out-of-scope target stays visible
+    with a marker, unknown working directories stay visible, and configured
+    SSH targets are never filtered by local directory.
   - Only structured `tree` reads and `trigger-flash` are issued; focus/workspace
     selection commands are never used.
   - Version limits: verified on cmux 0.62.2, Claude Code 2.1.352 (user-scope

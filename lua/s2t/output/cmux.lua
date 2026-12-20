@@ -199,14 +199,31 @@ function M.parse_topology(input)
 
   local caller = type(data.caller) == "table" and data.caller or {}
   local active = type(data.active) == "table" and data.active or {}
+  local caller_surface_id = type(caller.surface_id) == "string" and caller.surface_id ~= ""
+    and caller.surface_id or nil
+  if type(active.surface_id) == "string" and active.surface_id ~= "" then
+    caller_surface_id = caller_surface_id or active.surface_id
+  end
+  local caller_workspace_id = nil
+  for _, value in ipairs({ caller.workspace_id, active.workspace_id }) do
+    if type(value) == "string" and value ~= "" then
+      caller_workspace_id = value
+      break
+    end
+  end
+  if caller_workspace_id == nil and caller_surface_id ~= nil then
+    local self_target = by_surface[caller_surface_id]
+    local ws = self_target and self_target.workspace_id
+    if type(ws) == "string" and ws ~= "" then
+      caller_workspace_id = ws
+    end
+  end
   local parsed = {
     targets = targets,
     by_surface = by_surface,
     order = seen_order,
-    caller_surface_id = type(caller.surface_id) == "string" and caller.surface_id
-      or (type(active.surface_id) == "string" and active.surface_id or nil),
-    caller_workspace_id = type(caller.workspace_id) == "string" and caller.workspace_id
-      or (type(active.workspace_id) == "string" and active.workspace_id or nil),
+    caller_surface_id = caller_surface_id,
+    caller_workspace_id = caller_workspace_id,
     raw = data,
   }
   return parsed, nil

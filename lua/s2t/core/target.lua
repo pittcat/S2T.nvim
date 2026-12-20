@@ -1074,9 +1074,143 @@ local function tmux_candidate_batch(opts, inspect, cb)
   end)
 end
 
+local function target_scope_mode(opts)
+  local override = opts and opts.target_scope
+  if override == "all" or override == "context" then
+    return override
+  end
+  local ok, cfg_mod = pcall(require, "s2t.config")
+  if ok and type(cfg_mod) == "table" and type(cfg_mod.get) == "function" then
+    local cfg = cfg_mod.get()
+    local scope = cfg and cfg.output and cfg.output.target_scope
+    if scope == "all" then
+      return "all"
+    end
+  end
+  return "context"
+end
+
+local function canonical_dir(path)
+  if type(path) ~= "string" then
+    return nil
+  end
+  local value = vim.trim(path)
+  if value == "" then
+    return nil
+  end
+  if value == "~" or value:sub(1, 2) == "~/" then
+    value = vim.fn.expand(value)
+  end
+  local uv = vim.uv or vim.loop
+  if uv and type(uv.fs_realpath) == "function" then
+    local ok, resolved = pcall(uv.fs_realpath, value)
+    if ok and type(resolved) == "string" and resolved ~= "" then
+      value = resolved
+    end
+  end
+  value = value:gsub("/+$", "")
+  if value == "" then
+    value = "/"
+  end
+  return value
+end
+
+--- A candidate stays visible when it is in the current cmux workspace, shares
+--- the current working directory, or when context is unknown (fail-open).
+--- Configured remote targets are never filtered by local directory.
+local function candidate_in_scope(candidate, ctx)
+  local source = M.source_of(candidate)
+  local host = candidate.host
+  if source == "ssh" or (type(host) == "string" and host ~= "") then
+    return true
+  end
+  local cand_dir = canonical_dir(candidate.cwd)
+  local same_dir = cand_dir ~= nil and ctx.cwd ~= nil and cand_dir == ctx.cwd
+  local dir_diff = cand_dir ~= nil and ctx.cwd ~= nil and cand_dir ~= ctx.cwd
+  if source == "cmux" then
+    local cand_ws = type(candidate.workspace_id) == "string" and candidate.workspace_id ~= ""
+      and candidate.workspace_id or nil
+    if ctx.cmux_workspace ~= nil and cand_ws ~= nil then
+      if cand_ws == ctx.cmux_workspace then
+        return true
+      end
+      if same_dir then
+        return true
+      end
+      if dir_diff then
+        return false
+      end
+      return true
+    end
+  end
+  if same_dir then
+    return true
+  end
+  if dir_diff then
+    return false
+  end
+  return true
+end
+
+local function apply_target_scope(res, opts)
+  if type(res) ~= "table" or res.ok ~= true or type(res.candidates) ~= "table" then
+    return res
+  end
+  local mode = target_scope_mode(opts)
+  res.scope = mode
+  res.scope_hidden_count = 0
+  if mode == "all" then
+    return res
+  end
+  local parsed = type(res.parsed) == "table" and res.parsed or nil
+  local workspace_id = opts.cmux_workspace_id
+  if type(workspace_id) ~= "string" or workspace_id == "" then
+    workspace_id = parsed and parsed.caller_workspace_id or nil
+  end
+  if type(workspace_id) ~= "string" or workspace_id == "" then
+    workspace_id = nil
+  end
+  local current_cwd = opts.current_cwd
+  if type(current_cwd) ~= "string" or current_cwd == "" then
+    current_cwd = vim.fn.getcwd()
+  end
+  local ctx = {
+    cmux_workspace = workspace_id,
+    cwd = canonical_dir(current_cwd),
+  }
+  local binding = opts.binding
+  if binding == nil and opts.tabpage ~= nil then
+    binding = M.get(opts.tabpage)
+  end
+  local binding_key = type(binding) == "table" and target_identity_key(binding) or nil
+  local kept = {}
+  local hidden = 0
+  for _, candidate in ipairs(res.candidates) do
+    if type(candidate) ~= "table" then
+      kept[#kept + 1] = candidate
+    elseif candidate_in_scope(candidate, ctx) then
+      candidate.out_of_scope = nil
+      kept[#kept + 1] = candidate
+    else
+      local key = target_identity_key(candidate)
+      if binding_key ~= nil and key == binding_key then
+        candidate.out_of_scope = true
+        kept[#kept + 1] = candidate
+      else
+        hidden = hidden + 1
+      end
+    end
+  end
+  res.candidates = kept
+  res.scope_hidden_count = hidden
+  return res
+end
+
 --- List candidate Claude Code / Pi / OMP terminals across enabled providers
 --- (cmux, local tmux, and remote hosts in later units), including hidden or
---- detached targets marked with a reason.
+--- detached targets marked with a reason. By default only targets in the
+--- current cmux workspace or same working directory are returned
+--- (output.target_scope = "context"; "all" disables filtering).
 function M.list_candidates(opts, cb)
   if type(opts) == "function" then
     cb = opts
@@ -1084,10 +1218,13 @@ function M.list_candidates(opts, cb)
   end
   opts = opts or {}
   cb = cb or function() end
+  local function finish(res)
+    cb(apply_target_scope(res, opts))
+  end
   local providers = M.providers(opts)
   if not opts.force and not providers.any then
     vim.schedule(function()
-      cb({ ok = false, error = "disabled", candidates = {} })
+      finish({ ok = false, error = "disabled", candidates = {} })
     end)
     return nil
   end
@@ -1096,7 +1233,7 @@ function M.list_candidates(opts, cb)
   if not providers.cmux and not fixture_cmux then
     if not providers.tmux_local and providers.tmux_remote then
       collect_remote_candidates(opts, providers.hosts, function(rres)
-        cb({
+        finish({
           ok = true,
           candidates = dedupe_merged_candidates(rres.candidates or {}),
           discovery_ok = #(rres.errors or {}) < #providers.hosts,
@@ -1120,7 +1257,7 @@ function M.list_candidates(opts, cb)
             receiver_capabilities = inspect and inspect.capabilities or nil,
           }
           if not providers.tmux_remote then
-            cb(base)
+            finish(base)
             return
           end
           collect_remote_candidates(opts, providers.hosts, function(rres)
@@ -1129,20 +1266,20 @@ function M.list_candidates(opts, cb)
             end
             base.candidates = dedupe_merged_candidates(base.candidates)
             base.remote_errors = rres.errors
-            cb(base)
+            finish(base)
           end)
         end)
       end)
       return nil
     end
     vim.schedule(function()
-      cb({ ok = false, error = "provider_unavailable", candidates = {} })
+      finish({ ok = false, error = "provider_unavailable", candidates = {} })
     end)
     return nil
   end
   return load_topology(opts, function(res)
     if not res.ok or not res.parsed then
-      cb({ ok = false, error = res.error or "invalid_topology", candidates = {} })
+      finish({ ok = false, error = res.error or "invalid_topology", candidates = {} })
       return
     end
     local raw = cmux().list_candidates(res.parsed, opts)
@@ -1291,7 +1428,7 @@ function M.list_candidates(opts, cb)
       local function collect_remote_finish()
         if not providers.tmux_remote then
           base.candidates = dedupe_merged_candidates(base.candidates)
-          cb(base)
+          finish(base)
           return
         end
         collect_remote_candidates(opts, providers.hosts, function(rres)
@@ -1300,7 +1437,7 @@ function M.list_candidates(opts, cb)
           end
           base.remote_errors = rres.errors
           base.candidates = dedupe_merged_candidates(base.candidates)
-          cb(base)
+          finish(base)
         end)
       end
       local function finish()

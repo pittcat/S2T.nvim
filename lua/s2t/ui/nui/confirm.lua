@@ -545,7 +545,12 @@ function M._open_remote(opts, remote)
       end
       if not res or not res.ok or type(res.candidates) ~= "table" or #res.candidates == 0 then
         pending_tab_presses = 0
-        notify.warn("没有可切换的 Claude Code / Pi / OMP 目标")
+        local hidden = tonumber(type(res) == "table" and res.scope_hidden_count or nil) or 0
+        local msg = "没有可切换的 Claude Code / Pi / OMP 目标"
+        if hidden > 0 then
+          msg = msg .. string.format("（当前工作区/目录外已隐藏 %d 个；output.target_scope = \"all\" 显示全部）", hidden)
+        end
+        notify.warn(msg)
         return
       end
       candidates = res.candidates

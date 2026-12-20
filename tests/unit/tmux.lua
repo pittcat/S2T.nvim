@@ -12,6 +12,7 @@ dispatch.reset()
 local SOCKET = "/tmp/tmux-501/default"
 local SERVER_PID = 4242
 local START = "Mon Dec 19 10:00:00 2026"
+local WORKDIR = vim.fn.getcwd()
 
 local function row(fields)
   return table.concat(fields, "\t")
@@ -19,16 +20,16 @@ end
 
 local panes_raw = table.concat({
   -- visible active pane
-  row({ "%0", "ttys003", "$1", "@1", "5000", "work", "claude", "0", "0", "1", "1", "1", "claude", "Claude Code" }),
+  row({ "%0", "ttys003", "$1", "@1", "5000", "work", "claude", "0", "0", "1", "1", "1", "claude", WORKDIR, "Claude Code" }),
   -- detached session
-  row({ "%1", "ttys004", "$1", "@2", "5001", "work", "logs", "1", "0", "0", "0", "0", "bash", "logs" }),
+  row({ "%1", "ttys004", "$1", "@2", "5001", "work", "logs", "1", "0", "0", "0", "0", "bash", WORKDIR, "logs" }),
   -- non-active window in an attached session
-  row({ "%2", "ttys005", "$2", "@3", "5002", "other", "edit", "0", "0", "1", "0", "1", "vim", "edit" }),
+  row({ "%2", "ttys005", "$2", "@3", "5002", "other", "edit", "0", "0", "1", "0", "1", "vim", WORKDIR, "edit" }),
   -- non-active pane in the active window
-  row({ "%3", "ttys006", "$2", "@3", "5003", "other", "edit", "0", "1", "1", "1", "0", "sh", "edit" }),
+  row({ "%3", "ttys006", "$2", "@3", "5003", "other", "edit", "0", "1", "1", "1", "0", "sh", WORKDIR, "edit" }),
   -- same window linked into multiple sessions: appears twice, keep one row
-  row({ "%4", "ttys007", "$4", "@9", "5004", "linked-b", "shared", "0", "0", "0", "0", "1", "claude", "shared" }),
-  row({ "%4", "ttys007", "$3", "@9", "5004", "linked-a", "shared", "1", "0", "1", "1", "1", "claude", "shared" }),
+  row({ "%4", "ttys007", "$4", "@9", "5004", "linked-b", "shared", "0", "0", "0", "0", "1", "claude", WORKDIR, "shared" }),
+  row({ "%4", "ttys007", "$3", "@9", "5004", "linked-a", "shared", "1", "0", "1", "1", "1", "claude", WORKDIR, "shared" }),
 }, "\n")
 
 local state = assert(tmux.parse_state(SERVER_PID .. "\t" .. SOCKET, panes_raw, { server_start = START }))
@@ -68,6 +69,8 @@ support.eq(state.panes["%3"].hidden_reason, "pane_background", "inactive pane re
 support.eq(state.panes["%4"].tmux_session_id, "$3", "linked window keeps attached session row")
 support.eq(state.panes["%4"].attached, true, "linked window row attached")
 support.eq(state.panes["%0"].pane_tty, "/dev/ttys003", "tty normalized")
+support.eq(state.panes["%0"].cwd, WORKDIR, "pane current path parsed as cwd")
+support.eq(state.panes["%0"].title, "Claude Code", "title parsed after current path column")
 support.eq(tmux.normalize_tty("pts/4"), "/dev/pts/4", "linux pts tty normalized")
 support.eq(tmux.normalize_tty("?"), "", "unknown tty rejected")
 support.eq(tmux.normalize_tty("/dev/pts/9"), "/dev/pts/9", "absolute tty preserved")
@@ -207,6 +210,87 @@ support.eq(listed["%1"].delivery_status, "connected", "detached candidate delive
 support.eq(listed["%1"].receiver_ready, true, "detached candidate receiver_ready")
 support.eq(listed["%2"].receiver_status, "unregistered", "local-only candidate unregistered")
 support.eq(listed["%2"].receiver_ready, false, "local-only candidate not ready")
+
+-- 4b. Context scope filtering: local tmux targets require the exact current
+-- working directory (canonicalized), while unknown cwd or remote targets stay.
+local scope_state = vim.deepcopy(state)
+scope_state.panes["%0"].cwd = "/tmp/s2t-scope/project"
+scope_state.panes["%1"].cwd = "/tmp/s2t-scope/project/"
+scope_state.panes["%2"].cwd = "/tmp/s2t-scope/project/sub"
+scope_state.panes["%4"].cwd = "/tmp/s2t-scope/other"
+local scope_sessions = {}
+for _, item in ipairs({ { "%0", "scope-0" }, { "%1", "scope-1" }, { "%2", "scope-2" }, { "%4", "scope-4" } }) do
+  scope_sessions[#scope_sessions + 1] = {
+    session_id = item[2], location = hub_loc(item[1]), agent = "claude",
+    generation = 1, actions = { "fill", "submit" }, live = true,
+  }
+end
+local scope_inspect = {
+  status = "verified", capabilities = inspect_tmux.capabilities, sessions = scope_sessions,
+}
+local scope_opts = {
+  force = true, tmux_state = scope_state, local_sessions = {},
+  receiver_inspect = scope_inspect, current_cwd = "/tmp/s2t-scope/project",
+}
+local scoped_res = await(function(cb) target_mod.list_candidates(scope_opts, cb) end)
+support.eq(scoped_res.ok, true, "scoped tmux list ok")
+support.eq(#scoped_res.candidates, 2, "only exact current directory panes listed")
+local scoped_panes = {}
+for _, c in ipairs(scoped_res.candidates) do scoped_panes[c.pane_id] = true end
+support.truthy(scoped_panes["%0"] == true, "same directory candidate kept")
+support.truthy(scoped_panes["%1"] == true, "trailing slash normalized for directory match")
+support.truthy(scoped_panes["%2"] ~= true, "subdirectory is not the same directory")
+support.truthy(scoped_panes["%4"] ~= true, "other directory excluded")
+support.eq(scoped_res.scope_hidden_count, 2, "out-of-scope tmux targets counted")
+local scope_all_res = await(function(cb)
+  target_mod.list_candidates(vim.tbl_extend("force", scope_opts, { target_scope = "all" }), cb)
+end)
+support.eq(#scope_all_res.candidates, 4, "target_scope=all lists every tmux candidate")
+support.eq(scope_all_res.scope_hidden_count, 0, "target_scope=all hides nothing")
+
+local unknown_state = vim.deepcopy(scope_state)
+unknown_state.panes["%4"].cwd = nil
+local unknown_res = await(function(cb)
+  target_mod.list_candidates(vim.tbl_extend("force", scope_opts, { tmux_state = unknown_state }), cb)
+end)
+local unknown_panes = {}
+for _, c in ipairs(unknown_res.candidates) do unknown_panes[c.pane_id] = true end
+support.truthy(unknown_panes["%4"] == true, "unknown candidate cwd kept fail-open")
+support.eq(unknown_res.scope_hidden_count, 1, "still hides proven out-of-scope candidates")
+
+local override_state = vim.deepcopy(state)
+override_state.panes["%0"].cwd = "/tmp/s2t-scope/other"
+local override_res = await(function(cb)
+  target_mod.list_candidates({
+    force = true, tmux_state = override_state,
+    local_sessions = {
+      { agent = "claude", session_id = "local-override", tty = "/dev/ttys003",
+        cwd = "/tmp/s2t-scope/project" },
+    },
+    receiver_inspect = { status = "verified", capabilities = inspect_tmux.capabilities, sessions = {} },
+    current_cwd = "/tmp/s2t-scope/project",
+  }, cb)
+end)
+support.eq(#override_res.candidates, 1, "session cwd overrides pane cwd for scope")
+support.eq(override_res.candidates[1].pane_id, "%0", "session cwd match keeps candidate")
+
+-- Canonical path comparison resolves symlinks.
+local real_dir = support.root .. "/scope-real"
+vim.fn.mkdir(real_dir, "p")
+local link_dir = support.root .. "/scope-link"
+pcall(vim.uv.fs_symlink, real_dir, link_dir)
+local link_state = vim.deepcopy(scope_state)
+link_state.panes["%0"].cwd = link_dir
+link_state.panes["%1"].cwd = "/tmp/s2t-scope/other"
+link_state.panes["%2"].cwd = "/tmp/s2t-scope/other"
+link_state.panes["%4"].cwd = "/tmp/s2t-scope/other"
+local link_res = await(function(cb)
+  target_mod.list_candidates(vim.tbl_extend("force", scope_opts, {
+    tmux_state = link_state, current_cwd = real_dir,
+  }), cb)
+end)
+support.eq(#link_res.candidates, 1, "symlinked directory canonicalizes to same directory")
+support.eq(link_res.candidates[1].pane_id, "%0", "symlink-resolved candidate kept")
 
 -- Hub without tmux capability: blocked with explicit upgrade reason.
 local old_hub_inspect = {

@@ -22,6 +22,7 @@ local PANE_FORMAT = table.concat({
   "#{window_active}",
   "#{pane_active}",
   "#{pane_current_command}",
+  "#{pane_current_path}",
   "#{pane_title}",
 }, "\t")
 
@@ -205,7 +206,7 @@ function M.parse_state(display_out, panes_out, opts)
   local by_session_key = {}
   for line in panes_out:gmatch("[^\r\n]+") do
     local cols = vim.split(line, "\t", { plain = true })
-    if #cols >= 14 then
+    if #cols >= 15 then
       local pane_id = cols[1]
       local pane_tty = M.normalize_tty(cols[2])
       local tmux_session_id = cols[3]
@@ -219,7 +220,8 @@ function M.parse_state(display_out, panes_out, opts)
       local window_active = cols[11] == "1"
       local pane_active = cols[12] == "1"
       local current_command = cols[13]
-      local title = table.concat(cols, "\t", 14)
+      local pane_cwd = trim(cols[14])
+      local title = table.concat(cols, "\t", 15)
       if pane_id ~= "" and tmux_session_id ~= "" and window_id ~= "" then
         local visible, reason = visibility(attached_n, window_active, pane_active)
         local entry = {
@@ -239,6 +241,7 @@ function M.parse_state(display_out, panes_out, opts)
           visible = visible,
           hidden_reason = reason,
           current_command = current_command,
+          cwd = pane_cwd ~= "" and pane_cwd or nil,
           title = title,
         }
         local existing = by_pane[pane_id]
@@ -336,6 +339,7 @@ function M.pane_target(state, pane, opts)
     attached = pane.attached == true,
     visible = pane.visible == true,
     hidden_reason = pane.hidden_reason,
+    cwd = pane.cwd,
     terminal = {
       kind = "tmux",
       session = pane.session_name,
@@ -900,7 +904,9 @@ function M.build_candidates(state, opts)
           candidate.session_name = local_session.name or candidate.session_name
           candidate.session_status = local_session.status
           candidate.session_pid = local_session.pid
-          candidate.cwd = local_session.cwd
+          if type(local_session.cwd) == "string" and local_session.cwd ~= "" then
+            candidate.cwd = local_session.cwd
+          end
         end
         candidates[#candidates + 1] = candidate
       end
