@@ -1822,8 +1822,9 @@ def test_multi_agent_capabilities_and_isolation(hub: HubProc, go_binary: str) ->
     th_hidden.join(timeout=4.0)
     assert hidden_req_box["reply"][1]["ok"] is True and hidden_req_box["reply"][1]["status"] == "filled", hidden_req_box
 
-    # Protocol mismatch is disabled with a clear reason; unknown client version
-    # is diagnostic only and does not disable actions when protocol/template match.
+    # Protocol mismatch is disabled with a clear reason; unknown client and
+    # extension versions are diagnostic only and keep actions when protocol and
+    # declared capabilities match.
     proto_ext = hub.spawn_agent_ext("pi", session_id="proto-session",
                                     surface_id="surf-proto-agent",
                                     workspace_id="ws-proto-agent")
@@ -1836,6 +1837,12 @@ def test_multi_agent_capabilities_and_isolation(hub: HubProc, go_binary: str) ->
     assert new_client["status"] == 200 and new_client["data"]["ok"] is True, new_client
     assert sorted(new_client["data"]["actions"]) == ["fill", "submit"], new_client
     assert new_client["data"].get("capability_reason") in (None, ""), new_client
+    stale_ext = proto_ext.register(protocol_version="2", client_version="99.9.9",
+                                   extension_version="0.9.0",
+                                   instance_id="inst-proto-3", session_id="proto-session-3")
+    assert stale_ext["status"] == 200 and stale_ext["data"]["ok"] is True, stale_ext
+    assert sorted(stale_ext["data"]["actions"]) == ["fill", "submit"], stale_ext
+    assert stale_ext["data"].get("capability_reason") in (None, ""), stale_ext
 
     # Re-register pi with the intended instance so later steps use stable creds.
     rpi = pi.register(instance_id="inst-pi-2", session_id="shared-native")
@@ -2140,8 +2147,8 @@ def test_multi_agent_capabilities_and_isolation(hub: HubProc, go_binary: str) ->
 
 
 def test_claude_handshake_versions(hub: HubProc) -> None:
-    # Template/protocol mismatches still register as diagnostic sessions but
-    # receive no actions; third-party runtime version is not a gate.
+    # Protocol mismatches register as diagnostic sessions with no actions;
+    # template version is diagnostic metadata only and keeps declared actions.
     stale = hub.spawn_agent(session_id="stale-plugin-session", surface_id="surf-stale",
                             workspace_id="ws-stale",
                             extra_args=["--no-poll", "--template-version", "0.2.0"])
@@ -2151,7 +2158,8 @@ def test_claude_handshake_versions(hub: HubProc) -> None:
                4.0, msg="stale plugin session registered")
     stale_row = next(s for s in hub.status()[1]["sessions"]
                      if s.get("session_id") == "stale-plugin-session")
-    assert stale_row.get("actions") == [] and stale_row.get("capability_reason") == "plugin_version_unverified", stale_row
+    assert sorted(stale_row.get("actions") or []) == ["fill", "submit"], stale_row
+    assert stale_row.get("capability_reason") in (None, ""), stale_row
     bad_proto = hub.spawn_agent(session_id="bad-proto-session", surface_id="surf-proto",
                                 workspace_id="ws-proto",
                                 extra_args=["--no-poll", "--protocol-version", "1"])

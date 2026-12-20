@@ -1376,7 +1376,7 @@ function M.list_candidates(opts, cb)
               candidate.session_name = session.name
               candidate.session_pid = session.pid
             end
-            if candidate.cwd == nil and session.cwd ~= nil then
+            if candidate ~= nil and candidate.cwd == nil and session.cwd ~= nil then
               candidate.cwd = session.cwd
             end
           end

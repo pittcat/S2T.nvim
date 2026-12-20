@@ -510,6 +510,21 @@ support.eq(enriched[ids.inactive].receiver_status, "unregistered", "unregistered
 support.truthy(enriched[ids.inactive] ~= nil, "unavailable row retained for troubleshooting")
 support.truthy(type(enriched[ids.inactive].receiver_next_step) == "string"
   and enriched[ids.inactive].receiver_next_step ~= "", "unregistered next step present")
+-- Receiver sessions without a matching cmux surface (empty or unknown surface_id)
+-- must be skipped without aborting candidate listing.
+local unmatched_sessions = candidates_by_id(list_with_receiver({
+  status = "verified",
+  sessions = {
+    { session_id = "sess-c1", surface_id = ids.claude1, workspace_id = ws_c1, live = true },
+    { session_id = "empty-surface", surface_id = "", workspace_id = "", agent = "claude", live = true },
+    { session_id = "missing-surface", surface_id = "ffffffff-0000-4000-8000-000000000099",
+      workspace_id = ws_c1, agent = "omp", live = true },
+  },
+}))
+support.truthy(unmatched_sessions[ids.claude1] ~= nil,
+  "unmatched receiver sessions skipped without breaking candidate listing")
+support.eq(unmatched_sessions[ids.claude1].session_id, "sess-c1",
+  "matched session still applied after skipping unmatched rows")
 -- Replaced session on the same surface classifies as identity_stale/session_replaced.
 local replaced = candidates_by_id(list_with_receiver({
   status = "verified",

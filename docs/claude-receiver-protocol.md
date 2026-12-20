@@ -125,7 +125,7 @@ s2t-receiver-v2
 ### POST /register（bootstrap）
 
 - 请求体：`protocol_version`（当前 `"2"`）、`template_version`（当前 Claude 插件模板版本，
-  本文档对应 `0.4.1`）、`capabilities`（`{fill?, submit?}` 运行时探测声明），以及可选
+  本文档对应 `0.4.1`，仅诊断元数据）、`capabilities`（`{fill?, submit?}` 运行时探测声明），以及可选
   `location`（tmux 定位对象，见第 1 节；缺失时走旧 cmux 环境校验）。签名覆盖该 JSON 原始字节。
 - 成功 200：`ok, protocol, agent, generation, key_id, session_secret,
   credential_expires_at_ms, server_wait_max_ms, session_expires_ms, location, actions,
@@ -138,10 +138,11 @@ s2t-receiver-v2
   `socket_not_owned`、`server_unavailable`/`server_unobservable`/`server_mismatch`/
   `identity_changed`、`tty_unobservable`、`pane_not_found`/`pane_mismatch`/`ambiguous_pane`、
   `ancestry_mismatch`/`not_foreground`、`tmux_unavailable`、`location_mismatch`。
-- Claude 会话能力：仅当 `protocol_version` 匹配且 `template_version` 等于当前插件模板版本时，
-  `actions` 取服务端支持动作与注册声明 `capabilities` 的交集；缺字段、版本不匹配或未声明动作
-  仍可注册为诊断会话，但 `actions=[]` 且带 `capability_reason`（`protocol_version_unverified` /
-  `plugin_version_unverified` / `no_verified_declared_action`）。Hub 与 Lua 双方拒绝禁用动作。
+- Claude 会话能力：仅当 `protocol_version` 匹配时，`actions` 取服务端支持动作与注册声明
+  `capabilities` 的交集；`template_version` 仅作为诊断元数据记录，不参与版本允许列表。
+  缺字段、协议不匹配或未声明动作仍可注册为诊断会话，但 `actions=[]` 且带 `capability_reason`
+  （`protocol_version_unverified` / `no_verified_declared_action`）。旧 Hub 可能返回
+  `plugin_version_unverified`，Lua 保留对应提示。Hub 与 Lua 双方拒绝禁用动作。
 - 会话增加 `generation`（注册代次，替换/重注册时递增；同身份刷新保留）和进程启动标识绑定
   （连接进程的 `ps -o lstart=`，统一强制 C locale；PID 复用会因启动标识不同而被视为新会话并移除旧记录）。
 
@@ -152,8 +153,8 @@ s2t-receiver-v2
   `not_in_cmux`/`identity_unavailable`；401 `agent_auth_failed`/`invalid_role`/`auth_expired`/
   `replay_detected`。
 - 请求体：`session_id`（扩展在当前原生上下文读到的会话 ID）、`instance_id`（每次扩展加载
-  实例随机值；重载/切换变化）、`protocol_version`（当前 `"2"`）、`client_version`
-  （仅诊断元数据）、`extension_version`（当前 `1.2.0`）、`capabilities`
+ 实例随机值；重载/切换变化）、`protocol_version`（当前 `"2"`）、`client_version`
+  （仅诊断元数据）、`extension_version`（当前 `1.2.0`，仅诊断元数据）、`capabilities`
   （`{fill?, submit?}` 声明），可选 `location`（tmux 定位对象；一旦提供则走 tmux 校验并忽略
   cmux surface 字段），以及可选的 `surface_id` / `workspace_id`（cmux 模式下扩展从自身环境
   读取的 `CMUX_SURFACE_ID` / `CMUX_WORKSPACE_ID`）。字段缺失/空返回 400 `invalid_request`；
@@ -166,12 +167,13 @@ s2t-receiver-v2
   cmux 工作区/Surface、agent 名、客户端声明的原生会话 ID、`instance_id` 与注册代次绑定到新凭据；
   全量复核时若注册时曾观测到环境，后续必须仍可观测且一致。扩展属于同用户可信代码；进程检查
   不能隔离同进程恶意代码，因此扩展在写入前还会复核当前会话上下文。
-- 能力交集（KTD5）：`protocol_version` 与 `extension_version` 必须匹配当前 Hub 支持值，
-  且 `capabilities` 由扩展按当前客户端实际接口探测声明（不是按客户端版本号猜测）；
-  `actions` 取“服务端支持动作 ∩ 注册声明动作”。`client_version` 只记录用于诊断，不参与允许列表，
-  第三方客户端升级不会让已验证模板失效。协议/扩展版本不匹配或未声明可用动作时仍可注册为诊断
-  会话，但 `actions=[]` 且带 `capability_reason`（`protocol_version_unverified` /
-  `extension_version_unverified` / `no_verified_declared_action`）；Hub 与 Lua 双方拒绝禁用动作。
+- 能力交集（KTD5）：`protocol_version` 必须匹配当前 Hub 支持值；协议变更代表机制不兼容，
+  需同步提升协议版本。`capabilities` 由扩展按当前客户端实际接口探测声明（不是按客户端版本号
+  猜测），`actions` 取“服务端支持动作 ∩ 注册声明动作”。`client_version`、`extension_version`
+  只记录用于诊断，不参与允许列表；仅升级扩展/客户端版本不会让已有会话失效。协议不匹配或未声明
+  可用动作时仍可注册为诊断会话，但 `actions=[]` 且带 `capability_reason`
+  （`protocol_version_unverified` / `no_verified_declared_action`）；旧 Hub 可能返回
+  `extension_version_unverified`，Lua 保留对应提示。Hub 与 Lua 双方拒绝禁用动作。
 - 相同 PID、相同 agent、相同 `instance_id`、相同原生会话 ID、Surface/Workspace/启动标识且存活
   的重注册视为短期凭据刷新：保留 `generation` 与在途 pending，追加 key 别名，更新密钥/能力声明。
   `instance_id`、`session_id`、Surface/Workspace 或启动标识任一变化（切换、重载、退出后复用 PID）
@@ -302,8 +304,10 @@ hub_draining, identity_invalid, accepted, agent_revoked, request_id_conflict`。
   - Pi / OMP 扩展：按实际 `ctx.ui`、编辑器读写、`sendUserMessage`、`isIdle`/`hasPendingMessages`
     探测声明 `fill`/`submit`，与 Hub 支持动作取交集；客户端版本只作诊断，不作为允许列表。
   - Claude 插件：注册时声明 `protocol_version`、`template_version` 与运行时探测的
-    `capabilities`；Hub 按模板/协议与能力交集授权，字段缺失或版本不匹配的旧副本不执行动作。
-  - 已知不兼容客户端可另设明确原因/降级；不得仅因第三方客户端版本号变化禁用已验证扩展。
+    `capabilities`；Hub 按协议与能力交集授权，模板版本仅记录诊断。协议缺失或不兼容的旧副本
+    不执行动作；仅模板版本变化不撤销动作。
+  - 已知不兼容客户端可另设明确原因/降级；不得仅因第三方客户端、插件模板或扩展版本号变化
+    禁用已验证扩展，破坏性机制变化通过提升协议版本表达。
  - Codex：支持已放弃，无合格通道；不注册、不开放动作，仅诊断与负例拒绝（见 `tests/e2e/codex.md`）。
 - 回退到 Python：停止 Go 自管实例并启动 Python 后，新能力停用，Claude 插件旧入口继续工作；
   `agent_secrets` 留在状态文件中但 Python 忽略，明确诊断多端不可用。

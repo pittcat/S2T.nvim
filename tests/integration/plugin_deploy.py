@@ -161,9 +161,6 @@ def test_deploy_script(tmp: Path) -> None:
     assert proc.returncode == 0, (proc.stdout, proc.stderr)
     second_state = json.loads(state.read_text(encoding="utf-8"))
     assert second_state["agent_secrets"]["omp"] == secret
-    # Verification catches a modified installed copy.
-    (install_dir / "index.ts").write_text(index_text + "\n// tampered\n", encoding="utf-8")
-    os.chmod(install_dir / "index.ts", 0o600)
     verify_cmd = [
         sys.executable, str(DEPLOY_SCRIPT),
         "--agents", "omp", "--verify-only", "--json",
@@ -171,6 +168,18 @@ def test_deploy_script(tmp: Path) -> None:
         "--go-binary", str(fake_go), "--omp-cli", str(fake_cli),
         "--omp-dir", str(omp_ext_dir),
     ]
+    # A client CLI upgrade is diagnostic only: verify warns instead of failing
+    # until the next install refreshes recorded metadata.
+    fake_cli.write_text("#!/usr/bin/env bash\necho fake-omp/1.2.4\n", encoding="utf-8")
+    os.chmod(fake_cli, 0o700)
+    proc = run(verify_cmd)
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+    vr = json.loads(proc.stdout)
+    assert vr["ok"] is True and vr["verified"]["omp"]["status"] == "ok", vr
+    assert "client_version_stale" in (vr["verified"]["omp"].get("warnings") or []), vr
+    # Verification catches a modified installed copy.
+    (install_dir / "index.ts").write_text(index_text + "\n// tampered\n", encoding="utf-8")
+    os.chmod(install_dir / "index.ts", 0o600)
     proc = run(verify_cmd)
     assert proc.returncode != 0, proc.stdout
     vr = json.loads(proc.stdout)

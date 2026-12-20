@@ -1470,6 +1470,8 @@ class Hub:
     # ---------- lifecycle ----------
     @staticmethod
     def registration_capabilities(handshake: dict | None, legacy: bool) -> tuple[list[str], str | None, str, str]:
+        # Protocol version and runtime-declared capabilities gate compatibility.
+        # Template/extension version strings are diagnostic metadata only.
         if legacy:
             return ["fill", "submit"], None, "", ""
         data = handshake if isinstance(handshake, dict) else {}
@@ -1477,8 +1479,6 @@ class Hub:
         template = str(data.get("template_version") or "").strip()
         if protocol != str(PROTOCOL_VERSION):
             return [], "protocol_version_unverified", protocol, template
-        if template != TEMPLATE_VERSION:
-            return [], "plugin_version_unverified", protocol, template
         declared = data.get("capabilities")
         declared = declared if isinstance(declared, dict) else {}
         actions = [action for action in ("fill", "submit") if declared.get(action) is True]

@@ -591,7 +591,10 @@ def verify_agent(agent: str, ctx: dict) -> dict:
     # Client versions are diagnostic metadata only. A client upgrade does not
     # invalidate the install when the extension template is current; re-running
     # install refreshes the recorded diagnostic value.
-    client_version_stale = marker.get("client_version") != cli_version
+    installed_client_version = marker.get("client_version")
+    if not isinstance(installed_client_version, str) or installed_client_version == "":
+        installed_client_version = cli_version
+    client_version_stale = installed_client_version != cli_version
     for kind, path, mode in (
         ("dir", install_dir, 0o700),
         ("file", install_dir / "index.ts", 0o600),
@@ -601,7 +604,8 @@ def verify_agent(agent: str, ctx: dict) -> dict:
         reason = private_mode(path, kind, mode)
         if reason:
             raise DeployError("permissions_not_private", f"{path}: {reason}")
-    expected_entry, expected_shared = render_extension(agent, str(state["url"]), secret, cli_version)
+    expected_entry, expected_shared = render_extension(agent, str(state["url"]), secret,
+                                                       installed_client_version)
     actual_entry = (install_dir / "index.ts").read_text(encoding="utf-8")
     actual_shared = (install_dir / "shared.ts").read_text(encoding="utf-8")
     if actual_shared != expected_shared:

@@ -512,7 +512,7 @@ func TestClaudeRegistrationHandshake(t *testing.T) {
 	if strVal(reply["capability_reason"]) != "" {
 		t.Fatalf("valid handshake has capability reason: %#v", reply)
 	}
-	// Old plugin (no handshake) and mismatched protocol/template are diagnostic only.
+	// Old plugin (no handshake) and mismatched protocol are diagnostic only.
 	for _, tc := range []struct {
 		name      string
 		port      int
@@ -524,10 +524,6 @@ func TestClaudeRegistrationHandshake(t *testing.T) {
 			"protocol_version": "1", "template_version": templateVersion,
 			"capabilities": map[string]any{"fill": true, "submit": true},
 		}, "protocol_version_unverified"},
-		{"template", 8004, map[string]any{
-			"protocol_version": strconv.Itoa(protocolVersion), "template_version": "0.0.0",
-			"capabilities": map[string]any{"fill": true, "submit": true},
-		}, "plugin_version_unverified"},
 		{"no_capabilities", 8005, map[string]any{
 			"protocol_version": strconv.Itoa(protocolVersion), "template_version": templateVersion,
 			"capabilities": map[string]any{},
@@ -545,6 +541,21 @@ func TestClaudeRegistrationHandshake(t *testing.T) {
 				strVal(reply["capability_reason"]), tc.reason)
 		}
 	}
+	// Template version is diagnostic: a different plugin template with matching
+	// protocol and declared capabilities keeps its actions.
+	status, reply = h.register(h.cfg.BootstrapToken, 8004, false, map[string]any{
+		"protocol_version": strconv.Itoa(protocolVersion), "template_version": "0.0.0",
+		"capabilities": map[string]any{"fill": true, "submit": true},
+	})
+	if status != 200 || !boolVal(reply["ok"]) {
+		t.Fatalf("diagnostic template version rejected: %d %#v", status, reply)
+	}
+	if arr, ok := reply["actions"].([]string); !ok || len(arr) != 2 || arr[0] != "fill" || arr[1] != "submit" {
+		t.Fatalf("diagnostic template version lost actions: %#v", reply)
+	}
+	if strVal(reply["capability_reason"]) != "" {
+		t.Fatalf("diagnostic template version got capability reason: %#v", reply)
+	}
 }
 
 func TestAgentRegistrationCapabilitiesAndRouting(t *testing.T) {
@@ -561,13 +572,16 @@ func TestAgentRegistrationCapabilitiesAndRouting(t *testing.T) {
 	if arr, ok := piReply["actions"].([]string); !ok || len(arr) != 1 || arr[0] != "fill" {
 		t.Fatalf("pi reply actions wrong: %#v", piReply)
 	}
-	// Client versions are diagnostic metadata only; a new client version does
-	// not disable actions when protocol/template/capabilities match.
-	_, newClient := registerAgentForTest(t, h, 8103, "pi", "new-client-session", "pi-inst-2", "99.0.0", agentExtensionVersion, nil)
+	// Client and extension versions are diagnostic metadata only; version
+	// changes do not disable actions when protocol and capabilities match.
+	_, newClient := registerAgentForTest(t, h, 8103, "pi", "new-client-session", "pi-inst-2", "99.0.0", "0.0.0", nil)
 	if len(actionList(newClient.Actions)) != 2 || newClient.CapabilityReason != "" {
-		t.Fatalf("diagnostic client version disabled actions: %#v", newClient)
+		t.Fatalf("diagnostic version disabled actions: %#v", newClient)
 	}
-	// Protocol/template mismatches still disable actions with explicit reasons.
+	if newClient.ExtensionVersion != "0.0.0" {
+		t.Fatalf("extension version was not recorded for diagnostics: %#v", newClient)
+	}
+	// Protocol mismatches still disable actions with explicit reasons.
 	status, badProto := h.registerAgent("pi", h.agentSecret("pi"), map[string]any{
 		"session_id": "bad-proto", "instance_id": "pi-inst-3", "client_version": "0.73.1",
 		"extension_version": agentExtensionVersion, "protocol_version": "1",
@@ -578,10 +592,6 @@ func TestAgentRegistrationCapabilitiesAndRouting(t *testing.T) {
 	}
 	if arr, ok := badProto["actions"].([]string); !ok || len(arr) != 0 {
 		t.Fatalf("protocol mismatch got actions: %#v", badProto)
-	}
-	_, unverifiedExt := registerAgentForTest(t, h, 8105, "omp", "unverified-ext", "omp-inst-2", "19.7.0", "0.0.0", nil)
-	if len(actionList(unverifiedExt.Actions)) != 0 || unverifiedExt.CapabilityReason != "extension_version_unverified" {
-		t.Fatalf("unverified extension got actions: %#v", unverifiedExt)
 	}
 
 	// Same native session id on two agents: agent/surface/generation route precisely.

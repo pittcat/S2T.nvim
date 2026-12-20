@@ -513,15 +513,17 @@ func tmuxLocationLive(s *Session) bool {
 	return locationKey(loc) == locationKey(s.Location)
 }
 
+// Extension/template versions are diagnostic metadata. Incompatible mechanism
+// changes must bump agentExtensionProtocolVersion so older clients are gated.
 const agentExtensionVersion = "1.2.0"
 const agentExtensionProtocolVersion = "2"
 
 const capMultiAgent = "multi_agent_v1"
 
 // declaredActions intersects a plugin/extension's declared capabilities with
-// the actions the hub can verify for that protocol. Client version strings are
-// diagnostic metadata only; compatibility is based on protocol, template and
-// runtime capability declarations.
+// the actions the hub can verify for that protocol. Client, extension and
+// template version strings are diagnostic metadata only; compatibility is
+// based on the wire protocol version and runtime capability declarations.
 func declaredActions(declared map[string]any, supported []string) (map[string]bool, string) {
 	actions := map[string]bool{}
 	for _, a := range supported {
@@ -543,9 +545,6 @@ func claudeRegistrationCapabilities(handshake map[string]any, legacy bool) (map[
 	template := strings.TrimSpace(strVal(handshake["template_version"]))
 	if protocol != strconv.Itoa(protocolVersion) {
 		return map[string]bool{}, "protocol_version_unverified", protocol, template
-	}
-	if template != templateVersion {
-		return map[string]bool{}, "plugin_version_unverified", protocol, template
 	}
 	actions, reason := declaredActions(mapVal(handshake["capabilities"]), []string{"fill", "submit"})
 	return actions, reason, protocol, template
@@ -1421,8 +1420,6 @@ func (h *Hub) registerAgent(agent string, agentSecret string, body map[string]an
 	capReason := ""
 	if clientProtocol != agentExtensionProtocolVersion {
 		capReason = "protocol_version_unverified"
-	} else if extensionVersion != agentExtensionVersion {
-		capReason = "extension_version_unverified"
 	} else {
 		actions, capReason = declaredActions(declared, []string{"fill", "submit"})
 	}
