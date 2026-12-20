@@ -9,7 +9,7 @@ local uv = vim.uv or vim.loop
 
 local M = {}
 
-M.TEMPLATE_VERSION = "1.1.0"
+M.TEMPLATE_VERSION = "1.2.0"
 M.AGENTS = {
   pi = {
     label = "Pi",

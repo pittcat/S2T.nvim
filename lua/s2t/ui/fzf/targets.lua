@@ -169,13 +169,18 @@ local function short_surface_id(candidate)
   return "?"
 end
 
-local function state_badge(candidate)
-  local delivery = candidate.delivery_status
-  if delivery == "connected" then
+local function state_badge(candidate, bound)
+  local function connected_badge()
     if candidate.visible == false then
       return "隐藏: " .. reason_text(candidate.reason or "hidden")
     end
-    return "可发送"
+    -- Receiver readiness is not the same as this tab's binding: an unbound
+    -- candidate stays selectable but must not claim it is already sendable.
+    return bound and "可发送" or "可绑定"
+  end
+  local delivery = candidate.delivery_status
+  if delivery == "connected" then
+    return connected_badge()
   end
   if delivery == "hidden" then
     return "隐藏: " .. reason_text(candidate.delivery_reason or candidate.reason or "hidden")
@@ -187,7 +192,7 @@ local function state_badge(candidate)
     return tostring(candidate.delivery_status_text or delivery)
   end
   if candidate.receiver_status == "connected" then
-    return "可发送"
+    return connected_badge()
   end
   if candidate.receiver_status then
     return tostring(candidate.receiver_status_text or candidate.receiver_status)
@@ -225,7 +230,15 @@ local function candidate_line(candidate, ctx)
   local host = host_text(candidate)
   local short = short_surface_id(candidate)
   local cwd_short = short_path(candidate.cwd or "")
-  local badge = state_badge(candidate)
+  local bound = false
+  if ctx.binding then
+    if ctx.binding_key then
+      bound = ctx.binding_key == candidate_key(candidate)
+    else
+      bound = ctx.binding.surface_id ~= nil and ctx.binding.surface_id == candidate.surface_id
+    end
+  end
+  local badge = state_badge(candidate, bound)
   local parts
   if ctx.narrow then
     -- Narrow windows prioritize host and short id over long titles.
@@ -262,16 +275,8 @@ local function candidate_line(candidate, ctx)
       parts[#parts + 1] = sanitize_text(badge)
     end
     if candidate.visible == false and candidate.reason
-      and not (badge and badge:find("^隐藏", 1, true) or badge and badge:find("后台", 1, true)) then
+      and not (badge and (badge:find("隐藏", 1, true) or badge:find("后台", 1, true))) then
       parts[#parts + 1] = "后台: " .. reason_text(candidate.reason)
-    end
-  end
-  local bound = false
-  if ctx.binding then
-    if ctx.binding_key then
-      bound = ctx.binding_key == candidate_key(candidate)
-    else
-      bound = ctx.binding.surface_id ~= nil and ctx.binding.surface_id == candidate.surface_id
     end
   end
   local prefix = bound and "● " or ""
@@ -279,7 +284,7 @@ local function candidate_line(candidate, ctx)
     table.concat(parts, " · "))
 end
 
-local function candidate_preview(candidate)
+local function candidate_preview(candidate, bound)
   local source = candidate_source(candidate)
   local lines = {
     "主机: " .. host_text(candidate),
@@ -327,7 +332,11 @@ local function candidate_preview(candidate)
       lines[#lines + 1] = "阻断原因: " .. tostring(candidate.delivery_reason)
     end
     if candidate.delivery_next_step then
-      lines[#lines + 1] = "下一步: " .. tostring(candidate.delivery_next_step)
+      if candidate.delivery_status == "connected" and not bound then
+        lines[#lines + 1] = "下一步: 按 Enter 绑定此目标（绑定后可 Ctrl+S 填入 / Enter 提交）"
+      else
+        lines[#lines + 1] = "下一步: " .. tostring(candidate.delivery_next_step)
+      end
     end
   end
   lines[#lines + 1] = "完整 Surface UUID: " .. tostring(candidate.surface_id)
@@ -401,7 +410,8 @@ function M.show()
         if not candidate then
           return "No target"
         end
-        return candidate_preview(candidate)
+        local bound = line_ctx.binding_key ~= nil and line_ctx.binding_key == key
+        return candidate_preview(candidate, bound)
       end,
       actions = {
         ["default"] = function(selected)
