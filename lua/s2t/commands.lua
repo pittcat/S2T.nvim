@@ -110,6 +110,139 @@ local function format_remote_result(op, res)
   return lines
 end
 
+local function split_command_args(raw)
+  local args = {}
+  local current = {}
+  local quote = nil
+  local escaped = false
+  for i = 1, #(raw or "") do
+    local ch = raw:sub(i, i)
+    if escaped then
+      table.insert(current, ch)
+      escaped = false
+    elseif ch == "\\" then
+      escaped = true
+    elseif quote then
+      if ch == quote then
+        quote = nil
+      else
+        table.insert(current, ch)
+      end
+    elseif ch == "'" or ch == '"' then
+      quote = ch
+    elseif ch:match("%s") then
+      if #current > 0 then
+        table.insert(args, table.concat(current))
+        current = {}
+      end
+    else
+      table.insert(current, ch)
+    end
+  end
+  if #current > 0 then
+    table.insert(args, table.concat(current))
+  end
+  return args
+end
+
+local function format_memory_result(action, res)
+  if action == "list" or action == "review" then
+    local rules = type(res.rules) == "table" and res.rules or {}
+    if #rules == 0 then
+      return { "S2T memory: 没有规则" }
+    end
+    local lines = { string.format("S2T memory (%d)：", #rules) }
+    for _, rule in ipairs(rules) do
+      lines[#lines + 1] = string.format("- %s  [%s] rev=%s  %s -> %s",
+        sanitize_line(rule.id), sanitize_line(rule.state), sanitize_line(rule.revision),
+        sanitize_line(rule.source), sanitize_line(rule.target))
+    end
+    return lines
+  end
+  if action == "init" then
+    return {
+      string.format("S2T memory 已就绪：schema=%s generation=%s",
+        sanitize_line(res.schema_version), sanitize_line(res.db_generation)),
+    }
+  end
+  if action == "export" then
+    return { string.format("S2T memory 已导出 %s 条规则到 %s",
+      sanitize_line(res.rules), sanitize_line(res.path)) }
+  end
+  if action == "import" then
+    local duplicates = type(res.duplicates) == "table" and #res.duplicates or 0
+    local conflicts = type(res.conflicts) == "table" and #res.conflicts or 0
+    return { string.format("S2T memory 导入%s：可导入=%s 已导入=%s 重复=%d 冲突=%d",
+      res.applied and "已应用（待审）" or "预览",
+      sanitize_line(res.to_import), sanitize_line(res.imported), duplicates, conflicts) }
+  end
+  if action == "clear" then
+    return { "S2T memory 已清空，库代次=" .. sanitize_line(res.db_generation) }
+  end
+  if action == "cleanup" then
+    return { string.format("S2T memory 清理完成：未审规则=%s 证据=%s 去重记录=%s",
+      sanitize_line(res.removed_pending), sanitize_line(res.removed_evidence),
+      sanitize_line(res.removed_commits)) }
+  end
+  if res.rule then
+    return { string.format("S2T memory: %s -> %s [%s] rev=%s",
+      sanitize_line(res.rule.source), sanitize_line(res.rule.target),
+      sanitize_line(res.rule.state), sanitize_line(res.rule.revision)) }
+  end
+  return { "S2T memory: " .. sanitize_line(action) .. " ok" }
+end
+
+local function run_memory_command(raw)
+  local argv = split_command_args(raw or "")
+  local action = argv[1]
+  if not action or action == "help" or action == "--help" then
+    echo_visible({
+      "S2TMemory init|list [--state S]|review|approve ID|reject ID|disable ID",
+      "S2TMemory add --source S --target T [--state pending|active]",
+      "S2TMemory edit ID [--source S] [--target T]",
+      "S2TMemory delete ID|clear （交互确认）",
+      "S2TMemory export PATH|import PATH [--apply]|cleanup",
+    })
+    return
+  end
+  if (action == "delete" or action == "clear") and not vim.tbl_contains(argv, "--yes") then
+    local message
+    if action == "delete" then
+      message = "删除规则 " .. sanitize_line(argv[2] or "") .. " 及其关联证据，不可恢复。继续？"
+    else
+      message = "清空全部规则、证据和去重记录，并更换库代次，不可恢复。继续？"
+    end
+    if vim.fn.confirm(message, "&Yes\n&No", 2) ~= 1 then
+      echo_visible("S2T memory: 已取消")
+      return
+    end
+    argv[#argv + 1] = "--yes"
+  end
+  local cfg = require("s2t.config").get()
+  local client = require("s2t.memory.client")
+  client.memory(cfg.memory or {}, argv, function(ok, err, res)
+    if not ok then
+      echo_visible("S2T memory 失败：" .. sanitize_line(err and err.code or "unknown_error"))
+      return
+    end
+    echo_visible(format_memory_result(action, res))
+  end)
+end
+
+local function complete_memory(arg_lead)
+  local items = {
+    "init", "list", "review", "approve", "reject", "disable", "delete", "clear",
+    "add", "edit", "export", "import", "cleanup",
+  }
+  local out = {}
+  for _, item in ipairs(items) do
+    if item:sub(1, #arg_lead) == arg_lead then
+      out[#out + 1] = item
+    end
+  end
+  return out
+end
+
 local function make_remote_command(op)
   return function(args)
     local ssh = require("s2t.output.ssh")
@@ -239,6 +372,14 @@ function M.register()
   vim.api.nvim_create_user_command("S2TDoctor", function()
     require("s2t.core.doctor").show()
   end, { desc = "S2T: read-only receiver/cmux diagnostics" })
+
+  vim.api.nvim_create_user_command("S2TMemory", function(opts)
+    run_memory_command(opts and opts.args or "")
+  end, {
+    nargs = "*",
+    complete = complete_memory,
+    desc = "S2T: manage local personal terminology memory",
+  })
 
   vim.api.nvim_create_user_command("S2TClaudeInstall", function()
     require("s2t.core.claude_install").install()

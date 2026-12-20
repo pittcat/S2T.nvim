@@ -2,6 +2,21 @@ local fs = require("s2t.util.fs")
 
 local M = {}
 
+local function memory_data_dir()
+  local home = vim.env.HOME
+  if not home or home == "" then
+    home = vim.fn.expand("~")
+  end
+  if vim.fn.has("mac") == 1 then
+    return fs.join(home, "Library", "Application Support", "s2t-memory")
+  end
+  local xdg = vim.env.XDG_DATA_HOME
+  if xdg and xdg ~= "" then
+    return fs.join(xdg, "s2t-memory")
+  end
+  return fs.join(home, ".local", "share", "s2t-memory")
+end
+
 function M.get()
   local data_dir = vim.fn.stdpath("data")
   local base_dir = fs.join(data_dir, "s2t")
@@ -98,6 +113,15 @@ function M.get()
     history = {
       max_items = 500,
       delete_audio_on_item_delete = true,
+    },
+    memory = {
+      mode = "off", -- "off" | "observe" | "active"
+      bin = "s2t-memory",
+      data_dir = memory_data_dir(), -- 独立于插件历史，不复用 history.json
+      timeout_ms = 100, -- correct 纠错超时；超时回退原文并丢弃迟到返回
+      learn_timeout_ms = 2000, -- 终态 learn 异步尽力提交
+      manage_timeout_ms = 5000, -- :S2TMemory 管理命令
+      highlight = true, -- active 命中范围可选高亮与原文对照
     },
     prompts = {
       default_key = "general",

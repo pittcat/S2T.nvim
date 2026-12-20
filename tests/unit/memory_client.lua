@@ -1,0 +1,312 @@
+local support = dofile("tests/support.lua")
+
+local function await(fn, timeout)
+  local done, ok, err, response = false, nil, nil, nil
+  fn(function(a, b, c)
+    done = true
+    ok, err, response = a, b, c
+  end)
+  support.wait(function()
+    return done
+  end, timeout or 2000)
+  return ok, err, response
+end
+
+local function main()
+  support.configure({ memory = { mode = "off" } })
+  local cfg = require("s2t.config").get()
+  support.truthy(cfg.memory and cfg.memory.mode == "off", "memory defaults off")
+  support.truthy(cfg.memory.data_dir ~= cfg.paths.history_file, "memory data dir independent of history")
+  support.truthy(cfg.memory.timeout_ms == 100, "correct timeout default 100ms")
+
+  local schema = require("s2t.config.schema")
+  local bad = vim.tbl_deep_extend("force", vim.deepcopy(cfg), {
+    memory = { mode = "always", bin = "", timeout_ms = 0, highlight = "yes" },
+  })
+  local errors = schema.validate_config(bad)
+  local joined = table.concat(errors, "\n")
+  support.truthy(joined:find("memory.mode", 1, true), "invalid mode rejected")
+  support.truthy(joined:find("memory.bin", 1, true), "empty bin rejected")
+  support.truthy(joined:find("memory.timeout_ms", 1, true), "non-positive timeout rejected")
+  support.truthy(joined:find("memory.highlight", 1, true), "non-boolean highlight rejected")
+
+  -- Session: active applied refs survive only matching displayed ranges.
+  local session_mod = require("s2t.memory.session")
+  local s = session_mod.new({
+    utterance_id = "u-session-1",
+    event_id = "e-session-1",
+    created_at = "2026-12-20T02:00:00Z",
+  })
+  local ref = {
+    occurrence_id = "occ-1",
+    rule_id = "r-1",
+    revision = 2,
+    from = "牛维姆",
+    to = "Neovim",
+    source_bytes = { 3, 12 },
+    display_bytes = { 3, 9 },
+  }
+  s:on_correct_result({
+    v = 1,
+    text = "用Neovim打开",
+    applied = { ref },
+    db_generation = "g-01",
+    not_ready = false,
+  }, "active")
+  s:set_before("用Neovim打开")
+  support.eq(#s:get_current_applied(), 1, "matching display range keeps applied ref")
+  s:on_polish("请用Neovim打开")
+  support.eq(s.current_stage, "polish_1", "polish advances stage")
+  s:set_before("请使用Neovim打开")
+  local payload = s:finalize_payload("请使用Neovim打开")
+  support.truthy(payload ~= nil, "terminal success builds learn payload")
+  support.eq(payload.v, 1, "payload protocol version")
+  support.eq(payload.event_id, "e-session-1", "payload event id")
+  support.eq(payload.utterance_id, "u-session-1", "payload utterance id")
+  support.eq(payload.created_at, "2026-12-20T02:00:00Z", "payload created_at")
+  support.eq(payload.db_generation, "g-01", "payload generation")
+  support.eq(#payload.segments, 2, "asr plus polish stage")
+  support.eq(payload.segments[1].stage, "asr", "first stage name")
+  support.eq(payload.segments[1].before, "用Neovim打开", "asr before")
+  support.eq(payload.segments[1].after, "请用Neovim打开", "asr after")
+  support.eq(#payload.segments[1].applied, 1, "asr keeps applied ref")
+  support.eq(payload.segments[2].stage, "polish_1", "second stage name")
+  support.eq(payload.segments[2].before, "请使用Neovim打开", "polish before")
+  support.eq(payload.segments[2].after, "请使用Neovim打开", "polish after")
+  support.eq(#payload.segments[2].applied, 0, "polish has no applied ref")
+  support.truthy(s:is_submitted(), "session becomes submitted")
+  support.eq(s:finalize_payload("again"), nil, "second terminal success is ignored")
+
+  -- UI whitespace rewrite invalidates applied refs.
+  local stale = session_mod.new({ utterance_id = "u-2", event_id = "e-2" })
+  stale:on_correct_result({
+    v = 1,
+    text = "用Neovim打开",
+    applied = { ref },
+    db_generation = "g-02",
+    not_ready = false,
+  }, "active")
+  stale:set_before("用 Neovim打开")
+  support.eq(#stale:get_current_applied(), 0, "stale display range drops applied feedback")
+
+  -- Observe mode ignores and never persists applied refs.
+  local observed = session_mod.new({ utterance_id = "u-3", event_id = "e-3" })
+  observed:on_correct_result({
+    v = 1,
+    text = "用牛维姆打开",
+    applied = { ref },
+    db_generation = "g-03",
+    not_ready = false,
+  }, "observe")
+  observed:set_before("用牛维姆打开")
+  support.eq(#observed:get_current_applied(), 0, "observe ignores applied refs")
+  observed:on_polish("用牛维姆打开")
+  support.eq(observed:finalize_recorded_payload(), nil, "no net change submits nothing")
+
+  -- Not ready / failure / no changes never submit.
+  local not_ready = session_mod.new({ utterance_id = "u-4", event_id = "e-4" })
+  not_ready:on_correct_result({ not_ready = true, db_generation = vim.NIL, applied = {} }, "active")
+  not_ready:set_before("a")
+  support.eq(not_ready:finalize_payload("b"), nil, "not_ready never learns")
+  local failed = session_mod.new({ utterance_id = "u-5", event_id = "e-5" })
+  failed:on_correct_failure()
+  failed:set_before("a")
+  support.eq(failed:finalize_payload("b"), nil, "correct failure never learns")
+  local unchanged = session_mod.new({ utterance_id = "u-6", event_id = "e-6" })
+  unchanged:on_correct_result({
+    v = 1,
+    text = "a",
+    applied = {},
+    db_generation = "g-06",
+    not_ready = false,
+  }, "active")
+  unchanged:set_before("a")
+  support.eq(unchanged:finalize_payload("a"), nil, "unchanged confirm submits nothing")
+  local discarded = session_mod.new({ utterance_id = "u-7", event_id = "e-7" })
+  discarded:on_correct_result({
+    v = 1,
+    text = "a",
+    applied = {},
+    db_generation = "g-07",
+    not_ready = false,
+  }, "active")
+  discarded:set_before("a")
+  discarded:discard()
+  support.eq(discarded:finalize_payload("b"), nil, "discarded session never learns")
+  support.eq(#discarded.segments, 0, "discard clears body snapshots")
+
+  -- Recorded-only terminal (local polish applied programmatically) excludes model stage.
+  local local_polish = session_mod.new({ utterance_id = "u-8", event_id = "e-8" })
+  local_polish:on_correct_result({
+    v = 1,
+    text = "a",
+    applied = {},
+    db_generation = "g-08",
+    not_ready = false,
+  }, "active")
+  local_polish:set_before("a")
+  local_polish:on_polish("b")
+  local local_payload = local_polish:finalize_recorded_payload()
+  support.truthy(local_payload ~= nil, "recorded stage still learns")
+  support.eq(#local_payload.segments, 1, "model result is not a human segment")
+  support.eq(local_payload.segments[1].stage, "asr", "recorded asr only")
+  support.eq(local_payload.segments[1].after, "b", "recorded after value")
+
+  -- Client protocol validation and timeout with a fake vim.system.
+  local client = require("s2t.memory.client")
+  local original_system = vim.system
+  local command_seen, stdin_seen, killed = nil, nil, false
+  local mode = "ok"
+  local late_callback = nil
+  vim.system = function(command, opts, on_exit)
+    command_seen = vim.deepcopy(command)
+    stdin_seen = opts and opts.stdin
+    local obj = {
+      kill = function()
+        killed = true
+      end,
+    }
+    if mode == "ok" then
+      vim.schedule(function()
+        on_exit({
+          code = 0,
+          stdout = vim.json.encode({
+            v = 1,
+            text = "用牛维姆",
+            applied = {},
+            db_generation = "g-fake",
+            not_ready = false,
+          }),
+          stderr = "",
+        })
+      end)
+    elseif mode == "invalid_observe" then
+      vim.schedule(function()
+        on_exit({
+          code = 0,
+          stdout = vim.json.encode({
+            v = 1,
+            text = "changed",
+            applied = {},
+            db_generation = "g-fake",
+            not_ready = false,
+          }),
+          stderr = "",
+        })
+      end)
+    elseif mode == "timeout" then
+      late_callback = on_exit
+    elseif mode == "error_json" then
+      vim.schedule(function()
+        on_exit({ code = 2, stdout = '{"v":1,"error":{"code":"db_corrupt"}}', stderr = "db_corrupt" })
+      end)
+    elseif mode == "version" then
+      vim.schedule(function()
+        on_exit({ code = 0, stdout = '{"v":2,"text":"x","applied":[],"db_generation":null,"not_ready":true}', stderr = "" })
+      end)
+    elseif mode == "init_new_schema" then
+      vim.schedule(function()
+        on_exit({
+          code = 0,
+          stdout = vim.json.encode({
+            v = 1,
+            ok = true,
+            protocol_version = 1,
+            schema_version = 99,
+            db_generation = "g-fake",
+          }),
+          stderr = "",
+        })
+      end)
+    end
+    return obj
+  end
+
+  local fake_cfg = { bin = "s2t-memory", data_dir = "/tmp/s2t memory test", timeout_ms = 50 }
+  local ok, err, res = await(function(cb)
+    client.correct(fake_cfg, { text = "用牛维姆", observe = true }, cb)
+  end)
+  support.truthy(ok, "valid correct response accepted")
+  support.eq(res.db_generation, "g-fake", "db generation returned")
+  support.eq(command_seen[1], "s2t-memory", "bin passed as argv[1] without shell")
+  support.eq(command_seen[2], "--data-dir", "data dir global flag")
+  support.eq(command_seen[3], "/tmp/s2t memory test", "data dir path single argv element")
+  support.eq(command_seen[4], "correct", "subcommand argv")
+  support.eq(vim.json.decode(stdin_seen).observe, true, "observe flag in stdin JSON")
+
+  mode = "invalid_observe"
+  ok, err = await(function(cb)
+    client.correct(fake_cfg, { text = "用牛维姆", observe = true }, cb)
+  end)
+  support.eq(ok, false, "observe text change is an invalid response")
+  support.eq(err.code, "invalid_response", "invalid observe error code")
+
+  mode = "timeout"
+  killed = false
+  local timeout_cb_count = 0
+  local timeout_ok, timeout_err = nil, nil
+  client.correct({ bin = "s2t-memory", data_dir = "/tmp/x", timeout_ms = 5 }, {
+    text = "用牛维姆",
+    observe = false,
+  }, function(a, b)
+    timeout_cb_count = timeout_cb_count + 1
+    timeout_ok, timeout_err = a, b
+  end)
+  support.wait(function()
+    return timeout_cb_count == 1
+  end, 1000)
+  support.eq(timeout_ok, false, "timeout fails")
+  support.eq(timeout_err.code, "timeout", "timeout code")
+  support.truthy(killed, "timeout kills child")
+  support.truthy(late_callback ~= nil, "late callback retained")
+  late_callback({ code = 0, stdout = '{"v":1,"text":"x","applied":[],"db_generation":"g","not_ready":false}', stderr = "" })
+  vim.wait(20, function()
+    return false
+  end)
+  support.eq(timeout_cb_count, 1, "late callback after timeout is ignored")
+
+  mode = "error_json"
+  ok, err = await(function(cb)
+    client.correct(fake_cfg, { text = "x", observe = false }, cb)
+  end)
+  support.eq(ok, false, "nonzero exit fails")
+  support.eq(err.code, "db_corrupt", "CLI error code surfaced")
+
+  mode = "version"
+  ok, err = await(function(cb)
+    client.correct(fake_cfg, { text = "x", observe = false }, cb)
+  end)
+  support.eq(ok, false, "protocol version mismatch fails")
+  support.eq(err.code, "version_mismatch", "version mismatch code")
+
+  mode = "init_new_schema"
+  ok, err = await(function(cb)
+    client.init({ bin = "s2t-memory", data_dir = "/tmp/x", manage_timeout_ms = 50 }, cb)
+  end)
+  support.eq(ok, false, "new schema handshake fails")
+  support.eq(err.code, "schema_too_new", "schema too new code")
+
+  vim.system = original_system
+
+  -- DeepSeek preprocessing: active memory avoids a second built-in terms.correct pass.
+  local deepseek = require("s2t.ai.deepseek")
+  local terms = require("s2t.text.terms")
+  local sanitize = require("s2t.text.sanitize")
+  local sample = "用狗打开Google /tmp/牛维姆 --port 1"
+  support.configure({ memory = { mode = "off" } })
+  local off_expected = sanitize.sanitize_for_vibe_coding(terms.correct(sample))
+  support.eq(deepseek.preprocess_text(sample, "vibe coding", require("s2t.config").get()), off_expected,
+    "off preserves built-in term correction")
+  support.configure({ memory = { mode = "active" } })
+  local active_expected = sanitize.sanitize_for_vibe_coding(sample)
+  local active_actual = deepseek.preprocess_text(sample, "vibe coding", require("s2t.config").get())
+  support.eq(active_actual, active_expected,
+    "active skips second built-in term correction (including 狗 -> Go)")
+  support.truthy(off_expected ~= active_expected, "built-in correction actually differed")
+  support.configure({ memory = { mode = "off" } })
+end
+
+local ok, err = xpcall(main, debug.traceback)
+if not ok then
+  error(err)
+end

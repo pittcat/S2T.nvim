@@ -164,15 +164,24 @@ function M.open(opts)
 
   set_buf_text(popup.bufnr, initial)
 
-  local function close()
+  local closed = false
+
+  local function close(reason)
+    if closed then
+      return
+    end
+    closed = true
     if popup and popup.winid and vim.api.nvim_win_is_valid(popup.winid) then
       popup:unmount()
+    end
+    if opts.on_close then
+      pcall(opts.on_close, reason or "close")
     end
   end
 
   local function accept()
     local text = get_buf_text(popup.bufnr)
-    close()
+    close("accept")
     vim.schedule(function()
       if opts.on_accept then
         opts.on_accept(text)
@@ -181,7 +190,7 @@ function M.open(opts)
   end
 
   local function cancel()
-    close()
+    close("cancel")
     vim.schedule(function()
       if opts.on_cancel then
         opts.on_cancel()
@@ -196,7 +205,7 @@ function M.open(opts)
 
   local function polish()
     local text = get_buf_text(popup.bufnr)
-    close()
+    close("polish")
     vim.schedule(function()
       if opts.on_polish then
         opts.on_polish(text)
@@ -222,26 +231,31 @@ function M.open(opts)
     -- Delay execution to ensure tabpage switch is complete
     vim.schedule(function()
       -- Check if popup is still valid
-      if not popup.winid or not vim.api.nvim_win_is_valid(popup.winid) then
+      if closed or not popup.winid or not vim.api.nvim_win_is_valid(popup.winid) then
         return
       end
       -- Only close popup when switching buffers within the same tabpage
       -- If cross-tabpage switch, keep popup (user might switch back)
       local current_tabpage = vim.api.nvim_get_current_tabpage()
       if current_tabpage == popup_tabpage then
-        popup:unmount()
+        close("bufleave")
       end
     end)
   end)
 
   return {
-    close = close,
+    close = function()
+      close("close")
+    end,
     accept = accept,
     cancel = cancel,
     winid = popup.winid,
     bufnr = popup.bufnr,
+    get_buf_text = function()
+      return get_buf_text(popup.bufnr)
+    end,
     is_alive = function()
-      return popup ~= nil and popup.winid ~= nil and vim.api.nvim_win_is_valid(popup.winid)
+      return not closed and popup ~= nil and popup.winid ~= nil and vim.api.nvim_win_is_valid(popup.winid)
     end,
   }
 end
@@ -433,7 +447,7 @@ function M._open_remote(opts, remote)
     end
   end
 
-  local function close_ui()
+  local function close_ui(reason)
     if closed then
       return
     end
@@ -442,6 +456,9 @@ function M._open_remote(opts, remote)
     on_close_cleanup()
     if alive then
       pcall(popup.unmount, popup)
+    end
+    if remote.on_close then
+      pcall(remote.on_close, reason or "close")
     end
   end
 
@@ -751,7 +768,7 @@ function M._open_remote(opts, remote)
             pcall(remote.on_result, result, action, snapshot_text)
           end
           notify.info(state == "filled" and "S2T 已填入目标" or "S2T 已提交到目标")
-          close_ui()
+          close_ui("success")
           if not (target_info and (target_info.status == "hidden" or target_info.visible == false)) then
             pcall(target_mod.preview, snapshot_target, { flash = true }, function() end)
           end
@@ -881,7 +898,7 @@ function M._open_remote(opts, remote)
       notify.warn("发送进行中，请等待回执")
       return
     end
-    close_ui()
+    close_ui("cancel")
     vim.schedule(function()
       if remote.on_cancel then
         remote.on_cancel()
@@ -912,7 +929,7 @@ function M._open_remote(opts, remote)
     end
     local text = read_text()
     local target_snapshot = vim.deepcopy(selected_target)
-    close_ui()
+    close_ui("polish")
     vim.schedule(function()
       if remote.on_polish then
         remote.on_polish(text, target_snapshot)
@@ -1005,7 +1022,7 @@ function M._open_remote(opts, remote)
         if state == "pending" or state == "failed" or state == "unknown" then
           cancel()
         else
-          close_ui()
+          close_ui("bufleave")
         end
       end
     end)
@@ -1016,7 +1033,9 @@ function M._open_remote(opts, remote)
   load_candidates(false)
 
   return {
-    close = close_ui,
+    close = function()
+      close_ui("close")
+    end,
     accept = function()
       confirm_action("submit")
     end,

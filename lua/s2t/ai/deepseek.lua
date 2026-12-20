@@ -419,6 +419,20 @@ local function request_once(cfg, body, callbacks)
   return job
 end
 
+local function preprocess_text(text, task, cfg)
+  local pre = text or ""
+  if task == "vibe coding" then
+    local memory_active = cfg and type(cfg.memory) == "table" and cfg.memory.mode == "active"
+    if not memory_active then
+      pre = terms.correct(pre)
+    end
+    pre = sanitize.sanitize_for_vibe_coding(pre)
+  end
+  return pre
+end
+
+M.preprocess_text = preprocess_text
+
 function M.process_text(text, options)
   options = options or {}
   local cfg = require("s2t.config").get()
@@ -445,10 +459,7 @@ function M.process_text(text, options)
 
   local pre = text or ""
   local pre_before = pre
-  if task == "vibe coding" then
-    pre = terms.correct(pre)
-    pre = sanitize.sanitize_for_vibe_coding(pre)
-  end
+  pre = preprocess_text(pre, task, cfg)
 
   log.debug("DeepSeek", "preprocess", {
     task = task,

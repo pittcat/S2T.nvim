@@ -36,6 +36,7 @@ function M.configure(opts)
       },
     },
     history = { max_items = 50 },
+    memory = { mode = "off", data_dir = root .. "/memory" },
     system_notify = { enabled = false },
   }
   local merged = vim.tbl_deep_extend("force", baseline, opts or {})

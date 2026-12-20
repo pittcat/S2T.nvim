@@ -11,6 +11,109 @@ local uv = vim.uv or vim.loop
 
 local M = {}
 
+local function memory_config()
+  local cfg = require("s2t.config").get()
+  local memory = type(cfg.memory) == "table" and cfg.memory or {}
+  local mode = memory.mode
+  if mode ~= "observe" and mode ~= "active" then
+    mode = "off"
+  end
+  return mode, memory
+end
+
+local function maybe_discard_memory(mem, reason)
+  if not mem then
+    return
+  end
+  if reason == "cancel" or reason == "bufleave" or reason == "close" then
+    pcall(function()
+      mem:discard()
+    end)
+  end
+end
+
+local function submit_memory_payload(payload)
+  if not payload then
+    return
+  end
+  local _, memory_cfg = memory_config()
+  local ok = pcall(function()
+    require("s2t.memory.client").learn(memory_cfg, payload, function(learned, learn_err)
+      if not learned then
+        log.warn("Memory", "learn skipped", {
+          code = learn_err and learn_err.code or "unknown_error",
+        })
+      end
+    end)
+  end)
+  if not ok then
+    log.warn("Memory", "learn skipped", { code = "cli_unavailable" })
+  end
+end
+
+local function finish_memory_session(mem, final_text, recorded_only)
+  if not mem then
+    return
+  end
+  local payload
+  if recorded_only then
+    payload = mem:finalize_recorded_payload()
+  else
+    payload = mem:finalize_payload(final_text)
+  end
+  submit_memory_payload(payload)
+end
+
+local memory_highlight_ns = vim.api.nvim_create_namespace("s2t-memory")
+
+local function offset_to_row_col(text, offset)
+  local row = 0
+  local line_start = 1
+  while line_start <= offset do
+    local nl = text:find("\n", line_start, true)
+    if not nl or nl > offset then
+      return row, offset - (line_start - 1)
+    end
+    row = row + 1
+    line_start = nl + 1
+  end
+  return row, 0
+end
+
+local function capture_memory_display(ctx, confirm_ui)
+  local mem = ctx and ctx.memory
+  if not mem or not confirm_ui or type(confirm_ui.get_buf_text) ~= "function" then
+    return
+  end
+  local displayed = confirm_ui.get_buf_text()
+  mem:set_before(displayed)
+  local _, memory_cfg = memory_config()
+  if memory_cfg.highlight == false or not confirm_ui.bufnr or not vim.api.nvim_buf_is_valid(confirm_ui.bufnr) then
+    return
+  end
+  local applied = mem:get_current_applied()
+  if #applied == 0 then
+    return
+  end
+  pcall(vim.api.nvim_set_hl, 0, "S2TMemoryChanged", { link = "DiffAdd", default = true })
+  for _, ref in ipairs(applied) do
+    if type(ref) == "table" and type(ref.display_bytes) == "table" and type(ref.to) == "string" then
+      local start_pos, end_pos = ref.display_bytes[1], ref.display_bytes[2]
+      local start_row, start_col = offset_to_row_col(displayed, start_pos)
+      local end_row, end_col = offset_to_row_col(displayed, end_pos)
+      if start_row == end_row then
+        pcall(vim.api.nvim_buf_set_extmark, confirm_ui.bufnr, memory_highlight_ns, start_row, start_col, {
+          end_row = start_row,
+          end_col = end_col,
+          hl_group = "S2TMemoryChanged",
+          virt_text = { { " ← " .. tostring(ref.from or ""), "Comment" } },
+          virt_text_pos = "eol",
+        })
+      end
+    end
+  end
+end
+
 local function text_preview(text, max_len)
   if type(text) ~= "string" then
     return nil
@@ -256,9 +359,34 @@ local function get_session(tabpage)
     transcribe_origin = nil,
     transcribe_target = nil,
     transcribe_target_tab = nil,
+    transcribe_memory = nil,
+    transcribe_memory_handle = nil,
+    transcribe_memory_token = 0,
+    transcribe_confirm_pending = false,
   }
   sessions[tabpage] = session
   return session
+end
+
+local function discard_session_memory(session)
+  if not session then
+    return
+  end
+  session.transcribe_confirm_pending = false
+  if session.transcribe_memory_handle then
+    local handle = session.transcribe_memory_handle
+    session.transcribe_memory_handle = nil
+    if handle and handle.cancel then
+      pcall(handle.cancel)
+    end
+  end
+  if session.transcribe_memory then
+    local mem = session.transcribe_memory
+    session.transcribe_memory = nil
+    pcall(function()
+      mem:discard()
+    end)
+  end
 end
 
 local function iter_sessions()
@@ -311,13 +439,14 @@ local function paste_to_origin(origin, text)
   if not ok then
     buffer.yank_to_register("+", text)
     require("s2t.ui.notify").warn("Buffer is not modifiable. Text copied to clipboard.")
-    return
+    return false
   end
 
   local cfg = require("s2t.config").get()
   if cfg.output.yank then
     buffer.yank_to_register(cfg.output.yank_register or "+", text)
   end
+  return true
 end
 
 local function wait_for_file_stable(path, cb)
@@ -481,10 +610,12 @@ local function apply_target(target, text, origin)
   end
 
   if not replaced then
-    paste_to_origin(origin, text)
-  elseif cfg.output.yank then
+    return paste_to_origin(origin, text)
+  end
+  if cfg.output.yank then
     buffer.yank_to_register(cfg.output.yank_register or "+", text)
   end
+  return true
 end
 
 local function start_recording_ui(session, origin)
@@ -795,9 +926,16 @@ local function do_open_confirm(ctx, text, opts)
         if confirm_ui and confirm_ui.close then
           confirm_ui.close()
         end
-        paste_to_origin(origin, final_text)
+        local inserted = paste_to_origin(origin, final_text)
         clear_origin(origin)
         require("s2t.ui.notify").info("S2T pasted")
+        if ctx.memory then
+          if inserted then
+            finish_memory_session(ctx.memory, final_text, false)
+          else
+            ctx.memory:discard()
+          end
+        end
       end,
       on_polish = function(final_text)
         debug_log("confirm", "polish", {
@@ -807,9 +945,13 @@ local function do_open_confirm(ctx, text, opts)
         if confirm_ui and confirm_ui.close then
           confirm_ui.close()
         end
+        if ctx.memory then
+          ctx.memory:on_polish(final_text)
+        end
         M._polish_vibe(final_text, { type = "cursor" }, {
           origin = origin,
           source_history_id = ctx.source_history_id,
+          memory_session = ctx.memory,
         })
       end,
       on_cancel = function()
@@ -822,7 +964,11 @@ local function do_open_confirm(ctx, text, opts)
         clear_origin(origin)
         require("s2t.ui.notify").info("Canceled")
       end,
+      on_close = function(reason)
+        maybe_discard_memory(ctx.memory, reason)
+      end,
     })
+    capture_memory_display(ctx, confirm_ui)
     return confirm_ui
   end
 
@@ -842,8 +988,16 @@ local function do_open_confirm(ctx, text, opts)
           text_len = final_text and #final_text or 0,
         })
       end
+      -- Learning is stricter than UI success: accepted/unknown/failed are
+      -- never terminal for memory, even when a callback carries ok=true.
+      if result and (result.status == "filled" or result.status == "submitted") then
+        finish_memory_session(ctx.memory, final_text or "", false)
+      end
     end,
     on_cancel = function()
+      if ctx.memory then
+        ctx.memory:discard()
+      end
       release_ctx_auth(ctx)
       clear_origin(origin)
       require("s2t.ui.notify").info("Canceled")
@@ -852,12 +1006,18 @@ local function do_open_confirm(ctx, text, opts)
       if selected_target then
         ctx.target = vim.deepcopy(selected_target)
       end
+      if ctx.memory then
+        ctx.memory:on_polish(final_text)
+      end
       M._polish_vibe(final_text, { type = "cursor" }, {
         origin = origin,
         source_history_id = ctx.source_history_id,
         confirm_ctx = ctx,
         pre_polish_text = final_text,
       })
+    end,
+    on_close = function(reason)
+      maybe_discard_memory(ctx.memory, reason)
     end,
   }
 
@@ -868,6 +1028,7 @@ local function do_open_confirm(ctx, text, opts)
     remote = remote_opts,
     deps = ctx.deps,
   })
+  capture_memory_display(ctx, confirm_ui)
   return confirm_ui
 end
 
@@ -943,6 +1104,17 @@ function M.transcribe_wav(path, opts)
     size = stat and stat.size or nil,
   })
 
+  local memory_mode, memory_cfg = memory_config()
+  session.transcribe_memory_token = (session.transcribe_memory_token or 0) + 1
+  local memory_token = session.transcribe_memory_token
+  discard_session_memory(session)
+  if memory_mode ~= "off" then
+    local memory_session_mod = require("s2t.memory.session")
+    session.transcribe_memory = memory_session_mod.new({
+      created_at = memory_session_mod.utc_now(),
+    })
+  end
+
   session.transcribe_cancelled = false
   session.transcribe_audio_path = path
   start_transcribe_ui(session, session.transcribe_origin)
@@ -968,6 +1140,10 @@ function M.transcribe_wav(path, opts)
       end
     end,
     on_final = function(text, metadata)
+      if session.transcribe_cancelled then
+        discard_session_memory(session)
+        return
+      end
       debug_log("transcribe", "on_final", {
         text_len = #text,
         duration = metadata and metadata.duration or "nil",
@@ -1002,12 +1178,20 @@ function M.transcribe_wav(path, opts)
       local request_target = session.transcribe_target
       session.transcribe_target = nil
       session.transcribe_target_tab = nil
+      local memory_session = session.transcribe_memory
+      session.transcribe_memory = nil
+      session.transcribe_memory_handle = nil
+      session.transcribe_confirm_pending = false
       local ctx = {
         origin = origin,
         target = request_target,
         source_history_id = state.last_history_id,
         stage = "transcribe",
+        memory = memory_session,
       }
+      if memory_session then
+        memory_session:set_history_id(ctx.source_history_id)
+      end
 
       -- 详细日志：定位 same_tab 判断问题
       local origin_tab = origin and origin.tabpage or nil
@@ -1054,22 +1238,75 @@ function M.transcribe_wav(path, opts)
         })
       end
 
-      -- 即时候选与 pending 共用同一个确认入口
-      open_confirm_entry(ctx, text, confirm_opts)
+      local function show_result(display_text)
+        -- 即时候选与 pending 共用同一个确认入口
+        open_confirm_entry(ctx, display_text, confirm_opts)
+        local current_tab_now = vim.api.nvim_get_current_tabpage()
+        if not (origin and origin_tab and vim.api.nvim_tabpage_is_valid(origin_tab)
+          and origin_tab == current_tab_now) then
+          vim.schedule(function()
+            require("s2t.ui.notify").info(
+              string.format("Transcription complete (Tab %d), switch to this tab to view", origin_tab or 0)
+            )
+          end)
+          debug_log("transcribe", "pending_saved", {
+            pending_tabpage = origin_tab,
+            pending_count = vim.tbl_count(pending_confirms),
+          })
+        end
+      end
 
-      if not (origin and origin_tab and origin_tab == current_tab) then
-        vim.schedule(function()
-          require("s2t.ui.notify").info(
-            string.format("Transcription complete (Tab %d), switch to this tab to view", origin_tab or 0)
-          )
+      if memory_session and memory_mode ~= "off" then
+        local opened = false
+        session.transcribe_confirm_pending = true
+        local function finish_correct(ok, err, response)
+          if opened or not session.transcribe_confirm_pending or session.transcribe_cancelled
+            or memory_token ~= session.transcribe_memory_token then
+            return
+          end
+          session.transcribe_confirm_pending = false
+          session.transcribe_memory_handle = nil
+          if not (origin and origin_tab and vim.api.nvim_tabpage_is_valid(origin_tab)) then
+            memory_session:discard()
+            release_ctx_auth(ctx)
+            clear_origin(origin)
+            return
+          end
+          opened = true
+          local display_text = text
+          if ok and response and response.not_ready ~= true then
+            memory_session:on_correct_result(response, memory_mode)
+            if memory_mode == "active" and type(response.text) == "string" then
+              display_text = response.text
+            end
+          else
+            memory_session:on_correct_failure()
+            if err then
+              log.warn("Memory", "correct fallback", { code = err.code or "unknown_error" })
+            end
+          end
+          show_result(display_text)
+        end
+
+        local ok_call, handle = pcall(function()
+          return require("s2t.memory.client").correct(memory_cfg, {
+            v = 1,
+            text = text,
+            observe = memory_mode == "observe",
+          }, finish_correct)
         end)
-        debug_log("transcribe", "pending_saved", {
-          pending_tabpage = origin_tab,
-          pending_count = vim.tbl_count(pending_confirms),
-        })
+        if not ok_call then
+          finish_correct(false, { code = "cli_unavailable" }, nil)
+        elseif session.transcribe_confirm_pending and not session.transcribe_cancelled
+          and memory_token == session.transcribe_memory_token then
+          session.transcribe_memory_handle = handle
+        end
+      else
+        show_result(text)
       end
     end,
     on_error = function(err)
+      discard_session_memory(session)
       session.transcribe_job = nil
       local failed_audio_path = session.transcribe_audio_path
       session.transcribe_audio_path = nil
@@ -1164,6 +1401,7 @@ end
 function M._polish_vibe(text, target, meta)
   meta = meta or {}
   local polish_ctx = meta.confirm_ctx
+  local memory_session = meta.memory_session or (polish_ctx and polish_ctx.memory)
   local session = get_session((meta.origin and meta.origin.tabpage) or nil)
   local task = "vibe coding"
 
@@ -1174,6 +1412,9 @@ function M._polish_vibe(text, target, meta)
     if polish_ctx then
       open_confirm_entry(polish_ctx, meta.pre_polish_text or text, { enter = true })
       return
+    end
+    if memory_session then
+      memory_session:discard()
     end
     clear_origin(meta.origin)
     return
@@ -1243,16 +1484,26 @@ function M._polish_vibe(text, target, meta)
       end
 
       local function finalize_accept(final_text)
-        apply_target(target, final_text, meta.origin)
+        local applied = apply_target(target, final_text, meta.origin)
         clear_origin(meta.origin)
         session.deepseek_origin = nil
         record_polish_history(final_text)
         require("s2t.ui.notify").info("S2T pasted")
+        if memory_session then
+          if applied then
+            finish_memory_session(memory_session, final_text, true)
+          else
+            memory_session:discard()
+          end
+        end
       end
 
       local function finalize_cancel()
         clear_origin(meta.origin)
         session.deepseek_origin = nil
+        if memory_session and not polish_ctx then
+          memory_session:discard()
+        end
         require("s2t.ui.notify").info("Canceled")
       end
 
@@ -1328,6 +1579,9 @@ function M._polish_vibe(text, target, meta)
 
       if polish_ctx then
         buffer.yank_to_register("+", result.output_text)
+        if polish_ctx.memory then
+          polish_ctx.memory:discard()
+        end
         release_ctx_auth(polish_ctx)
         clear_origin(meta.origin)
         session.deepseek_origin = nil
@@ -1343,6 +1597,9 @@ function M._polish_vibe(text, target, meta)
 
         if choice2 == "Copy" then
           buffer.yank_to_register("+", result.output_text)
+          if memory_session then
+            memory_session:discard()
+          end
           clear_origin(meta.origin)
           session.deepseek_origin = nil
           require("s2t.ui.notify").info("Copied to clipboard")
@@ -1362,6 +1619,9 @@ function M._polish_vibe(text, target, meta)
           open_confirm_entry(polish_ctx, meta.pre_polish_text or text, { enter = true })
           return
         end
+        if memory_session then
+          memory_session:discard()
+        end
         clear_origin(meta.origin)
         session.deepseek_origin = nil
         return
@@ -1372,6 +1632,9 @@ function M._polish_vibe(text, target, meta)
         require("s2t.ui.notify").error(tostring(err))
         open_confirm_entry(polish_ctx, meta.pre_polish_text or text, { enter = true })
         return
+      end
+      if memory_session then
+        memory_session:discard()
       end
       clear_origin(meta.origin)
       session.deepseek_origin = nil
@@ -1394,10 +1657,23 @@ function M.cancel()
     return
   end
 
+  if session.transcribe_confirm_pending then
+    session.transcribe_cancelled = true
+    session.transcribe_memory_token = (session.transcribe_memory_token or 0) + 1
+    discard_session_memory(session)
+    release_session_target(session)
+    clear_origin(session.transcribe_origin)
+    session.transcribe_origin = nil
+    require("s2t.ui.notify").warn("S2T canceled")
+    return
+  end
+
   if session.transcribe_job then
     local transcribe_audio_path = session.transcribe_audio_path
     session.transcribe_audio_path = nil
     session.transcribe_cancelled = true
+    session.transcribe_memory_token = (session.transcribe_memory_token or 0) + 1
+    discard_session_memory(session)
     session.transcribe_job.cancel("sigterm")
     session.transcribe_job = nil
     close_transcribe_ui(session)
@@ -1472,6 +1748,15 @@ function M.shutdown()
       session.deepseek_job.cancel("sigterm")
       session.deepseek_job = nil
     end
+    discard_session_memory(session)
+  end
+  for _, pending in pairs(pending_confirms) do
+    local ctx = pending.target_ctx
+    if ctx and ctx.memory then
+      pcall(function()
+        ctx.memory:discard()
+      end)
+    end
   end
 end
 
@@ -1517,6 +1802,11 @@ function M.prune_closed_tabs()
       pending_confirms[tabpage] = nil
       local ctx = pending.target_ctx
       if ctx then
+        if ctx.memory then
+          pcall(function()
+            ctx.memory:discard()
+          end)
+        end
         release_ctx_auth(ctx)
       end
       clear_origin(pending.origin)

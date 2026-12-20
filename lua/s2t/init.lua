@@ -6,10 +6,25 @@ local uv = vim.uv or vim.loop
 local M = {}
 local sweep_timer = nil
 
+local function maybe_init_memory()
+  local cfg = require("s2t.config").get()
+  local memory = type(cfg.memory) == "table" and cfg.memory or nil
+  if not memory or (memory.mode ~= "observe" and memory.mode ~= "active") then
+    return
+  end
+  vim.schedule(function()
+    local ok, client = pcall(require, "s2t.memory.client")
+    if ok and client and client.init then
+      pcall(client.init, memory, function() end)
+    end
+  end)
+end
+
 function M.bootstrap()
   require("s2t.config").get()
   require("s2t.commands").register()
   require("s2t.init").setup_autocmds()
+  maybe_init_memory()
   M.sweep_orphan_audio()
   M.start_sweep_timer()
 end
@@ -18,6 +33,7 @@ function M.setup(opts)
   require("s2t.config").setup(opts)
   require("s2t.commands").register()
   require("s2t.init").setup_autocmds()
+  maybe_init_memory()
   M.sweep_orphan_audio()
   M.start_sweep_timer()
 end

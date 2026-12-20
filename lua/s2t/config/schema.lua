@@ -158,6 +158,31 @@ function M.validate_config(cfg)
     end
   end
 
+  if cfg.memory ~= nil then
+    if type(cfg.memory) ~= "table" then
+      table.insert(errors, "memory must be a table")
+    else
+      local memory = cfg.memory
+      if memory.mode ~= nil and memory.mode ~= "off" and memory.mode ~= "observe" and memory.mode ~= "active" then
+        table.insert(errors, "memory.mode must be 'off', 'observe', or 'active'")
+      end
+      if memory.bin ~= nil and not is_nonempty_string(memory.bin) then
+        table.insert(errors, "memory.bin must be a non-empty string")
+      end
+      if memory.data_dir ~= nil and not is_nonempty_string(memory.data_dir) then
+        table.insert(errors, "memory.data_dir must be a non-empty string")
+      end
+      for _, key in ipairs({ "timeout_ms", "learn_timeout_ms", "manage_timeout_ms" }) do
+        if memory[key] ~= nil and (type(memory[key]) ~= "number" or memory[key] <= 0) then
+          table.insert(errors, "memory." .. key .. " must be a positive number")
+        end
+      end
+      if memory.highlight ~= nil and type(memory.highlight) ~= "boolean" then
+        table.insert(errors, "memory.highlight must be a boolean")
+      end
+    end
+  end
+
   if cfg.system_notify then
     if cfg.system_notify.backend ~= nil and not is_nonempty_string(cfg.system_notify.backend) then
       table.insert(errors, "system_notify.backend must be a non-empty string")
