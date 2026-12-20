@@ -43,6 +43,7 @@ local function main_fake()
     correct_calls = {},
     learn_calls = {},
     memory_calls = {},
+    read_calls = {},
     init_calls = {},
     correct_cancelled = 0,
     correct_handler = nil,
@@ -51,6 +52,7 @@ local function main_fake()
     fake.correct_calls = {}
     fake.learn_calls = {}
     fake.memory_calls = {}
+    fake.read_calls = {}
     fake.correct_cancelled = 0
     fake.correct_handler = nil
   end
@@ -61,7 +63,7 @@ local function main_fake()
         v = 1,
         ok = true,
         protocol_version = 1,
-        schema_version = 2,
+        schema_version = 3,
         db_generation = "g-test",
       })
     end
@@ -105,25 +107,171 @@ local function main_fake()
           stale_event = false,
           candidates = 0,
           paused = 0,
+          conflicts = 0,
+          feedback = { kept = 0, reverted = 0, competing = 0, unknown = 0 },
           skipped = {},
         })
       end)
     end
     return { cancel = function() end }
   end
-  function fake.memory(cfg, argv, cb)
+  function fake.memory(cfg, argv, payload, cb)
+    if type(payload) == "function" and cb == nil then
+      cb = payload
+      payload = nil
+    end
     table.insert(fake.memory_calls, {
+      cfg = vim.deepcopy(cfg),
+      argv = vim.deepcopy(argv),
+      payload = vim.deepcopy(payload),
+    })
+    if cb then
+      vim.schedule(function()
+        local action = type(argv) == "table" and argv[1] or nil
+        if action == "review" and vim.tbl_contains(argv, "--group-by-term") then
+          cb(true, nil, {
+            v = 1,
+            ok = true,
+            groups = {
+              {
+                target = "Neovim",
+                risk = true,
+                total_votes = 2,
+                total_occurrences = 3,
+                max_days = 1,
+                aliases = {
+                  {
+                    id = "r-1",
+                    source = "牛维姆",
+                    target = "Neovim",
+                    state = "paused",
+                    revision = 2,
+                    votes = 2,
+                    days = 1,
+                    risk = true,
+                    risk_reasons = { "paused" },
+                  },
+                },
+              },
+            },
+          })
+          return
+        elseif action == "approve-batch" then
+          cb(true, nil, {
+            v = 1,
+            ok = true,
+            approved = {
+              { id = "r-1", source = "牛维姆", target = "Neovim", state = "active", revision = 3 },
+            },
+          })
+          return
+        elseif action == "policy" then
+          cb(true, nil, {
+            v = 1,
+            ok = true,
+            policy = { mode = "shadow", version = "dynamic-v2", updated_at = "2026-12-20T00:00:00Z" },
+            demoted = 0,
+          })
+          return
+        elseif action == "export-hotwords" then
+          cb(true, nil, {
+            v = 1,
+            ok = true,
+            path = "/tmp/hotwords.txt",
+            terms = 2,
+          })
+          return
+        end
+        cb(true, nil, {
+          v = 1,
+          ok = true,
+          rules = {
+            { id = "r-demo", state = "pending", revision = 1, source = "牛维姆", target = "Neovim" },
+          },
+        })
+      end)
+    end
+    return { cancel = function() end }
+  end
+  function fake.command(cfg, argv, cb)
+    table.insert(fake.read_calls, {
       cfg = vim.deepcopy(cfg),
       argv = vim.deepcopy(argv),
     })
     if cb then
-      cb(true, nil, {
-        v = 1,
-        ok = true,
-        rules = {
-          { id = "r-demo", state = "pending", revision = 1, source = "牛维姆", target = "Neovim" },
-        },
-      })
+      vim.schedule(function()
+        local action = type(argv) == "table" and argv[1] or nil
+        if action == "stats" then
+          cb(true, nil, {
+            v = 1,
+            ok = true,
+            policy = { mode = "shadow", version = "dynamic-v2" },
+            window = { days = 30 },
+            recordings = 2,
+            observations = { votes = 2, occurrences = 3, pairs = 1 },
+            feedback = { kept = 0, reverted = 0, competing = 0, unknown = 0 },
+            rules = { pending = 1, active = 1, paused = 0, rejected = 0, disabled = 0 },
+          })
+          return
+        elseif action == "evaluate" then
+          cb(true, nil, {
+            v = 1,
+            ok = true,
+            window = { days = 30 },
+            active_policy = { mode = "shadow", version = "dynamic-v2" },
+            recordings = 2,
+            feedback = { kept = 0, reverted = 0, competing = 0, unknown = 0 },
+            strategies = {
+              {
+                strategy = "dynamic-v2",
+                active = true,
+                decided = 2,
+                consistent = 2,
+                conflict = 0,
+                unknown = 0,
+                coverage = 2,
+                excluded = 0,
+                has_qualified_category = true,
+                qualified_categories = { "term_like" },
+              },
+            },
+          })
+          return
+        elseif action == "observations" then
+          cb(true, nil, {
+            v = 1,
+            ok = true,
+            window = { days = 30 },
+            show_words = false,
+            observations = {
+              { category = "term_like", votes = 2, occurrences = 3, days = 1, state = "pending" },
+            },
+          })
+          return
+        elseif action == "explain" then
+          cb(true, nil, {
+            v = 1,
+            ok = true,
+            source = "牛维姆",
+            status = "pending",
+            reasons = { "pending_review" },
+            pairs = {
+              {
+                target = "Neovim",
+                category = "term_like",
+                votes = 2,
+                occurrences = 3,
+                days = 1,
+                rule = { id = "r-1", state = "pending", revision = 1 },
+              },
+            },
+            rules = { { id = "r-1", state = "pending", revision = 1 } },
+            competing_targets = {},
+          })
+          return
+        end
+        cb(true, nil, { v = 1, ok = true })
+      end)
     end
     return { cancel = function() end }
   end
@@ -166,6 +314,23 @@ local function main_fake()
     local handle = original_compare_open(opts)
     table.insert(compares, { handle = handle, opts = opts })
     return handle
+  end
+
+  local original_echo = vim.api.nvim_echo
+  local echo_lines = {}
+  vim.api.nvim_echo = function(chunks)
+    for _, chunk in ipairs(chunks or {}) do
+      table.insert(echo_lines, tostring(chunk[1] or ""))
+    end
+  end
+  local function reset_echo()
+    echo_lines = {}
+  end
+  local function wait_echo(pattern)
+    support.wait(function()
+      return table.concat(echo_lines, "\n"):find(pattern, 1, true) ~= nil
+    end, 1000)
+    return table.concat(echo_lines, "\n")
   end
 
   local wav_path = support.root .. "/memory-fixed.wav"
@@ -254,6 +419,109 @@ local function main_fake()
     support.eq(fake.memory_calls[2].argv,
       { "add", "--source", "Claude 扣", "--target", "Claude Code", "--state", "pending" },
       "S2TMemory quoted args preserved")
+
+    fake.memory_calls = {}
+    reset_echo()
+    vim.cmd("S2TMemory review --group-by-term")
+    support.wait(function()
+      return #fake.memory_calls == 1
+    end, 1000)
+    support.eq(fake.memory_calls[1].argv, { "review", "--group-by-term" },
+      "S2TMemory grouped review argv")
+    local grouped_output = wait_echo("Neovim")
+    support.truthy(grouped_output:find("paused", 1, true) ~= nil, "grouped review shows risk and state")
+
+    fake.memory_calls = {}
+    reset_echo()
+    vim.cmd("S2TMemory approve-batch r-1@2 r-2@1 --confirm-conflict")
+    support.wait(function()
+      return #fake.memory_calls == 1
+    end, 1000)
+    support.eq(fake.memory_calls[1].argv, { "approve-batch", "--confirm-conflict" },
+      "S2TMemory approve-batch argv")
+    support.eq(fake.memory_calls[1].payload, {
+      v = 1,
+      confirm_conflict = true,
+      items = {
+        { id = "r-1", expected_revision = 2 },
+        { id = "r-2", expected_revision = 1 },
+      },
+    }, "S2TMemory approve-batch stdin payload")
+    wait_echo("r-1")
+
+    fake.memory_calls = {}
+    reset_echo()
+    vim.cmd("S2TMemory approve-batch r-1")
+    local invalid_output = wait_echo("approve-batch")
+    support.eq(#fake.memory_calls, 0, "invalid approve-batch does not call CLI")
+    support.truthy(invalid_output:find("revision", 1, true) ~= nil,
+      "invalid approve-batch explains revision requirement")
+
+    fake.memory_calls = {}
+    reset_echo()
+    vim.cmd("S2TMemory policy --mode shadow")
+    support.wait(function()
+      return #fake.memory_calls == 1
+    end, 1000)
+    support.eq(fake.memory_calls[1].argv, { "policy", "--mode", "shadow" },
+      "S2TMemory policy argv")
+    local policy_output = wait_echo("mode=shadow")
+    support.truthy(policy_output:find("dynamic-v2", 1, true) ~= nil,
+      "policy output includes policy version")
+
+    fake.memory_calls = {}
+    reset_echo()
+    vim.cmd("S2TMemory export-hotwords --output /tmp/hotwords.txt")
+    support.wait(function()
+      return #fake.memory_calls == 1
+    end, 1000)
+    support.eq(fake.memory_calls[1].argv, { "export-hotwords", "--output", "/tmp/hotwords.txt" },
+      "S2TMemory export-hotwords argv")
+    local hot_output = wait_echo("/tmp/hotwords.txt")
+    support.truthy(hot_output:find("2", 1, true) ~= nil, "export-hotwords output includes term count")
+
+    fake.read_calls = {}
+    reset_echo()
+    vim.cmd("S2TMemory stats")
+    support.wait(function()
+      return #fake.read_calls == 1
+    end, 1000)
+    support.eq(fake.read_calls[1].argv, { "stats" }, "S2TMemory stats read command argv")
+    local stats_output = wait_echo("mode=shadow")
+    support.truthy(stats_output:find("recordings=2", 1, true) ~= nil or
+      stats_output:find("录音=2", 1, true) ~= nil, "stats output includes recording count")
+
+    fake.read_calls = {}
+    reset_echo()
+    vim.cmd("S2TMemory evaluate")
+    support.wait(function()
+      return #fake.read_calls == 1
+    end, 1000)
+    support.eq(fake.read_calls[1].argv, { "evaluate" }, "S2TMemory evaluate read command argv")
+    local eval_output = wait_echo("dynamic-v2")
+    support.truthy(eval_output:find("decided=2", 1, true) ~= nil, "evaluate output includes strategy counts")
+
+    fake.read_calls = {}
+    reset_echo()
+    vim.cmd("S2TMemory observations list")
+    support.wait(function()
+      return #fake.read_calls == 1
+    end, 1000)
+    support.eq(fake.read_calls[1].argv, { "observations", "list" },
+      "S2TMemory observations read command argv")
+    local obs_output = wait_echo("term_like")
+    support.truthy(obs_output:find("votes=2", 1, true) ~= nil, "observations output includes votes")
+
+    fake.read_calls = {}
+    reset_echo()
+    vim.cmd("S2TMemory explain --source 牛维姆")
+    support.wait(function()
+      return #fake.read_calls == 1
+    end, 1000)
+    support.eq(fake.read_calls[1].argv, { "explain", "--source", "牛维姆" },
+      "S2TMemory explain read command argv")
+    local explain_output = wait_echo("pending")
+    support.truthy(explain_output:find("Neovim", 1, true) ~= nil, "explain output includes target")
 
     -- Scenario 2: active mode applies approved rules, highlights ranges, captures the
     -- real displayed text and keeps applied refs in the learn payload.
@@ -747,6 +1015,7 @@ local function main_fake()
   doubao.transcribe_wav = saved_doubao
   confirm_mod.open = original_confirm_open
   compare_mod.open = original_compare_open
+  vim.api.nvim_echo = original_echo
   package.loaded["s2t.memory.client"] = original_client_loaded or real_client
   support.configure({ memory = { mode = "off" } })
   if not ok then
@@ -789,7 +1058,7 @@ local function main_real_cli()
     client.init(cfg, cb)
   end)
   support.truthy(ok, "real CLI init succeeded: " .. tostring(err and err.code))
-  support.eq(init_res.schema_version, 2, "real init schema version")
+  support.eq(init_res.schema_version, 3, "real init schema version")
   support.truthy(type(init_res.db_generation) == "string" and init_res.db_generation ~= "",
     "real init generation")
   local generation = init_res.db_generation
@@ -857,6 +1126,16 @@ local function main_real_cli()
   support.truthy(ok_learn, "real learn succeeded: " .. tostring(err_learn and err_learn.code))
   support.eq(learn_res.duplicate, false, "real learn first request not duplicate")
   support.eq(learn_res.candidates, 1, "real learn found one candidate")
+  support.eq(type(learn_res.conflicts), "number", "real learn reports conflicts")
+  support.eq(type(learn_res.feedback), "table", "real learn reports feedback")
+  support.eq(type(learn_res.feedback.kept), "number", "real learn feedback has kept count")
+
+  local ok_policy, err_policy, policy = await(function(cb)
+    client.memory(cfg, { "policy" }, cb)
+  end)
+  support.truthy(ok_policy, "real policy query succeeded: " .. tostring(err_policy and err_policy.code))
+  support.eq(policy.policy.mode, "legacy", "real new database starts in legacy policy")
+  support.eq(policy.policy.version, "dynamic-v2", "real policy version reported")
 
   local ok_review, err_review, review = await(function(cb)
     client.memory(cfg, { "review" }, cb)
@@ -872,6 +1151,24 @@ local function main_real_cli()
   support.truthy(pending_rule ~= nil, "real review lists learned pending rule")
   support.eq(pending_rule.state, "pending", "real learned rule starts pending")
 
+  local ok_grouped, err_grouped, grouped = await(function(cb)
+    client.memory(cfg, { "review", "--group-by-term" }, cb)
+  end)
+  support.truthy(ok_grouped, "real grouped review succeeded: " .. tostring(err_grouped and err_grouped.code))
+  support.eq(type(grouped.groups), "table", "real grouped review returns groups")
+  local grouped_alias = nil
+  for _, group in ipairs(grouped.groups or {}) do
+    if group.target == "Claude Code" then
+      for _, alias in ipairs(group.aliases or {}) do
+        if alias.id == pending_rule.id then
+          grouped_alias = alias
+          break
+        end
+      end
+    end
+  end
+  support.truthy(grouped_alias ~= nil, "real grouped review includes pending alias")
+
   local ok_approve, err_approve = await(function(cb)
     client.memory(cfg, { "approve", pending_rule.id }, cb)
   end)
@@ -881,6 +1178,42 @@ local function main_real_cli()
   end)
   support.truthy(ok_final, "real final correct succeeded: " .. tostring(err_final and err_final.code))
   support.eq(final_corrected.text, "用Claude Code打开", "real approved rule applies after process restart")
+
+  local hotwords_path = support.root .. "/memory-hotwords.txt"
+  local ok_hot, err_hot, hot = await(function(cb)
+    client.memory(cfg, { "export-hotwords", "--output", hotwords_path }, cb)
+  end)
+  support.truthy(ok_hot, "real export-hotwords succeeded: " .. tostring(err_hot and err_hot.code))
+  support.eq(hot.path, hotwords_path, "real export-hotwords path returned")
+  support.truthy(type(hot.terms) == "number" and hot.terms >= 1,
+    "real export-hotwords exported active terms")
+  local hot_content = support.read_file(hotwords_path)
+  support.truthy(hot_content and hot_content:find("Claude Code", 1, true) ~= nil,
+    "real export-hotwords contains approved target")
+
+  local ok_batch_add, err_batch_add, batch_added = await(function(cb)
+    client.memory(cfg, {
+      "add",
+      "--source",
+      "临时词",
+      "--target",
+      "TempTerm",
+      "--state",
+      "pending",
+    }, cb)
+  end)
+  support.truthy(ok_batch_add, "real batch fixture added: " .. tostring(err_batch_add and err_batch_add.code))
+  local batch_rule = batch_added.rule
+  local ok_batch, err_batch, batch_res = await(function(cb)
+    client.memory(cfg, { "approve-batch" }, {
+      v = 1,
+      confirm_conflict = false,
+      items = { { id = batch_rule.id, expected_revision = batch_rule.revision } },
+    }, cb)
+  end)
+  support.truthy(ok_batch, "real approve-batch succeeded: " .. tostring(err_batch and err_batch.code))
+  support.eq(batch_res.approved[1].id, batch_rule.id, "real approve-batch approved selected rule")
+  support.eq(batch_res.approved[1].state, "active", "real approve-batch activates rule")
   print("PASS memory real CLI")
 end
 

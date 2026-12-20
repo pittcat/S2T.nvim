@@ -5,7 +5,7 @@ local uv = vim.uv or vim.loop
 local M = {}
 
 M.PROTOCOL_VERSION = 1
-M.SCHEMA_VERSION = 2
+M.SCHEMA_VERSION = 3
 
 local function expand_path(path)
   if type(path) ~= "string" or path == "" then
@@ -141,6 +141,21 @@ local function validate_learn(parsed)
   for _, key in ipairs({ "candidates", "paused" }) do
     if type(parsed[key]) ~= "number" or parsed[key] < 0 then
       return false, { code = "invalid_response" }
+    end
+  end
+  -- Schema 2 responses omit conflicts/feedback; schema 3 adds them.
+  if parsed.conflicts ~= nil and (type(parsed.conflicts) ~= "number" or parsed.conflicts < 0) then
+    return false, { code = "invalid_response" }
+  end
+  if parsed.feedback ~= nil then
+    if type(parsed.feedback) ~= "table" then
+      return false, { code = "invalid_response" }
+    end
+    for _, key in ipairs({ "kept", "reverted", "competing", "unknown" }) do
+      local value = parsed.feedback[key]
+      if type(value) ~= "number" or value < 0 then
+        return false, { code = "invalid_response" }
+      end
     end
   end
   if type(parsed.skipped) ~= "table" then
@@ -330,8 +345,56 @@ function M.learn(cfg, payload, cb)
   }, cb)
 end
 
-function M.memory(cfg, argv, cb)
+local function validate_memory_action(action, parsed)
+  local ok, err = validate_memory(parsed)
+  if not ok then
+    return false, err
+  end
+  if action == "approve-batch" and type(parsed.approved) ~= "table" then
+    return false, { code = "invalid_response" }
+  end
+  if action == "export-hotwords" then
+    if type(parsed.path) ~= "string" or type(parsed.terms) ~= "number" then
+      return false, { code = "invalid_response" }
+    end
+  end
+  if action == "policy" and type(parsed.policy) ~= "table" then
+    return false, { code = "invalid_response" }
+  end
+  return true
+end
+
+---Run one `memory` management subcommand. `payload` is optional stdin JSON
+---(used by approve-batch); pass `cb` as the third argument when no stdin is sent.
+---@param cfg table|nil memory config
+---@param argv string[] argv after `memory`
+---@param payload table|function|nil JSON request or callback
+---@param cb function|nil callback
+function M.memory(cfg, argv, payload, cb)
+  if type(payload) == "function" and cb == nil then
+    cb = payload
+    payload = nil
+  end
   local args = { "memory" }
+  for _, value in ipairs(argv or {}) do
+    table.insert(args, tostring(value))
+  end
+  local action = type(argv) == "table" and tostring(argv[1] or "") or ""
+  local timeout = type(cfg) == "table" and cfg.manage_timeout_ms or 5000
+  return M.request(cfg, args, payload, {
+    timeout_ms = timeout,
+    validate = function(parsed)
+      return validate_memory_action(action, parsed)
+    end,
+  }, cb)
+end
+
+---Run a top-level CLI command such as stats/evaluate/observations/explain.
+---@param cfg table|nil memory config
+---@param argv string[] complete CLI argv
+---@param cb function callback
+function M.command(cfg, argv, cb)
+  local args = {}
   for _, value in ipairs(argv or {}) do
     table.insert(args, tostring(value))
   end

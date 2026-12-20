@@ -15,7 +15,7 @@ CLI 二进制需在 PATH 中，或把 `memory.bin` 配成绝对路径：
 ```bash
 cargo build --release --locked -p memory-cli --bin s2t-memory   # 在 s2t-memory 仓库执行
 install -m 0755 target/release/s2t-memory ~/.local/bin/s2t-memory
-s2t-memory --version   # 0.1.0 (protocol 1, schema 2)
+s2t-memory --version   # 0.1.0 (protocol 1, schema 3)
 ```
 
 在 S2T 配置文件（默认 `stdpath("data")/s2t/config.json`；本机 macOS Neovim 实测为 `~/.local/share/nvim/s2t/config.json`）加入：
@@ -62,9 +62,10 @@ s2t-memory --version   # 0.1.0 (protocol 1, schema 2)
 | `evidence` | `rule_id, utterance_id, kind, occurrences, stage, created_at`；`occurrences` 记同句次数但每个录音一行独立证据；`kind` 区分 `correction/reverted` |
 | `meta` | `db_generation`；`memory clear` 会更换代次以隔离迟到事件 |
 | `policy_state` / `rule_meta` / `observations` / `daily_stats` / `skip_daily` / `telemetry_daily` / `competitions` | schema 2 的自适应学习策略、确认/自动归属、按录音观察、按日汇总与竞争标记 |
-| `PRAGMA user_version` | schema 版本，当前 `2` |
+| `feedback_daily` / `feedback_occurrences`、`observations.extra_hits` | schema 3 的反馈归因（`kept`/`reverted`/`competing`/`unknown`）与额外命中标记 |
+| `PRAGMA user_version` | schema 版本，当前 `3` |
 
-不持久化完整句子、左右上下文、音频、目标参数或模型提示词；日志只记录长度/状态/错误码，不记录正文。未审/暂停项与相关证据 30 天清理，active 规则保留至用户删除，事件接收窗口 24 小时。
+不持久化完整句子、左右上下文、音频、目标参数或模型提示词；日志只记录长度/状态/错误码，不记录正文。未审/暂停项与相关证据、过期观察/竞争/反馈与窗口外汇总按 30 天清理，active 规则保留至用户删除，事件接收窗口 24 小时。schema 1/2 旧库不会被只读 `correct` 隐式迁移，需先执行 `memory init`（升级前生成 `memory.sqlite3.bak.v<旧版本>`）。
 
 ## 第一次真实启用与看效果
 
@@ -81,20 +82,44 @@ Neovim：
 ```vim
 :S2TMemory init
 :S2TMemory review
+:S2TMemory review --group-by-term
 :S2TMemory list --state active
 :S2TMemory list --state paused
 :S2TMemory list
+:S2TMemory approve ID [--confirm-conflict] [--expected-revision N]
+:S2TMemory approve-batch ID@revision ... [--confirm-conflict]
+:S2TMemory policy
+:S2TMemory policy --mode shadow
+:S2TMemory policy --mode auto --confirm-version dynamic-v2
+:S2TMemory export-hotwords --output PATH
+:S2TMemory stats
+:S2TMemory evaluate
+:S2TMemory observations list [--show-words]
+:S2TMemory explain --source WORD
 ```
+
+- `review --group-by-term` 按目标词分组显示别名、独立票数、出现次数、天数、反馈与风险原因（暂停/冲突/竞争目标），不会自动批准。
+- `approve-batch` 使用 `ID@revision` 形式（如 `r-1@2`）一次性提交所选规则；任何一项 revision 过期或冲突会整批回滚。
+- `policy` 只读查看当前模式；切换 `shadow`/`legacy` 可关闭自动晋升，`auto` 必须带 `--confirm-version dynamic-v2` 且同版本已有合格类别。`observe` 展示模式不改正文，但 `auto` 仍会更新存储规则。
+- `stats` / `evaluate` / `observations list` / `explain` 为只读诊断命令，不创建或迁移数据库；`observations` 默认隐藏词形，需显式 `--show-words`。
+- `export-hotwords` 只导出已明确确认且 `active` 的目标词，一行一个，文件 `0600`；不包含错误写法、计数或历史。
 
 CLI（与插件使用同一个数据目录）：
 
 ```bash
 MEM="$HOME/Library/Application Support/s2t-memory"
 s2t-memory --data-dir "$MEM" memory review
+s2t-memory --data-dir "$MEM" memory review --group-by-term
 s2t-memory --data-dir "$MEM" memory list --state active
 s2t-memory --data-dir "$MEM" memory list --state pending
 s2t-memory --data-dir "$MEM" memory list --state paused
 s2t-memory --data-dir "$MEM" memory export --output "$HOME/Desktop/s2t-memory-rules.json"
+s2t-memory --data-dir "$MEM" memory export-hotwords --output "$HOME/Desktop/s2t-hotwords.txt"
+s2t-memory --data-dir "$MEM" memory policy
+s2t-memory --data-dir "$MEM" stats
+s2t-memory --data-dir "$MEM" evaluate
+s2t-memory --data-dir "$MEM" observations list
+s2t-memory --data-dir "$MEM" explain --source Tmax
 ```
 
 SQLite 只读查询：
@@ -132,5 +157,8 @@ printf '%s\n' '{"v":1,"before":"用牛维姆。","after":"用Neovim。","applied
 - `db_corrupt` / `schema_too_new` / `migration_failed`：停止写入，按 `s2t-memory` 仓库 `docs/operations.md` §2 备份恢复/升级二进制；`correct` 仍回退原文。
 - `stale_generation`：事件属于 `memory clear` 之前旧代次，被隔离属预期；`stale_event`：录音超过 24 小时窗口。
 - `conflict`：同一 `source` 已有另一条 active；在 `:S2TMemory review` 核对后用 `--confirm-conflict` 明确切换或先禁用旧规则。
+- `policy_not_evaluated` / `confirmation_required` / `policy_version_mismatch`：`auto` 策略需要同版本至少一个合格类别并显式 `--confirm-version dynamic-v2`；非法模式返回 `invalid_policy_mode`。
+- `revision_mismatch`：批量批准或带预期版本批准时规则 revision 已变化；整批未写入，重新读取审核列表后再确认。
+- `learn` 响应中的 `conflicts` 为明确竞争提示数；`feedback` 为本次写入的保底反馈类别计数（`kept`/`reverted`/`competing`/`unknown`）。精确改回 active revision 会立即暂停规则并写 `reverted` 反馈，不创建反向规则。
 - 新规则首次只在 `pending`；单字素（如 `狗 → Go`）、保护原因、英译英、标识符子串（`Go` 不匹配 `Google`）、路径/命令/参数/URL/密钥片段不会自动替换。
 - 回滚：将 `memory.mode` 改回 `off` 并重启，保留原历史；需要恢复旧库时先保存当前目录，再按匹配版本备份恢复 `memory.sqlite3`，不要把高 schema 库交给旧二进制写入。

@@ -232,6 +232,86 @@ local function main()
           stderr = "",
         })
       end)
+    elseif mode == "init_schema_3" then
+      vim.schedule(function()
+        on_exit({
+          code = 0,
+          stdout = vim.json.encode({
+            v = 1,
+            ok = true,
+            protocol_version = 1,
+            schema_version = 3,
+            db_generation = "g-fake",
+          }),
+          stderr = "",
+        })
+      end)
+    elseif mode == "learn_ok" then
+      vim.schedule(function()
+        on_exit({
+          code = 0,
+          stdout = vim.json.encode({
+            v = 1,
+            duplicate = false,
+            stale_generation = false,
+            stale_event = false,
+            candidates = 1,
+            paused = 0,
+            conflicts = 1,
+            feedback = { kept = 1, reverted = 1, competing = 0, unknown = 0 },
+            skipped = {},
+          }),
+          stderr = "",
+        })
+      end)
+    elseif mode == "learn_legacy" then
+      vim.schedule(function()
+        on_exit({
+          code = 0,
+          stdout = vim.json.encode({
+            v = 1,
+            duplicate = false,
+            stale_generation = false,
+            stale_event = false,
+            candidates = 0,
+            paused = 0,
+            skipped = {},
+          }),
+          stderr = "",
+        })
+      end)
+    elseif mode == "learn_invalid_feedback" then
+      vim.schedule(function()
+        on_exit({
+          code = 0,
+          stdout = vim.json.encode({
+            v = 1,
+            duplicate = false,
+            stale_generation = false,
+            stale_event = false,
+            candidates = 0,
+            paused = 0,
+            conflicts = 0,
+            feedback = { kept = "bad", reverted = 0, competing = 0, unknown = 0 },
+            skipped = {},
+          }),
+          stderr = "",
+        })
+      end)
+    elseif mode == "memory_ok" then
+      vim.schedule(function()
+        on_exit({
+          code = 0,
+          stdout = vim.json.encode({
+            v = 1,
+            ok = true,
+            approved = {
+              { id = "r-1", state = "active", revision = 3 },
+            },
+          }),
+          stderr = "",
+        })
+      end)
     end
     return obj
   end
@@ -306,6 +386,54 @@ local function main()
   end)
   support.eq(ok, true, "schema 2 handshake accepted")
   support.eq(res.schema_version, 2, "schema 2 version returned")
+
+  mode = "init_schema_3"
+  ok, err, res = await(function(cb)
+    client.init({ bin = "s2t-memory", data_dir = "/tmp/x", manage_timeout_ms = 50 }, cb)
+  end)
+  support.eq(ok, true, "schema 3 handshake accepted")
+  support.eq(res.schema_version, 3, "schema 3 version returned")
+
+  mode = "learn_ok"
+  ok, err, res = await(function(cb)
+    client.learn(fake_cfg, { v = 1 }, cb)
+  end)
+  support.eq(ok, true, "schema 3 learn response accepted")
+  support.eq(res.conflicts, 1, "learn conflicts returned")
+  support.eq(res.feedback.reverted, 1, "learn feedback returned")
+
+  mode = "learn_legacy"
+  ok, err = await(function(cb)
+    client.learn(fake_cfg, { v = 1 }, cb)
+  end)
+  support.eq(ok, true, "schema 2 learn response without feedback accepted")
+
+  mode = "learn_invalid_feedback"
+  ok, err = await(function(cb)
+    client.learn(fake_cfg, { v = 1 }, cb)
+  end)
+  support.eq(ok, false, "malformed learn feedback rejected")
+  support.eq(err.code, "invalid_response", "malformed learn feedback code")
+
+  mode = "memory_ok"
+  stdin_seen = nil
+  ok, err, res = await(function(cb)
+    client.memory(fake_cfg, { "approve-batch", "--confirm-conflict" }, {
+      v = 1,
+      confirm_conflict = true,
+      items = { { id = "r-1", expected_revision = 2 } },
+    }, cb)
+  end)
+  support.eq(ok, true, "memory stdin request accepted")
+  support.eq(res.approved[1].id, "r-1", "approve-batch response returned")
+  support.eq(command_seen[4], "memory", "memory subcommand argv")
+  support.eq(command_seen[5], "approve-batch", "memory action argv")
+  support.eq(command_seen[6], "--confirm-conflict", "memory flag argv")
+  local memory_stdin = vim.json.decode(stdin_seen)
+  support.eq(memory_stdin.v, 1, "memory stdin protocol version")
+  support.eq(memory_stdin.confirm_conflict, true, "memory stdin confirm flag")
+  support.eq(memory_stdin.items[1].id, "r-1", "memory stdin item id")
+  support.eq(memory_stdin.items[1].expected_revision, 2, "memory stdin item revision")
 
   vim.system = original_system
 

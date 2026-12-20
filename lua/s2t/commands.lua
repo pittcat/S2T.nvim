@@ -145,51 +145,238 @@ local function split_command_args(raw)
   return args
 end
 
-local function format_memory_result(action, res)
+local function clean_value(value)
+  if value == nil or value == vim.NIL then
+    return ""
+  end
+  return sanitize_line(value)
+end
+
+local function format_rule_line(rule)
+  return string.format("- %s  [%s] rev=%s  %s -> %s",
+    clean_value(rule.id), clean_value(rule.state), clean_value(rule.revision),
+    clean_value(rule.source), clean_value(rule.target))
+end
+
+local function format_feedback(feedback)
+  if type(feedback) ~= "table" then
+    return "-"
+  end
+  return string.format("kept=%s reverted=%s competing=%s unknown=%s",
+    clean_value(feedback.kept), clean_value(feedback.reverted),
+    clean_value(feedback.competing), clean_value(feedback.unknown))
+end
+
+local function format_policy(policy)
+  if type(policy) ~= "table" then
+    return "policy=?"
+  end
+  local text = string.format("mode=%s version=%s",
+    clean_value(policy.mode), clean_value(policy.version))
+  if policy.auto_confirmed_version ~= nil and policy.auto_confirmed_version ~= vim.NIL then
+    text = text .. " auto_confirmed=" .. clean_value(policy.auto_confirmed_version)
+  end
+  return text
+end
+
+local function format_memory_result(action, argv, res)
+  res = res or {}
   if action == "list" or action == "review" then
+    if type(res.groups) == "table" then
+      local groups = res.groups
+      if #groups == 0 then
+        return { "S2T memory: 没有待审分组" }
+      end
+      local lines = { string.format("S2T memory 待审分组 (%d)：", #groups) }
+      for _, group in ipairs(groups) do
+        lines[#lines + 1] = string.format("- %s%s  票=%s 出现=%s 天数=%s",
+          clean_value(group.target), group.risk and " [风险]" or "",
+          clean_value(group.total_votes), clean_value(group.total_occurrences),
+          clean_value(group.max_days))
+        for _, alias in ipairs(type(group.aliases) == "table" and group.aliases or {}) do
+          local reasons = type(alias.risk_reasons) == "table" and #alias.risk_reasons > 0
+            and table.concat(alias.risk_reasons, ",") or ""
+          local suffix = reasons ~= "" and (" 风险=" .. sanitize_line(reasons)) or ""
+          lines[#lines + 1] = string.format("  · %s  [%s] rev=%s id=%s%s",
+            clean_value(alias.source), clean_value(alias.state), clean_value(alias.revision),
+            clean_value(alias.id), suffix)
+        end
+      end
+      return lines
+    end
     local rules = type(res.rules) == "table" and res.rules or {}
     if #rules == 0 then
       return { "S2T memory: 没有规则" }
     end
     local lines = { string.format("S2T memory (%d)：", #rules) }
     for _, rule in ipairs(rules) do
-      lines[#lines + 1] = string.format("- %s  [%s] rev=%s  %s -> %s",
-        sanitize_line(rule.id), sanitize_line(rule.state), sanitize_line(rule.revision),
-        sanitize_line(rule.source), sanitize_line(rule.target))
+      lines[#lines + 1] = format_rule_line(rule)
     end
     return lines
   end
   if action == "init" then
-    return {
-      string.format("S2T memory 已就绪：schema=%s generation=%s",
-        sanitize_line(res.schema_version), sanitize_line(res.db_generation)),
-    }
+    local text = string.format("S2T memory 已就绪：schema=%s generation=%s",
+      clean_value(res.schema_version), clean_value(res.db_generation))
+    if res.policy_version ~= nil and res.policy_version ~= vim.NIL then
+      text = text .. " policy_version=" .. clean_value(res.policy_version)
+    end
+    return { text }
   end
   if action == "export" then
     return { string.format("S2T memory 已导出 %s 条规则到 %s",
-      sanitize_line(res.rules), sanitize_line(res.path)) }
+      clean_value(res.rules), clean_value(res.path)) }
+  end
+  if action == "export-hotwords" then
+    return { string.format("S2T memory 已导出 %s 个热词到 %s",
+      clean_value(res.terms), clean_value(res.path)) }
   end
   if action == "import" then
     local duplicates = type(res.duplicates) == "table" and #res.duplicates or 0
     local conflicts = type(res.conflicts) == "table" and #res.conflicts or 0
     return { string.format("S2T memory 导入%s：可导入=%s 已导入=%s 重复=%d 冲突=%d",
       res.applied and "已应用（待审）" or "预览",
-      sanitize_line(res.to_import), sanitize_line(res.imported), duplicates, conflicts) }
+      clean_value(res.to_import), clean_value(res.imported), duplicates, conflicts) }
   end
   if action == "clear" then
-    return { "S2T memory 已清空，库代次=" .. sanitize_line(res.db_generation) }
+    return { "S2T memory 已清空，库代次=" .. clean_value(res.db_generation) }
   end
   if action == "cleanup" then
-    return { string.format("S2T memory 清理完成：未审规则=%s 证据=%s 去重记录=%s",
-      sanitize_line(res.removed_pending), sanitize_line(res.removed_evidence),
-      sanitize_line(res.removed_commits)) }
+    return { string.format(
+      "S2T memory 清理完成：未审规则=%s 证据=%s 观察=%s 竞争=%s 反馈=%s 去重记录=%s",
+      clean_value(res.removed_pending), clean_value(res.removed_evidence),
+      clean_value(res.removed_observations), clean_value(res.removed_competitions),
+      clean_value(res.removed_feedback), clean_value(res.removed_commits)) }
+  end
+  if action == "approve-batch" then
+    local approved = type(res.approved) == "table" and res.approved or {}
+    if #approved == 0 then
+      return { "S2T memory: 没有批准任何规则" }
+    end
+    local lines = { string.format("S2T memory 已批准 %d 条规则：", #approved) }
+    for _, rule in ipairs(approved) do
+      lines[#lines + 1] = format_rule_line(rule)
+    end
+    return lines
+  end
+  if action == "policy" then
+    local lines = { "S2T memory policy：" .. format_policy(res.policy) }
+    if type(res.demoted) == "number" and res.demoted > 0 then
+      lines[#lines + 1] = string.format("退回 pending 的自动规则=%d", res.demoted)
+    end
+    if res.notice ~= nil and res.notice ~= vim.NIL then
+      lines[#lines + 1] = "提示：" .. clean_value(res.notice)
+    end
+    return lines
+  end
+  if action == "stats" then
+    local window = type(res.window) == "table" and res.window or {}
+    local rules = type(res.rules) == "table" and res.rules or {}
+    local observations = type(res.observations) == "table" and res.observations or {}
+    return {
+      string.format("S2T memory 统计（窗口 %s 天）：%s",
+        clean_value(window.days), format_policy(res.policy)),
+      string.format("录音=%s 观察票=%s 出现=%s 词对=%s",
+        clean_value(res.recordings), clean_value(observations.votes),
+        clean_value(observations.occurrences), clean_value(observations.pairs)),
+      "反馈：" .. format_feedback(res.feedback),
+      string.format("规则：pending=%s active=%s paused=%s rejected=%s disabled=%s",
+        clean_value(rules.pending), clean_value(rules.active), clean_value(rules.paused),
+        clean_value(rules.rejected), clean_value(rules.disabled)),
+    }
+  end
+  if action == "evaluate" then
+    local window = type(res.window) == "table" and res.window or {}
+    local lines = {
+      string.format("S2T memory 评估（窗口 %s 天）：%s 录音=%s",
+        clean_value(window.days), format_policy(res.active_policy), clean_value(res.recordings)),
+      "反馈：" .. format_feedback(res.feedback),
+    }
+    for _, strategy in ipairs(type(res.strategies) == "table" and res.strategies or {}) do
+      lines[#lines + 1] = string.format(
+        "- %s%s: decided=%s consistent=%s conflict=%s unknown=%s coverage=%s qualified=%s",
+        clean_value(strategy.strategy), strategy.active and " *" or "",
+        clean_value(strategy.decided), clean_value(strategy.consistent),
+        clean_value(strategy.conflict), clean_value(strategy.unknown),
+        clean_value(strategy.coverage), strategy.has_qualified_category and "yes" or "no")
+    end
+    return lines
+  end
+  if action == "observations" then
+    local window = type(res.window) == "table" and res.window or {}
+    local items = type(res.observations) == "table" and res.observations or {}
+    if #items == 0 then
+      return { string.format("S2T memory 观察（窗口 %s 天）：无记录", clean_value(window.days)) }
+    end
+    local lines = {
+      string.format("S2T memory 观察（窗口 %s 天，显示词形=%s）：",
+        clean_value(window.days), res.show_words and "是" or "否"),
+    }
+    for _, item in ipairs(items) do
+      local label = ""
+      if item.source ~= nil and item.source ~= vim.NIL
+        and item.target ~= nil and item.target ~= vim.NIL then
+        label = string.format("%s -> %s ", clean_value(item.source), clean_value(item.target))
+      end
+      lines[#lines + 1] = string.format("- %s%s [%s] votes=%s occurrences=%s days=%s",
+        label, clean_value(item.category), clean_value(item.state),
+        clean_value(item.votes), clean_value(item.occurrences), clean_value(item.days))
+    end
+    return lines
+  end
+  if action == "explain" then
+    local lines = {
+      string.format("S2T memory 解释：%s status=%s %s",
+        clean_value(res.source), clean_value(res.status), format_policy(res.policy)),
+    }
+    if type(res.reasons) == "table" and #res.reasons > 0 then
+      lines[#lines + 1] = "原因：" .. sanitize_line(table.concat(res.reasons, ","))
+    end
+    for _, pair in ipairs(type(res.pairs) == "table" and res.pairs or {}) do
+      local rule = type(pair.rule) == "table" and pair.rule or {}
+      local rule_text = ""
+      if next(rule) ~= nil then
+        rule_text = string.format(" rule=%s[%s] rev=%s",
+          clean_value(rule.id), clean_value(rule.state), clean_value(rule.revision))
+      end
+      lines[#lines + 1] = string.format("- -> %s [%s] votes=%s occurrences=%s days=%s%s",
+        clean_value(pair.target), clean_value(pair.category),
+        clean_value(pair.votes), clean_value(pair.occurrences), clean_value(pair.days), rule_text)
+    end
+    if type(res.competing_targets) == "table" and #res.competing_targets > 0 then
+      lines[#lines + 1] = "竞争目标：" .. sanitize_line(table.concat(res.competing_targets, ","))
+    end
+    return lines
   end
   if res.rule then
     return { string.format("S2T memory: %s -> %s [%s] rev=%s",
-      sanitize_line(res.rule.source), sanitize_line(res.rule.target),
-      sanitize_line(res.rule.state), sanitize_line(res.rule.revision)) }
+      clean_value(res.rule.source), clean_value(res.rule.target),
+      clean_value(res.rule.state), clean_value(res.rule.revision)) }
   end
   return { "S2T memory: " .. sanitize_line(action) .. " ok" }
+end
+
+local function parse_approve_batch_args(argv)
+  local items = {}
+  local confirm_conflict = false
+  for i = 2, #argv do
+    local token = argv[i]
+    if token == "--confirm-conflict" then
+      confirm_conflict = true
+    elseif token:sub(1, 2) == "--" then
+      return nil, "不支持的参数：" .. token
+    else
+      local id, revision_text = token:match("^(.+)@(%d+)$")
+      local revision = tonumber(revision_text)
+      if not id or id == "" or not revision or revision < 1 then
+        return nil, "approve-batch 需要 ID@revision，例如 r-1@2"
+      end
+      items[#items + 1] = { id = id, expected_revision = revision }
+    end
+  end
+  if #items == 0 then
+    return nil, "approve-batch 需要至少一个 ID@revision"
+  end
+  return { items = items, confirm_conflict = confirm_conflict }, nil
 end
 
 local function run_memory_command(raw)
@@ -197,12 +384,33 @@ local function run_memory_command(raw)
   local action = argv[1]
   if not action or action == "help" or action == "--help" then
     echo_visible({
-      "S2TMemory init|list [--state S]|review|approve ID|reject ID|disable ID",
+      "S2TMemory init|list [--state S]|review [--group-by-term]",
+      "S2TMemory policy [--mode legacy|shadow|auto] [--confirm-version V]",
+      "S2TMemory approve ID [--confirm-conflict] [--expected-revision N]",
+      "S2TMemory approve-batch ID@revision ... [--confirm-conflict]",
+      "S2TMemory reject ID|disable ID|delete ID|clear （交互确认）",
       "S2TMemory add --source S --target T [--state pending|active]",
       "S2TMemory edit ID [--source S] [--target T]",
-      "S2TMemory delete ID|clear （交互确认）",
-      "S2TMemory export PATH|import PATH [--apply]|cleanup",
+      "S2TMemory export --output PATH|export-hotwords --output PATH",
+      "S2TMemory import --input PATH [--apply]|cleanup",
+      "S2TMemory stats|evaluate|observations list|explain --source WORD",
     })
+    return
+  end
+  if action == "stats" or action == "evaluate" or action == "observations" or action == "explain" then
+    local cfg = require("s2t.config").get()
+    local client = require("s2t.memory.client")
+    if type(client.command) ~= "function" then
+      echo_visible("S2T memory 失败：cli_unavailable")
+      return
+    end
+    client.command(cfg.memory or {}, argv, function(ok, err, res)
+      if not ok then
+        echo_visible("S2T memory 失败：" .. sanitize_line(err and err.code or "unknown_error"))
+        return
+      end
+      echo_visible(format_memory_result(action, argv, res))
+    end)
     return
   end
   if (action == "delete" or action == "clear") and not vim.tbl_contains(argv, "--yes") then
@@ -218,21 +426,44 @@ local function run_memory_command(raw)
     end
     argv[#argv + 1] = "--yes"
   end
+  local payload = nil
+  if action == "approve-batch" then
+    local parsed, err = parse_approve_batch_args(argv)
+    if not parsed then
+      echo_visible("S2T memory 失败：invalid_request — " .. sanitize_line(err))
+      return
+    end
+    payload = {
+      v = 1,
+      confirm_conflict = parsed.confirm_conflict,
+      items = parsed.items,
+    }
+    argv = { "approve-batch" }
+    if parsed.confirm_conflict then
+      argv[#argv + 1] = "--confirm-conflict"
+    end
+  end
   local cfg = require("s2t.config").get()
   local client = require("s2t.memory.client")
-  client.memory(cfg.memory or {}, argv, function(ok, err, res)
+  local function handle(ok, err, res)
     if not ok then
       echo_visible("S2T memory 失败：" .. sanitize_line(err and err.code or "unknown_error"))
       return
     end
-    echo_visible(format_memory_result(action, res))
-  end)
+    echo_visible(format_memory_result(action, argv, res))
+  end
+  if payload ~= nil then
+    client.memory(cfg.memory or {}, argv, payload, handle)
+  else
+    client.memory(cfg.memory or {}, argv, handle)
+  end
 end
 
 local function complete_memory(arg_lead)
   local items = {
-    "init", "list", "review", "approve", "reject", "disable", "delete", "clear",
-    "add", "edit", "export", "import", "cleanup",
+    "init", "list", "review", "policy", "approve", "approve-batch", "reject",
+    "disable", "delete", "clear", "add", "edit", "export", "export-hotwords",
+    "import", "cleanup", "stats", "evaluate", "observations", "explain",
   }
   local out = {}
   for _, item in ipairs(items) do
