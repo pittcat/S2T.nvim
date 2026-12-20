@@ -218,6 +218,20 @@ local function main()
           stderr = "",
         })
       end)
+    elseif mode == "init_schema_2" then
+      vim.schedule(function()
+        on_exit({
+          code = 0,
+          stdout = vim.json.encode({
+            v = 1,
+            ok = true,
+            protocol_version = 1,
+            schema_version = 2,
+            db_generation = "g-fake",
+          }),
+          stderr = "",
+        })
+      end)
     end
     return obj
   end
@@ -285,6 +299,13 @@ local function main()
   end)
   support.eq(ok, false, "new schema handshake fails")
   support.eq(err.code, "schema_too_new", "schema too new code")
+
+  mode = "init_schema_2"
+  ok, err, res = await(function(cb)
+    client.init({ bin = "s2t-memory", data_dir = "/tmp/x", manage_timeout_ms = 50 }, cb)
+  end)
+  support.eq(ok, true, "schema 2 handshake accepted")
+  support.eq(res.schema_version, 2, "schema 2 version returned")
 
   vim.system = original_system
 

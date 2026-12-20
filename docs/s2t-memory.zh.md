@@ -15,7 +15,7 @@ CLI 二进制需在 PATH 中，或把 `memory.bin` 配成绝对路径：
 ```bash
 cargo build --release --locked -p memory-cli --bin s2t-memory   # 在 s2t-memory 仓库执行
 install -m 0755 target/release/s2t-memory ~/.local/bin/s2t-memory
-s2t-memory --version   # 0.1.0 (protocol 1, schema 1)
+s2t-memory --version   # 0.1.0 (protocol 1, schema 2)
 ```
 
 在 S2T 配置文件（默认 `stdpath("data")/s2t/config.json`；本机 macOS Neovim 实测为 `~/.local/share/nvim/s2t/config.json`）加入：
@@ -61,7 +61,8 @@ s2t-memory --version   # 0.1.0 (protocol 1, schema 1)
 | `commits` | `event_id, utterance_id, committed_at`；一次录音终态只提交一次的去重记录 |
 | `evidence` | `rule_id, utterance_id, kind, occurrences, stage, created_at`；`occurrences` 记同句次数但每个录音一行独立证据；`kind` 区分 `correction/reverted` |
 | `meta` | `db_generation`；`memory clear` 会更换代次以隔离迟到事件 |
-| `PRAGMA user_version` | schema 版本，当前 `1` |
+| `policy_state` / `rule_meta` / `observations` / `daily_stats` / `skip_daily` / `telemetry_daily` / `competitions` | schema 2 的自适应学习策略、确认/自动归属、按录音观察、按日汇总与竞争标记 |
+| `PRAGMA user_version` | schema 版本，当前 `2` |
 
 不持久化完整句子、左右上下文、音频、目标参数或模型提示词；日志只记录长度/状态/错误码，不记录正文。未审/暂停项与相关证据 30 天清理，active 规则保留至用户删除，事件接收窗口 24 小时。
 

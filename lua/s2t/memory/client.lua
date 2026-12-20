@@ -5,7 +5,7 @@ local uv = vim.uv or vim.loop
 local M = {}
 
 M.PROTOCOL_VERSION = 1
-M.SCHEMA_VERSION = 1
+M.SCHEMA_VERSION = 2
 
 local function expand_path(path)
   if type(path) ~= "string" or path == "" then

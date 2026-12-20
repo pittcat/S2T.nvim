@@ -61,7 +61,7 @@ local function main_fake()
         v = 1,
         ok = true,
         protocol_version = 1,
-        schema_version = 1,
+        schema_version = 2,
         db_generation = "g-test",
       })
     end
@@ -789,7 +789,7 @@ local function main_real_cli()
     client.init(cfg, cb)
   end)
   support.truthy(ok, "real CLI init succeeded: " .. tostring(err and err.code))
-  support.eq(init_res.schema_version, 1, "real init schema version")
+  support.eq(init_res.schema_version, 2, "real init schema version")
   support.truthy(type(init_res.db_generation) == "string" and init_res.db_generation ~= "",
     "real init generation")
   local generation = init_res.db_generation
