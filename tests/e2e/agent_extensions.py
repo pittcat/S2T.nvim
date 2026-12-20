@@ -2,7 +2,7 @@
 """Real TUI end-to-end tests for the Pi and OMP receiver extensions.
 
 Isolated agents: temporary PI_CODING_AGENT_DIR, empty work directory, unique
-CMUX_SURFACE_ID/CMUX_WORKSPACE_ID, Go receiver hub with a private temp state file.
+CMUX_TUI_TERMINAL_ID/CMUX_SURFACE_ID/CMUX_WORKSPACE_ID, Go receiver hub with a private temp state file.
 Pi 0.73.1 is expected via --pi-cli / S2T_E2E_PI (installed outside the repo);
 OMP 19.7.0 via --omp-cli / S2T_E2E_OMP or PATH. Model calls use the test
 machine's DEEPSEEK_API_KEY with synthetic markers only.
@@ -310,6 +310,7 @@ class AgentTui:
         run_script.write_text(f"""#!/bin/sh
 unset CLAUDECODE CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_SSE_PORT CLAUDE_CODE_NO_FLICKER 2>/dev/null || true
 export PI_CODING_AGENT_DIR={shlex.quote(str(self.agent_dir))}
+export CMUX_TUI_TERMINAL_ID={shlex.quote(self.surface)}
 export CMUX_SURFACE_ID={shlex.quote(self.surface)}
 export CMUX_WORKSPACE_ID={shlex.quote(self.workspace)}
 export PATH={shlex.quote(path_prefix)}

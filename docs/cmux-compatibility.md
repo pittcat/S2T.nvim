@@ -5,7 +5,7 @@
 `docs/acceptance/20261217-011917/report.md`（Claude 2.1.348 V1–V10 通过）与
 `docs/acceptance/20261216-225749/report.md`。
 
-环境参考：macOS（Darwin 24.6.0，arm64），Neovim 0.13.0，cmux 0.62.2 (77)，Claude Code
+环境参考：macOS（Darwin 24.6.0，arm64），Neovim 0.13.0，cmux 2.0.0 nightly (5063012277301)，Claude Code
 2.1.352（用户级安装 hook 实测）/ 2.1.348（历史真机矩阵），Python 3.14.7，Go 1.26.1，
 Node 24.22.1，Codex CLI 0.179.0（本轮 U1 真机实测，支持已放弃）/ 0.177.4（历史记录）/
 0.160.0（命令与协议 schema 核对）。
@@ -185,13 +185,16 @@ Claude TUI 的 hook 注册与草稿填入由 `claude_install.py` 单独实测）
 
 ## 定位与预览边界
 
-- `cmux ping`、`cmux --json --id-format uuids tree --all` 可稳定解析窗口/工作区/Pane/Surface；
-  真实检查必须在 cmux 终端内运行。
-- `cmux trigger-flash --workspace <uuid> --surface <uuid>` 对可见目标执行后逐帧截图可见目标边框
-  高亮恢复，非目标无变化，`cmux identify --json` 的焦点/工作区不变。
-- cmux 0.62.2 CLI 无 agent message 命令；`cmux send` 字面 `\n` 转 CR，禁止用于投递；标题、
-  屏幕文字、进程名与健康状态不能替代写入瞬间校验。
-- 插件只执行结构化 `tree` 读取与 `trigger-flash`，没有 focus/select 命令；隐藏、拓扑读取失败、
+- cmux 2.x 使用 `cmux --json identify` 定位调用者，`cmux --json session current snapshot`
+  解析工作区/Screen/Pane/Tab/Terminal 拓扑；`session snapshot` 的 `focused` 字段在
+  nightly 中可能滞后，窗口/工作区/聚焦窗格以 `cmux --json window list` 为准（无窗口列表时回退
+  `cmux --json workspace list` 的 `focused` 字段）。真实检查必须在 cmux 终端内运行。
+- `cmux --json action run triggerFlash --target <pane_id>` 对可见目标触发闪烁；不执行任何
+  focus/select 命令。
+- cmux 2.x CLI 无 agent message 命令；`cmux send`/`terminal send` 字面 `\n` 转 CR，禁止用于
+  投递；标题、屏幕文字、进程名与健康状态不能替代写入瞬间校验。
+- 插件只执行结构化 `session current snapshot`/`identify`/`window list`（回退
+  `workspace list`）读取与 `action run triggerFlash`，没有 focus/select 命令；隐藏、拓扑读取失败、
   重复短编号、目标移走或身份变化均显式标明且不会隐式重绑。
 
 ## 历史真机记录

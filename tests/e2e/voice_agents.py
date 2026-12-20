@@ -21,6 +21,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import base64
 import difflib
 import json
 import os
@@ -49,107 +50,183 @@ def cmux_cmd(args: list[str], timeout: float = 10.0) -> subprocess.CompletedProc
     return subprocess.run([CMUX, *args], capture_output=True, text=True, timeout=timeout)
 
 
-def cmux_json(args: list[str]) -> dict:
-    p = subprocess.run([CMUX, "--json", "--id-format", "uuids", *args],
+def cmux_json(args: list[str]):
+    p = subprocess.run([CMUX, "--json", *args],
                        capture_output=True, text=True, timeout=10)
     if p.returncode != 0:
         raise AssertionError(f"cmux failed: {args}\n{p.stdout}\n{p.stderr}")
     return json.loads(p.stdout)
 
 
-def cmux_all_workspaces() -> list[dict]:
-    d = cmux_json(["tree", "--all"])
-    out = []
-    for w in d.get("windows", []):
-        for ws in w.get("workspaces", []):
-            item = dict(ws)
-            item["_window"] = w
-            out.append(item)
+def _cmux_mutation_value(p: subprocess.CompletedProcess) -> dict:
+    if p.returncode != 0:
+        raise AssertionError(f"cmux failed: {p.stdout}\n{p.stderr}")
+    try:
+        data = json.loads(p.stdout or "{}")
+    except Exception:
+        return {}
+    if isinstance(data, dict) and isinstance(data.get("value"), dict):
+        return data["value"]
+    return data if isinstance(data, dict) else {}
+
+
+def cmux_workspace_tree(wid: str) -> dict | None:
+    rows = cmux_json(["workspace", "list", "--id", wid, "--tree"])
+    for ws in rows if isinstance(rows, list) else []:
+        if isinstance(ws, dict) and ws.get("id") == wid:
+            return ws
+    return None
+
+
+def cmux_tree_terminals(tree: dict | None) -> list[str]:
+    out: list[str] = []
+    for pane in (tree or {}).get("panes", []):
+        for tab in pane.get("tabs", []):
+            if tab.get("content_kind") == "terminal" and tab.get("content_id"):
+                out.append(tab["content_id"])
     return out
 
 
-def cmux_workspace(wid: str) -> dict:
-    for ws in cmux_all_workspaces():
-        if ws.get("id") == wid:
-            return ws
-    raise AssertionError(f"workspace missing: {wid}")
+def cmux_short_id(surface_id: str) -> str:
+    compact = surface_id.lower()
+    if "_" in compact:
+        prefix, rest = compact.split("_", 1)
+        if prefix.isalnum() and rest:
+            compact = rest
+    return compact.replace("-", "")[:8]
+
+
+def _layout_active_tab(node, pane_id: str) -> str | None:
+    if not isinstance(node, dict):
+        return None
+    if node.get("pane_id"):
+        return node.get("active_tab_id") if node.get("pane_id") == pane_id else None
+    for key in ("first", "second", "root"):
+        found = _layout_active_tab(node.get(key), pane_id)
+        if found is not None:
+            return found
+    for key in ("children", "columns", "rows", "items"):
+        for child in node.get(key) or []:
+            if not isinstance(child, dict):
+                continue
+            found = _layout_active_tab(child.get("root") if child.get("root") is not None else child, pane_id)
+            if found is not None:
+                return found
+    return None
 
 
 def cmux_focus_snapshot() -> dict:
-    d = cmux_json(["tree", "--all"])
-    active = d.get("active") or {}
+    windows = cmux_json(["window", "list"])
+    workspace_list = cmux_json(["workspace", "list"])
+    snapshot = cmux_json(["session", "current", "snapshot"])
     selected_workspace = None
-    focused_surfaces = []
-    for w in d.get("windows", []):
-        for ws in w.get("workspaces", []):
-            if ws.get("selected"):
-                selected_workspace = ws.get("id")
-            for pane in ws.get("panes", []):
-                if pane.get("focused"):
-                    focused_surfaces.append({
-                        "workspace": ws.get("id"),
-                        "pane": pane.get("id"),
-                        "surface": pane.get("selected_surface_id"),
-                    })
+    for ws in workspace_list if isinstance(workspace_list, list) else []:
+        if isinstance(ws, dict) and ws.get("focused") is True:
+            selected_workspace = ws.get("id")
+            break
+    key_window = None
+    for w in windows if isinstance(windows, list) else []:
+        if w.get("key_window") and w.get("visible") is not False:
+            key_window = w
+            break
+    if key_window is None:
+        for w in windows if isinstance(windows, list) else []:
+            if w.get("visible") is not False:
+                key_window = w
+                break
+    if key_window is None and isinstance(windows, list) and windows:
+        key_window = windows[0]
+    active_workspace = key_window.get("workspace") if key_window else None
+    active_pane = key_window.get("focused_pane") if key_window else None
+    active_surface = None
+    if active_pane:
+        active_tab = None
+        for screen in snapshot.get("screens", []):
+            active_tab = _layout_active_tab((screen.get("layout") or {}).get("root"), active_pane)
+            if active_tab is not None:
+                break
+        if active_tab is not None:
+            for tab in snapshot.get("tabs", []):
+                if tab.get("id") == active_tab:
+                    active_surface = tab.get("content_id")
+                    break
+    focused_panes = []
+    if key_window:
+        focused_panes.append({
+            "workspace": active_workspace,
+            "pane": active_pane,
+            "surface": active_surface,
+        })
     return {
-        "active_window": active.get("window_id"),
-        "active_workspace": active.get("workspace_id"),
-        "active_surface": active.get("surface_id"),
+        "active_window": key_window.get("id") if key_window else None,
+        "active_workspace": active_workspace,
+        "active_pane": active_pane,
+        "active_surface": active_surface,
         "selected_workspace": selected_workspace,
-        "focused_panes": focused_surfaces,
+        "focused_panes": focused_panes,
     }
 
 
-def create_cmux_workspace(tmp: Path, token: str) -> tuple[str, list[str], str]:
-    all_before = {ws["id"] for ws in cmux_all_workspaces()}
-    selected = [ws for ws in cmux_all_workspaces() if ws.get("selected")]
-    original_selected = selected[0]["id"] if selected else None
+def create_cmux_workspace(tmp: Path, token: str) -> tuple[str, list[str], str | None]:
+    before = cmux_json(["workspace", "list"])
+    all_before = {ws["id"] for ws in before if isinstance(ws, dict)}
+    original_selected = next(
+        (ws["id"] for ws in before if isinstance(ws, dict) and ws.get("focused") is True),
+        None,
+    )
     title = f"S2T voice {token}"
-    p = cmux_cmd(["new-workspace", "--cwd", str(tmp)])
-    if p.returncode != 0:
-        raise AssertionError(f"new-workspace failed: {p.stdout}\n{p.stderr}")
-    wid = None
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline:
-        new = [ws["id"] for ws in cmux_all_workspaces() if ws["id"] not in all_before]
-        if new:
-            wid = new[0]
-            break
-        time.sleep(0.1)
+    created = _cmux_mutation_value(cmux_cmd([
+        "--json", "workspace", "create", "--name", title, "--cwd", str(tmp),
+    ]))
+    wid = created.get("workspace_id") or created.get("id")
+    if not wid:
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            now = cmux_json(["workspace", "list"])
+            new = [ws["id"] for ws in now
+                   if isinstance(ws, dict) and ws.get("id") not in all_before]
+            if new:
+                wid = new[0]
+                break
+            time.sleep(0.1)
     if not wid:
         raise AssertionError("new cmux workspace did not appear")
-    cmux_cmd(["rename-workspace", "--workspace", wid, title])
-    for _ in range(2):
-        q = cmux_cmd(["new-pane", "--direction", "right", "--workspace", wid])
-        if q.returncode != 0:
-            raise AssertionError(f"new-pane failed: {q.stdout}\n{q.stderr}")
-        time.sleep(0.15)
+    cmux_cmd(["--json", "workspace", wid, "rename", title])
+    tree = None
     deadline = time.monotonic() + 5
-    ws = None
     while time.monotonic() < deadline:
-        ws = cmux_workspace(wid)
-        if len(ws.get("panes", [])) >= 3:
+        tree = cmux_workspace_tree(wid)
+        if tree and tree.get("panes"):
             break
         time.sleep(0.1)
-    if not ws or len(ws.get("panes", [])) < 3:
-        raise AssertionError(f"workspace panes missing: {ws}")
-    surfaces = []
-    for pane in ws.get("panes", []):
-        sid = pane.get("selected_surface_id")
-        if not sid:
-            ss = pane.get("surface_ids") or []
-            sid = ss[0] if ss else None
-        if not sid:
-            raise AssertionError(f"pane has no surface: {pane}")
-        surfaces.append(sid)
+    if not tree or not tree.get("panes"):
+        raise AssertionError(f"workspace panes missing: {tree}")
+    root_pane = tree["panes"][0]["id"]
+    for _ in range(2):
+        split = _cmux_mutation_value(cmux_cmd([
+            "--json", "pane", root_pane, "split", "--right",
+        ]))
+        if not split.get("pane_id"):
+            raise AssertionError(f"pane split failed: {split}")
+        time.sleep(0.15)
+    deadline = time.monotonic() + 5
+    surfaces: list[str] = []
+    while time.monotonic() < deadline:
+        tree = cmux_workspace_tree(wid)
+        surfaces = cmux_tree_terminals(tree)
+        if len(set(surfaces)) >= 3:
+            break
+        time.sleep(0.1)
     if len(set(surfaces)) < 3:
-        raise AssertionError(f"expected 3 distinct terminal surfaces: {surfaces}")
-    sel = cmux_cmd(["select-workspace", "--workspace", wid])
+        raise AssertionError(f"workspace terminals missing: {tree}")
+    sel = cmux_cmd(["--json", "workspace", wid, "focus"])
     if sel.returncode != 0:
-        raise AssertionError(f"select-workspace failed: {sel.stdout}\n{sel.stderr}")
+        raise AssertionError(f"workspace focus failed: {sel.stdout}\n{sel.stderr}")
     deadline = time.monotonic() + 3
     while time.monotonic() < deadline:
-        if any(ws.get("id") == wid and ws.get("selected") for ws in cmux_all_workspaces()):
+        rows = cmux_json(["workspace", "list"])
+        if any(isinstance(ws, dict) and ws.get("id") == wid and ws.get("focused") is True
+               for ws in rows):
             break
         time.sleep(0.05)
     return wid, surfaces[:3], original_selected
@@ -157,10 +234,10 @@ def create_cmux_workspace(tmp: Path, token: str) -> tuple[str, list[str], str]:
 
 def close_cmux_workspace(wid: str | None, original_selected: str | None) -> None:
     if original_selected:
-        cmux_cmd(["select-workspace", "--workspace", original_selected])
+        cmux_cmd(["--json", "workspace", original_selected, "focus"])
         time.sleep(0.15)
     if wid:
-        cmux_cmd(["close-workspace", "--workspace", wid])
+        cmux_cmd(["--json", "workspace", wid, "close"])
         time.sleep(0.15)
 
 
@@ -192,48 +269,37 @@ exec {json.dumps(nvim_bin)} -u {json.dumps(str(self.script))}
             if self.capture().strip():
                 break
             time.sleep(0.1)
-        p = subprocess.run([CMUX, "send", "--workspace", self.workspace,
-                            "--surface", self.surface, str(run_path)],
+        p = subprocess.run([CMUX, "terminal", self.surface, "send", "--text", str(run_path),
+                            "--wait", "none"],
                            capture_output=True, text=True, timeout=8)
         if p.returncode != 0:
-            raise AssertionError(f"cmux send launch failed: {p.stdout}\n{p.stderr}")
-        p = subprocess.run([CMUX, "send-key", "--workspace", self.workspace,
-                            "--surface", self.surface, "enter"],
-                           capture_output=True, text=True, timeout=8)
-        if p.returncode != 0:
-            raise AssertionError(f"cmux send-key enter failed: {p.stdout}\n{p.stderr}")
+            raise AssertionError(f"cmux terminal send launch failed: {p.stdout}\n{p.stderr}")
 
     def capture(self) -> str:
-        p = subprocess.run([CMUX, "read-screen", "--workspace", self.workspace,
-                            "--surface", self.surface],
+        p = subprocess.run([CMUX, "terminal", self.surface, "screen", "read"],
                            capture_output=True, text=True, timeout=8)
         return p.stdout if p.returncode == 0 else ""
 
     def command(self, cmd: str):
-        p = subprocess.run([CMUX, "send", "--workspace", self.workspace,
-                            "--surface", self.surface, cmd],
+        p = subprocess.run([CMUX, "terminal", self.surface, "send", "--text", cmd,
+                            "--wait", "none"],
                            capture_output=True, text=True, timeout=8)
         if p.returncode != 0:
-            raise AssertionError(f"cmux send failed: {p.stdout}\n{p.stderr}")
-        p = subprocess.run([CMUX, "send-key", "--workspace", self.workspace,
-                            "--surface", self.surface, "enter"],
-                           capture_output=True, text=True, timeout=8)
-        if p.returncode != 0:
-            raise AssertionError(f"cmux send-key enter failed: {p.stdout}\n{p.stderr}")
+            raise AssertionError(f"cmux terminal send failed: {p.stdout}\n{p.stderr}")
 
     def send_text(self, text: str):
-        p = subprocess.run([CMUX, "send", "--workspace", self.workspace,
-                            "--surface", self.surface, text],
+        encoded = base64.b64encode(text.encode("utf-8")).decode("ascii")
+        p = subprocess.run([CMUX, "terminal", self.surface, "write",
+                            "--bytes-base64", encoded],
                            capture_output=True, text=True, timeout=8)
         if p.returncode != 0:
-            raise AssertionError(f"cmux send raw failed: {p.stdout}\n{p.stderr}")
+            raise AssertionError(f"cmux terminal write failed: {p.stdout}\n{p.stderr}")
 
     def send_key(self, key: str):
-        p = subprocess.run([CMUX, "send-key", "--workspace", self.workspace,
-                            "--surface", self.surface, key],
+        p = subprocess.run([CMUX, "terminal", self.surface, "keys", key],
                            capture_output=True, text=True, timeout=8)
         if p.returncode != 0:
-            raise AssertionError(f"cmux send-key {key} failed: {p.stdout}\n{p.stderr}")
+            raise AssertionError(f"cmux terminal keys {key} failed: {p.stdout}\n{p.stderr}")
 
     def alive(self) -> bool:
         return bool(self.capture())
@@ -515,7 +581,7 @@ def run_round(args, tmp: Path, hub: ae.Hub, agent: str, cli: str, agent_dir: Pat
             "capability_reason": target_session.get("capability_reason"),
             "workspace_title": "S2T Voice Test",
             "surface_title": f"{agent} target",
-            "short_id": target_surface.replace("-", "")[:8],
+            "short_id": cmux_short_id(target_surface),
             "version": 1,
         }
         write_nvim_init(init_path, round_dir, spec, tts_wav, candidate, creds_copy,

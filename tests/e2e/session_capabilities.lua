@@ -74,9 +74,15 @@ if vim.env.S2T_CMUX_PROBE == "1" then
     return result.stdout
   end
   assert(query({ "cmux", "ping" }):lower():find("pong", 1, true), "unexpected ping response")
-  local tree = vim.json.decode(query({ "cmux", "--json", "--id-format", "uuids", "tree" }))
-  assert(type(tree) == "table" and next(tree), "empty topology")
-  print("PASS cmux ping and nonempty JSON topology only")
+  local identify = vim.json.decode(query({ "cmux", "--json", "identify" }))
+  assert(type(identify) == "table" and (identify.app ~= nil or identify.version ~= nil),
+    "identify missing app/version identity")
+  local snapshot = vim.json.decode(query({ "cmux", "--json", "session", "current", "snapshot" }))
+  assert(type(snapshot) == "table" and type(snapshot.workspaces) == "table"
+    and next(snapshot.workspaces) ~= nil, "empty cmux 2.x snapshot topology")
+  local windows = vim.json.decode(query({ "cmux", "--json", "window", "list" }))
+  assert(type(windows) == "table" and next(windows) ~= nil, "empty window list")
+  print("PASS cmux 2.x identify/snapshot/window-list read-only probe")
 else
   print("SKIP cmux (set S2T_CMUX_PROBE=1 for read-only checks)")
 end

@@ -38,7 +38,7 @@
 | Receiver benchmark | `python3 tests/bench/receiver.py ...` | `<report>` | `docs/acceptance/claude-receiver-performance.md` |
 | Assertion failure exits nonzero | injected failing suite | `<child rc>` | `<log>` |
 | Real Neovim MCP verification | plugin load, commands, popup keys/state | `<summary>` | `<log/screenshots>` |
-| Real cmux topology/flash/focus | tree + trigger-flash frames | `<summary>` | `<screenshots/focus log>` |
+| Real cmux topology/flash/focus | snapshot + window-list + `action run triggerFlash` frames | `<summary>` | `<screenshots/focus log>` |
 
 ## Per-client live matrix
 

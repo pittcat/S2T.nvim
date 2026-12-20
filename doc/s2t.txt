@@ -189,17 +189,19 @@ cmux target integration (default off):
   - Commands :S2TTarget, :S2TTargetInfo, :S2TTargetClear, :S2TDoctor,
     :S2TClaudeInstall, :S2TClaudeUpdate, :S2TClaudeRotate, :S2TClaudeUninstall,
     :S2TPiInstall, :S2TPiUninstall, :S2TOmpInstall, :S2TOmpUninstall.
-  - Per-tabpage bindings store workspace/surface UUID, session identity and
-    display labels; closing a tabpage clears its binding and pending auth.
+  - Per-tabpage bindings store cmux 2.x workspace/surface ids, session identity
+    and display labels; closing a tabpage clears its binding and pending auth.
   - output.target_scope (default "context") limits :S2TTarget and Tab target
     switching to the current cmux workspace or the same canonical working
     directory; "all" disables filtering. Exact path matching is used (no
     ancestor/subdirectory match). A bound out-of-scope target stays visible
     with a marker, unknown working directories stay visible, and configured
     SSH targets are never filtered by local directory.
-  - Only structured `tree` reads and `trigger-flash` are issued; focus/workspace
-    selection commands are never used.
-  - Version limits: verified on cmux 0.62.2, Claude Code 2.1.352 (user-scope
+  - Only structured cmux 2.x reads (`session current snapshot`, `identify`,
+    `window list`, with `workspace list` as a focus fallback) and the
+    `action run triggerFlash --target <pane_id>` flash action are issued;
+    focus/workspace selection commands are never used.
+  - Version limits: verified on cmux 2.0.0 nightly, Claude Code 2.1.352 (user-scope
     install hook registration) / 2.1.348 (live matrix), Pi 0.73.1 and OMP
    19.7.0. Codex support is dropped (Codex is not a supported delivery target).
     Claude Code uses an official in-session plugin with function hooks and a

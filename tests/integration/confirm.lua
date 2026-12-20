@@ -699,37 +699,72 @@ local function main()
 
     -- Replace the cmux process with the offline executable fixture CLI and
     -- discovery with fixed sessions; the real target module and confirm UI run.
+    local fixture_ws = "11111111-aaaa-4aaa-8aaa-000000000000"
+    local fixture_self = "aaaa0001-0000-4000-8000-000000000000"
+    local fixture_pane1 = "pane_20000000000040008000000000000001"
+    local fixture_pane2 = "pane_20000000000040008000000000000002"
+    local fixture_screen = "screen_10000000000040008000000000000001"
     local fixture_topology = {
-      caller = { surface_id = "aaaa0001-0000-4000-8000-000000000000",
-        workspace_id = "11111111-aaaa-4aaa-8aaa-000000000000" },
-      active = { surface_id = "aaaa0001-0000-4000-8000-000000000000",
-        workspace_id = "11111111-aaaa-4aaa-8aaa-000000000000" },
+      snapshot = {
+        workspaces = {
+          { id = fixture_ws, index = 0, name = "S2T Test", focused = false,
+            extra = { key = fixture_ws } },
+        },
+        screens = {
+          { id = fixture_screen, workspace_id = fixture_ws, index = 0, focused = false,
+            layout = {
+              active_pane_id = fixture_pane1,
+              zoomed_pane_id = nil,
+              root = {
+                kind = "split",
+                first = { kind = "leaf", pane_id = fixture_pane1,
+                  tab_ids = { "tab_claude" }, active_tab_id = "tab_claude" },
+                second = { kind = "leaf", pane_id = fixture_pane2,
+                  tab_ids = { "tab_codex" }, active_tab_id = "tab_codex" },
+              },
+            } },
+        },
+        panes = {
+          { id = fixture_pane1, screen_id = fixture_screen, focused = false, zoomed = false },
+          { id = fixture_pane2, screen_id = fixture_screen, focused = false, zoomed = false },
+        },
+        tabs = {
+          { id = "tab_claude", index = 0, pane_id = fixture_pane1,
+            content_id = cand_claude.surface_id, content_kind = "terminal",
+            name = "Claude Code", focused = true },
+          { id = "tab_codex", index = 0, pane_id = fixture_pane2,
+            content_id = cand_codex.surface_id, content_kind = "terminal",
+            name = "Codex", focused = true },
+        },
+        terminals = {
+          { id = cand_claude.surface_id, tab_id = "tab_claude", title = "Claude Code" },
+          { id = cand_codex.surface_id, tab_id = "tab_codex", title = "Codex" },
+        },
+      },
+      identify = {
+        caller = {
+          terminal_id = fixture_self,
+          pane = fixture_pane1,
+          screen = fixture_screen,
+          tab = "tab_claude",
+          workspace = fixture_ws,
+        },
+      },
       windows = {
         {
-          id = "10000000-0000-4000-8000-000000000001",
-          index = 0, visible = true, active = true,
-          selected_workspace_id = "11111111-aaaa-4aaa-8aaa-000000000000",
-          workspaces = {
-            {
-              id = "11111111-aaaa-4aaa-8aaa-000000000000",
-              title = "S2T Test", index = 0, selected = true, active = true,
-              panes = {
-                {
-                  id = "20000000-0000-4000-8000-000000000001", index = 0, focused = true,
-                  surfaces = {
-                    { id = cand_claude.surface_id, type = "terminal", title = "Claude Code",
-                      selected_in_pane = true, selected = true, index = 0 },
-                    { id = cand_codex.surface_id, type = "terminal", title = "Codex",
-                      selected_in_pane = true, selected = true, index = 1 },
-                  },
-                },
-              },
-            },
-          },
+          id = "win-1", key_window = true, visible = true, workspace = fixture_ws,
+          focused_pane = fixture_pane1, workspaces = { fixture_ws },
         },
       },
     }
-    vim.env.S2T_CMUX_FIXTURE_TOPOLOGY = vim.json.encode(fixture_topology)
+    vim.env.S2T_CMUX_FIXTURE_TOPOLOGY = vim.json.encode(fixture_topology.snapshot)
+    vim.env.S2T_CMUX_FIXTURE_IDENTIFY = vim.json.encode(fixture_topology.identify)
+    vim.env.S2T_CMUX_FIXTURE_WINDOW_LIST = vim.json.encode(fixture_topology.windows)
+    vim.env.S2T_CMUX_FIXTURE_SNAPSHOT_EXIT = ""
+    vim.env.S2T_CMUX_FIXTURE_IDENTIFY_EXIT = ""
+    vim.env.S2T_CMUX_FIXTURE_WINDOW_LIST_EXIT = ""
+    vim.env.S2T_CMUX_FIXTURE_WORKSPACE_LIST_EXIT = ""
+    vim.env.S2T_CMUX_FIXTURE_FLASH_RAN_FALSE = nil
     vim.env.S2T_CMUX_FIXTURE_FLASH_FAIL = nil
     vim.env.S2T_CMUX_FIXTURE_LOG = support.root .. "/scenario-a-cmux.log"
     vim.fn.delete(vim.env.S2T_CMUX_FIXTURE_LOG)

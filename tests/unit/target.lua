@@ -10,114 +10,118 @@ local ids = {
   unselected = "dddd0003-0000-4000-8000-000000000007",
 }
 
-local function topology(opts)
+local WS = "ws_11111111aaaa4aaa8aaa000000000001"
+local WS_HIDDEN = "ws_33333333bbbb4bbb8bbb000000000002"
+local WS_OTHER = "ws_44444444cccc4ccc8ccc000000000003"
+local LEGACY_WS = "11111111-aaaa-4aaa-8aaa-000000000001"
+
+local PANE1 = "pane_20000000000040008000000000000001"
+local PANE2 = "pane_20000000000040008000000000000002"
+local PANE3 = "pane_20000000000040008000000000000003"
+local PANE4 = "pane_20000000000040008000000000000004"
+local PANE5 = "pane_20000000000040008000000000000005"
+local SCREEN1 = "screen_10000000000040008000000000000001"
+local SCREEN_HIDDEN = "screen_10000000000040008000000000000002"
+local SCREEN_OTHER = "screen_10000000000040008000000000000003"
+
+local function leaf(pane_id, tab_ids, active_tab_id)
+  return { kind = "leaf", pane_id = pane_id, tab_ids = tab_ids, active_tab_id = active_tab_id }
+end
+
+local function snapshot_topology(opts)
   opts = opts or {}
-  local function surf(id, title, selected_in_pane)
-    return {
-      id = id,
-      type = "terminal",
-      title = title,
-      selected_in_pane = selected_in_pane ~= false,
-      selected = selected_in_pane ~= false,
-      focused = false,
-      active = false,
-      here = false,
-      url = vim.NIL,
-    }
-  end
   return {
-    caller = { surface_id = ids.self, workspace_id = "11111111-aaaa-4aaa-8aaa-000000000001" },
-    active = { surface_id = ids.self, workspace_id = "11111111-aaaa-4aaa-8aaa-000000000001" },
-    windows = {
-      {
-        id = "10000000-0000-4000-8000-000000000001",
-        index = 0,
-        visible = true,
-        active = true,
-        selected_workspace_id = "11111111-aaaa-4aaa-8aaa-000000000001",
-        workspaces = {
-          {
-            id = "11111111-aaaa-4aaa-8aaa-000000000001",
-            title = opts.workspace_title or "S2T.nvim",
-            index = 0,
-            selected = true,
-            active = true,
-            panes = {
-              {
-                id = "20000000-0000-4000-8000-000000000001",
-                index = 0,
-                focused = true,
-                surfaces = {
-                  surf(ids.self, "Neovim", true),
-                  { id = ids.browser, type = "browser", title = "Docs", selected_in_pane = true,
-                    selected = true, focused = false, active = false, here = false,
-                    index = 1, url = "https://example.test" },
-                },
-              },
-              {
-                id = "20000000-0000-4000-8000-000000000002",
-                index = 1,
-                focused = false,
-                surfaces = {
-                  surf(ids.claude1, "Claude Code", true),
-                  surf(ids.unselected, "Other tab", false),
-                },
-              },
-              {
-                id = "20000000-0000-4000-8000-000000000003",
-                index = 2,
-                focused = false,
-                surfaces = {
-                  surf(ids.claude2, "Claude Code", true),
-                },
-              },
-            },
-          },
-          {
-            id = "33333333-bbbb-4bbb-8bbb-000000000002",
-            title = "Hidden Workspace",
-            index = 1,
-            selected = false,
-            active = false,
-            panes = {
-              {
-                id = "20000000-0000-4000-8000-000000000004",
-                index = 0,
-                focused = false,
-                surfaces = {
-                  surf(ids.hidden, "Codex", true),
-                },
-              },
-            },
-          },
-        },
-      },
-      {
-        id = "10000000-0000-4000-8000-000000000002",
-        index = 1,
-        visible = true,
-        active = false,
-        selected_workspace_id = "44444444-cccc-4ccc-8ccc-000000000003",
-        workspaces = {
-          {
-            id = "44444444-cccc-4ccc-8ccc-000000000003",
-            title = "Other Window",
-            index = 0,
-            selected = true,
-            active = false,
-            panes = {
-              {
-                id = "20000000-0000-4000-8000-000000000005",
-                index = 0,
-                surfaces = {
-                  surf(ids.inactive, "Codex", true),
-                },
-              },
-            },
-          },
-        },
-      },
+    workspaces = {
+      -- Snapshot focused flags are intentionally stale (window list decides).
+      { id = WS, index = 0, name = opts.workspace_title or "S2T.nvim", focused = false,
+        extra = { key = LEGACY_WS } },
+      { id = WS_HIDDEN, index = 1, name = "Hidden Workspace", focused = true,
+        extra = { key = "33333333-bbbb-4bbb-8bbb-000000000002" } },
+      { id = WS_OTHER, index = 0, name = "Other Window", focused = false,
+        extra = { key = "44444444-cccc-4ccc-8ccc-000000000003" } },
     },
+    screens = {
+      { id = SCREEN1, workspace_id = WS, index = 0, focused = false,
+        layout = {
+          active_pane_id = PANE1,
+          zoomed_pane_id = nil,
+          root = {
+            kind = "split",
+            first = leaf(PANE1, { "tab_self", "tab_browser" }, "tab_self"),
+            second = {
+              kind = "split",
+              first = leaf(PANE2, { "tab_claude1", "tab_unselected" }, "tab_claude1"),
+              second = leaf(PANE3, { "tab_claude2" }, "tab_claude2"),
+            },
+          },
+        } },
+      { id = SCREEN_HIDDEN, workspace_id = WS_HIDDEN, index = 0, focused = true,
+        layout = { active_pane_id = PANE4, zoomed_pane_id = nil,
+          root = leaf(PANE4, { "tab_hidden" }, "tab_hidden") } },
+      { id = SCREEN_OTHER, workspace_id = WS_OTHER, index = 0, focused = false,
+        layout = { active_pane_id = PANE5, zoomed_pane_id = nil,
+          root = leaf(PANE5, { "tab_inactive" }, "tab_inactive") } },
+    },
+    panes = {
+      { id = PANE1, screen_id = SCREEN1, focused = false, zoomed = false },
+      { id = PANE2, screen_id = SCREEN1, focused = false, zoomed = false },
+      { id = PANE3, screen_id = SCREEN1, focused = false, zoomed = false },
+      { id = PANE4, screen_id = SCREEN_HIDDEN, focused = false, zoomed = false },
+      { id = PANE5, screen_id = SCREEN_OTHER, focused = false, zoomed = false },
+    },
+    tabs = {
+      { id = "tab_self", index = 0, pane_id = PANE1, content_id = ids.self,
+        content_kind = "terminal", name = "Neovim", focused = true },
+      { id = "tab_browser", index = 0, pane_id = PANE1, content_id = ids.browser,
+        content_kind = "conversation", name = "Docs", focused = false },
+      { id = "tab_claude1", index = 0, pane_id = PANE2, content_id = ids.claude1,
+        content_kind = "terminal", name = "Claude Code", focused = true },
+      { id = "tab_unselected", index = 1, pane_id = PANE2, content_id = ids.unselected,
+        content_kind = "terminal", name = "Other tab", focused = false },
+      { id = "tab_claude2", index = 0, pane_id = PANE3, content_id = ids.claude2,
+        content_kind = "terminal", name = "Claude Code", focused = true },
+      { id = "tab_hidden", index = 0, pane_id = PANE4, content_id = ids.hidden,
+        content_kind = "terminal", name = "Codex", focused = true },
+      { id = "tab_inactive", index = 0, pane_id = PANE5, content_id = ids.inactive,
+        content_kind = "terminal", name = "Codex", focused = true },
+    },
+    terminals = {
+      { id = ids.self, tab_id = "tab_self", title = "Neovim" },
+      { id = ids.claude1, tab_id = "tab_claude1", title = "Claude Code" },
+      { id = ids.unselected, tab_id = "tab_unselected", title = "Other tab" },
+      { id = ids.claude2, tab_id = "tab_claude2", title = "Claude Code" },
+      { id = ids.hidden, tab_id = "tab_hidden", title = "Codex" },
+      { id = ids.inactive, tab_id = "tab_inactive", title = "Codex" },
+    },
+  }
+end
+
+local function identify_topology()
+  return {
+    caller = {
+      terminal_id = ids.self,
+      pane = PANE1,
+      screen = SCREEN1,
+      tab = "tab_self",
+      workspace = WS,
+    },
+  }
+end
+
+local function window_list_topology()
+  return {
+    { id = "win-1", key_window = true, visible = true, workspace = WS,
+      focused_pane = PANE1, workspaces = { WS, WS_HIDDEN } },
+    { id = "win-2", key_window = false, visible = true, workspace = WS_OTHER,
+      focused_pane = PANE5, workspaces = { WS_OTHER } },
+  }
+end
+
+local function topology(opts)
+  return {
+    snapshot = snapshot_topology(opts),
+    identify = identify_topology(),
+    windows = window_list_topology(),
   }
 end
 
@@ -164,7 +168,11 @@ support.eq(bad_json, nil, "invalid json rejected")
 support.eq(bad_err, "invalid_json", "invalid json error")
 
 local dup = topology()
-dup.windows[1].workspaces[1].panes[3].surfaces[1].id = "cccc0001-ffff-4fff-8fff-000000000099"
+for _, tab in ipairs(dup.snapshot.tabs) do
+  if tab.id == "tab_claude2" then
+    tab.content_id = "cccc0001-ffff-4fff-8fff-000000000099"
+  end
+end
 local dup_parsed, dup_err = cmux.parse_topology(dup)
 support.eq(dup_parsed, nil, "duplicate short id rejected")
 support.eq(dup_err, "duplicate_short_id", "duplicate short id error")
@@ -256,11 +264,10 @@ support.eq(#cfg_all_res.candidates, 4, "output.target_scope=all config disables 
 support.configure({ output = { target_scope = "context" } })
 
 local fallback_topo = topology()
-fallback_topo.caller = { surface_id = ids.self }
-fallback_topo.active = { surface_id = ids.self }
+fallback_topo.identify = { caller = { terminal_id = ids.self } }
 local fallback_parsed = assert(cmux.parse_topology(fallback_topo))
-support.eq(fallback_parsed.caller_workspace_id, "11111111-aaaa-4aaa-8aaa-000000000001",
-  "caller workspace derived from caller surface when topology omits workspace id")
+support.eq(fallback_parsed.caller_workspace_id, WS,
+  "caller workspace derived from caller surface when identify omits workspace id")
 
 local function candidate_for(surface_id)
   local res = await(function(cb)
@@ -336,8 +343,13 @@ support.eq(hidden_res.visible, false, "hidden not visible")
 -- Moved target: same surface UUID now lives in another workspace.
 local bound_before_move = target.get(tab)
 local moved = topology()
-moved.windows[1].workspaces[2].panes[1].surfaces[1].id = "dddd0009-0000-4000-8000-000000000009"
-moved.windows[1].workspaces[1].panes[3].surfaces[1].id = c3.surface_id
+for _, tab in ipairs(moved.snapshot.tabs) do
+  if tab.id == "tab_hidden" then
+    tab.content_id = "dddd0009-0000-4000-8000-000000000009"
+  elseif tab.id == "tab_claude2" then
+    tab.content_id = c3.surface_id
+  end
+end
 local moved_res = await(function(cb)
   target.refresh(tab, { parsed = assert(cmux.parse_topology(moved)) }, cb)
 end)
@@ -349,7 +361,11 @@ support.eq(after_move.version, bound_before_move.version, "binding version uncha
 
 -- Missing target stays unchanged.
 local missing_topology = topology()
-table.remove(missing_topology.windows[1].workspaces[2].panes[1].surfaces, 1)
+for i = #missing_topology.snapshot.tabs, 1, -1 do
+  if missing_topology.snapshot.tabs[i].id == "tab_hidden" then
+    table.remove(missing_topology.snapshot.tabs, i)
+  end
+end
 local missing_res = await(function(cb)
   target.refresh(tab, { parsed = assert(cmux.parse_topology(missing_topology)) }, cb)
 end)
@@ -376,9 +392,18 @@ support.eq(target.get(tab).surface_id, before_err.surface_id, "duplicate did not
 -- Fixture CLI: socket refused, preview flash, flash failure, hidden no flash.
 local fixture_cli = vim.fn.fnamemodify("tests/fixtures/cmux.lua", ":p")
 local log_path = support.root .. "/cmux-cli.log"
+local function set_fixture(wrapper)
+  wrapper = wrapper or topology()
+  vim.env.S2T_CMUX_FIXTURE_TOPOLOGY = vim.json.encode(wrapper.snapshot)
+  vim.env.S2T_CMUX_FIXTURE_IDENTIFY = vim.json.encode(wrapper.identify)
+  vim.env.S2T_CMUX_FIXTURE_WINDOW_LIST = vim.json.encode(wrapper.windows)
+end
 vim.env.S2T_CMUX_FIXTURE_LOG = log_path
-vim.env.S2T_CMUX_FIXTURE_TOPOLOGY = vim.json.encode(topology())
-vim.env.S2T_CMUX_FIXTURE_TREE_EXIT = ""
+set_fixture()
+vim.env.S2T_CMUX_FIXTURE_SNAPSHOT_EXIT = ""
+vim.env.S2T_CMUX_FIXTURE_IDENTIFY_EXIT = ""
+vim.env.S2T_CMUX_FIXTURE_WINDOW_LIST_EXIT = ""
+vim.env.S2T_CMUX_FIXTURE_WORKSPACE_LIST_EXIT = ""
 vim.env.S2T_CMUX_FIXTURE_FLASH_FAIL = ""
 local function reset_log() vim.fn.delete(log_path) end
 local function read_log()
@@ -389,13 +414,13 @@ local function read_log()
   return out
 end
 
-vim.env.S2T_CMUX_FIXTURE_TREE_EXIT = "7"
+vim.env.S2T_CMUX_FIXTURE_SNAPSHOT_EXIT = "7"
 local refused_res = await(function(cb)
   target.refresh(tab, { force = true, cli = fixture_cli }, cb)
 end, 5000)
 support.eq(refused_res.status, "error", "socket refused status error")
 support.eq(refused_res.reason, "socket_refused", "socket refused reason")
-vim.env.S2T_CMUX_FIXTURE_TREE_EXIT = ""
+vim.env.S2T_CMUX_FIXTURE_SNAPSHOT_EXIT = ""
 
 reset_log()
 local preview_result = await(function(cb)
@@ -405,20 +430,23 @@ support.eq(preview_result.status, "ok", "preview visible ok")
 support.eq(preview_result.visible, true, "preview visible")
 support.eq(preview_result.flashed, true, "preview flashed")
 local calls = read_log()
-local saw_tree, saw_flash = false, false
+local saw_snapshot, saw_flash = false, false
 for _, call in ipairs(calls) do
-  if call.args[1] == "--json" then saw_tree = true end
-  if call.args[1] == "trigger-flash" then
+  local joined = table.concat(call.args, " ")
+  if joined:find("session current snapshot", 1, true) then saw_snapshot = true end
+  if joined:find("action run triggerFlash", 1, true) then
     saw_flash = true
-    local joined = table.concat(call.args, " ")
-    support.truthy(joined:find(c1.workspace_id, 1, true) and joined:find(c1.surface_id, 1, true),
-      "flash targets bound workspace/surface UUIDs")
+    support.truthy(joined:find(c1.pane_id, 1, true) ~= nil,
+      "flash targets bound pane id")
   end
-  support.truthy(call.args[1] ~= "focus-window" and call.args[1] ~= "select-workspace"
-    and call.args[1] ~= "focus-pane" and call.args[1] ~= "focus-surface",
-    "no focus-changing cmux command")
+  support.truthy(not joined:find("tree", 1, true)
+    and not joined:find("trigger-flash", 1, true)
+    and not joined:find("id-format", 1, true)
+    and not joined:find("focus-", 1, true)
+    and not joined:find("select-workspace", 1, true),
+    "no legacy or focus-changing cmux command")
 end
-support.truthy(saw_tree and saw_flash, "fixture saw tree and trigger-flash")
+support.truthy(saw_snapshot and saw_flash, "fixture saw snapshot and targeted flash")
 
 reset_log()
 vim.env.S2T_CMUX_FIXTURE_FLASH_FAIL = "1"
@@ -436,7 +464,10 @@ end, 5000)
 support.eq(hidden_preview.status, "hidden", "hidden preview status")
 support.eq(hidden_preview.flashed, false, "hidden target not flashed")
 for _, call in ipairs(read_log()) do
-  support.truthy(call.args[1] ~= "trigger-flash", "hidden target produced no flash command")
+  local joined = table.concat(call.args, " ")
+  support.truthy(not joined:find("triggerFlash", 1, true)
+    and not joined:find("trigger-flash", 1, true),
+    "hidden target produced no flash command")
 end
 
 -- 5. Disabled config never invokes cmux CLI.

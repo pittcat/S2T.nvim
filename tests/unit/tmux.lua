@@ -448,23 +448,40 @@ support.eq(rev_server.status, "identity_changed", "server generation revalidate 
 
 -- 7. Mixed cmux + tmux nested dedupe: same receiving session appears once and prefers tmux.
 local cmux = require("s2t.output.cmux")
-local shared_topology = {
-  caller = { surface_id = "self-surface", workspace_id = "ws-shared" },
-  windows = { {
-    id = "win-1", index = 0, visible = true, active = true,
-    workspaces = { {
-      id = "ws-shared", title = "Work", index = 0, selected = true, active = true,
-      panes = { {
-        id = "pane-1", index = 0, focused = true,
-        surfaces = {
-          { id = "self-surface", type = "terminal", title = "Neovim", selected_in_pane = true,
-            selected = true, focused = false, active = false, here = false },
-          { id = "cmux-shared", type = "terminal", title = "outer", selected_in_pane = true,
-            selected = true, focused = false, active = false, here = false },
-        },
+local shared_snapshot = {
+  workspaces = {
+    { id = "ws-shared", index = 0, name = "Work", focused = false, extra = { key = "ws-shared" } },
+  },
+  screens = {
+    { id = "screen-shared", workspace_id = "ws-shared", index = 0, focused = false,
+      layout = {
+        active_pane_id = "pane-1",
+        zoomed_pane_id = nil,
+        root = { kind = "leaf", pane_id = "pane-1", tab_ids = { "tab-self", "tab-cmux" },
+          active_tab_id = "tab-self" },
       } },
-    } },
-  } },
+  },
+  panes = {
+    { id = "pane-1", screen_id = "screen-shared", focused = false, zoomed = false },
+  },
+  tabs = {
+    { id = "tab-self", index = 0, pane_id = "pane-1", content_id = "self-surface",
+      content_kind = "terminal", name = "Neovim", focused = true },
+    { id = "tab-cmux", index = 1, pane_id = "pane-1", content_id = "cmux-shared",
+      content_kind = "terminal", name = "outer", focused = false },
+  },
+  terminals = {
+    { id = "self-surface", tab_id = "tab-self", title = "Neovim" },
+    { id = "cmux-shared", tab_id = "tab-cmux", title = "outer" },
+  },
+}
+local shared_topology = {
+  snapshot = shared_snapshot,
+  identify = { caller = { terminal_id = "self-surface", workspace = "ws-shared" } },
+  windows = {
+    { id = "win-1", key_window = true, visible = true, workspace = "ws-shared",
+      focused_pane = "pane-1", workspaces = { "ws-shared" } },
+  },
 }
 local parsed_shared = assert(cmux.parse_topology(shared_topology))
 support.configure({

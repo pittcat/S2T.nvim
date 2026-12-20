@@ -18,7 +18,7 @@ local function main()
   local log_path = support.root .. "/e2e-cmux-cli.log"
   vim.fn.delete(log_path)
   vim.env.S2T_CMUX_FIXTURE_LOG = log_path
-  vim.env.S2T_CMUX_FIXTURE_TOPOLOGY = '{"windows":[],"caller":{},"active":{}}'
+  vim.env.S2T_CMUX_FIXTURE_TOPOLOGY = '{"workspaces":[],"screens":[],"panes":[],"tabs":[],"terminals":[]}'
 
   -- Fixed transcription sample used by the offline voice-path simulation.
   local SAMPLE = "S2T 离线固定样本 4827\\n第二行"
@@ -207,33 +207,72 @@ local function main()
     local target = require("s2t.core.target")
     target.reset()
     local topology = {
-      caller = { surface_id = "aaaa0001-0000-4000-8000-000000000001", workspace_id = "11111111-0000-4000-8000-000000000001" },
-      active = { surface_id = "aaaa0001-0000-4000-8000-000000000001", workspace_id = "11111111-0000-4000-8000-000000000001" },
+      snapshot = {
+        workspaces = {
+          { id = "ws_11111111000040008000000000000001", index = 0, name = "E2E Dedicated",
+            focused = false, extra = { key = "11111111-0000-4000-8000-000000000001" } },
+        },
+        screens = {
+          { id = "screen_10000000000040008000000000000001",
+            workspace_id = "ws_11111111000040008000000000000001", index = 0, focused = false,
+            layout = {
+              active_pane_id = "pane_20000000000040008000000000000001",
+              zoomed_pane_id = nil,
+              root = {
+                kind = "split",
+                first = { kind = "leaf", pane_id = "pane_20000000000040008000000000000001",
+                  tab_ids = { "tab_claude" }, active_tab_id = "tab_claude" },
+                second = { kind = "leaf", pane_id = "pane_20000000000040008000000000000002",
+                  tab_ids = { "tab_codex" }, active_tab_id = "tab_codex" },
+              },
+            } },
+        },
+        panes = {
+          { id = "pane_20000000000040008000000000000001", screen_id = "screen_10000000000040008000000000000001",
+            focused = false, zoomed = false },
+          { id = "pane_20000000000040008000000000000002", screen_id = "screen_10000000000040008000000000000001",
+            focused = false, zoomed = false },
+        },
+        tabs = {
+          { id = "tab_claude", index = 0, pane_id = "pane_20000000000040008000000000000001",
+            content_id = "cccc0001-0000-4000-8000-000000000002",
+            content_kind = "terminal", name = "Claude Code", focused = true },
+          { id = "tab_codex", index = 0, pane_id = "pane_20000000000040008000000000000002",
+            content_id = "dddd0001-0000-4000-8000-000000000003",
+            content_kind = "terminal", name = "Codex", focused = true },
+        },
+        terminals = {
+          { id = "cccc0001-0000-4000-8000-000000000002", tab_id = "tab_claude", title = "Claude Code" },
+          { id = "dddd0001-0000-4000-8000-000000000003", tab_id = "tab_codex", title = "Codex" },
+        },
+      },
+      identify = {
+        caller = {
+          terminal_id = "aaaa0001-0000-4000-8000-000000000001",
+          pane = "pane_20000000000040008000000000000001",
+          screen = "screen_10000000000040008000000000000001",
+          tab = "tab_claude",
+          workspace = "ws_11111111000040008000000000000001",
+        },
+      },
       windows = {
         {
-          id = "10000000-0000-4000-8000-000000000001",
-          index = 0, visible = true, active = true,
-          selected_workspace_id = "11111111-0000-4000-8000-000000000001",
-          workspaces = {
-            {
-              id = "11111111-0000-4000-8000-000000000001",
-              title = "E2E Dedicated", index = 0, selected = true, active = true,
-              panes = {
-                {
-                  id = "20000000-0000-4000-8000-000000000001", index = 0, focused = true,
-                  surfaces = {
-                    { id = "aaaa0001-0000-4000-8000-000000000001", type = "terminal", title = "Neovim", selected_in_pane = true, index = 0 },
-                    { id = "cccc0001-0000-4000-8000-000000000002", type = "terminal", title = "Claude Code", selected_in_pane = true, index = 1 },
-                    { id = "dddd0001-0000-4000-8000-000000000003", type = "terminal", title = "Codex", selected_in_pane = true, index = 2 },
-                  },
-                },
-              },
-            },
-          },
+          id = "win-1", key_window = true, visible = true,
+          workspace = "ws_11111111000040008000000000000001",
+          focused_pane = "pane_20000000000040008000000000000001",
+          workspaces = { "ws_11111111000040008000000000000001" },
         },
       },
     }
-    vim.env.S2T_CMUX_FIXTURE_TOPOLOGY = vim.json.encode(topology)
+    vim.env.S2T_CMUX_FIXTURE_TOPOLOGY = vim.json.encode(topology.snapshot)
+    vim.env.S2T_CMUX_FIXTURE_IDENTIFY = vim.json.encode(topology.identify)
+    vim.env.S2T_CMUX_FIXTURE_WINDOW_LIST = vim.json.encode(topology.windows)
+    vim.env.S2T_CMUX_FIXTURE_SNAPSHOT_EXIT = ""
+    vim.env.S2T_CMUX_FIXTURE_IDENTIFY_EXIT = ""
+    vim.env.S2T_CMUX_FIXTURE_WINDOW_LIST_EXIT = ""
+    vim.env.S2T_CMUX_FIXTURE_WORKSPACE_LIST_EXIT = ""
+    vim.env.S2T_CMUX_FIXTURE_FLASH_FAIL = nil
+    vim.env.S2T_CMUX_FIXTURE_FLASH_RAN_FALSE = nil
     local session_list = {
       { agent = "claude", surface_id = "cccc0001-0000-4000-8000-000000000002", session_id = "sess-e2e-claude", status = "idle" },
       { agent = "codex", surface_id = "dddd0001-0000-4000-8000-000000000003", session_id = "pid:222", status = "unknown" },
@@ -260,12 +299,21 @@ local function main()
     support.wait(function() return preview_done end, 3000)
     support.eq(preview_res.flashed, true, "offline fixture preview flash")
     local cmux_log = support.read_file(log_path) or ""
+    local saw_snapshot, saw_flash = false, false
     for line in cmux_log:gmatch("[^\n]+") do
       local call = vim.json.decode(line)
-      support.truthy(call.args[1] ~= "focus-window" and call.args[1] ~= "select-workspace"
-        and call.args[1] ~= "focus-pane" and call.args[1] ~= "focus-surface",
-        "offline fixture used no focus-changing command")
+      local joined = table.concat(call.args or {}, " ")
+      if joined:find("session current snapshot", 1, true) then saw_snapshot = true end
+      if joined:find("action run triggerFlash", 1, true) then saw_flash = true end
+      support.truthy(not joined:find("tree", 1, true)
+        and not joined:find("trigger-flash", 1, true)
+        and not joined:find("id-format", 1, true)
+        and not joined:find("focus-", 1, true)
+        and not joined:find("select-workspace", 1, true),
+        "offline fixture used only cmux 2.x read/flash commands")
     end
+    support.truthy(saw_snapshot, "offline e2e used snapshot topology command")
+    support.truthy(saw_flash, "offline e2e used targeted triggerFlash action")
     local claude_mod = require("s2t.output.claude")
     local codex_mod = require("s2t.output.codex")
     support.eq(claude_mod.supported, true, "Claude in-session plugin receiver enabled")

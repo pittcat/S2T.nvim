@@ -2,8 +2,6 @@ local log = require("s2t.util.log")
 
 local M = {}
 
-local uv = vim.uv or vim.loop
-
 local default_timeout_ms = 5000
 
 local function cmux_config(opts)
@@ -67,50 +65,6 @@ local function short_id_from(surface_id)
   return compact
 end
 
-local function has_surface_selected(surface)
-  if surface.selected_in_pane ~= nil then
-    return surface.selected_in_pane == true
-  end
-  return surface.selected == true
-end
-
-local function visibility(w, ws, surface)
-  if w.visible == false then
-    return false, "window_hidden"
-  end
-  if w.active ~= true then
-    return false, "window_inactive"
-  end
-  local ws_selected = ws.selected
-  if ws_selected == nil then
-    ws_selected = ws.active
-  end
-  if ws_selected ~= true then
-    return false, "workspace_hidden"
-  end
-  if not has_surface_selected(surface) then
-    return false, "surface_hidden"
-  end
-  return true, nil
-end
-
-local function snapshot_visibility(ws, screen, pane, tab, layout)
-  if ws.focused ~= true then
-    return false, "workspace_hidden"
-  end
-  if screen.focused ~= true then
-    return false, "screen_hidden"
-  end
-  local zoomed = type(layout) == "table" and layout.zoomed_pane_id or nil
-  if nonempty(zoomed) and zoomed ~= pane.id then
-    return false, "pane_hidden"
-  end
-  if tab.focused ~= true then
-    return false, "surface_hidden"
-  end
-  return true, nil
-end
-
 function M.format_label(target)
   local ws = target.workspace_title
   if type(ws) ~= "string" or ws == "" then
@@ -140,6 +94,70 @@ function M.hidden_reason_text(reason)
   return map[reason] or tostring(reason or "未知原因")
 end
 
+local function decode_json(value)
+  if value == nil then
+    return nil, nil
+  end
+  if type(value) == "table" then
+    return value, nil
+  end
+  if type(value) == "string" then
+    if value == "" then
+      return nil, nil
+    end
+    local ok, decoded = pcall(vim.json.decode, value)
+    if not ok or type(decoded) ~= "table" then
+      return nil, "invalid_json"
+    end
+    return decoded, nil
+  end
+  return nil, "invalid_topology"
+end
+
+local function normalize_inputs(input, opts)
+  local data, derr = decode_json(input)
+  if not data then
+    return nil, nil, derr or "invalid_topology"
+  end
+  opts = type(opts) == "table" and opts or {}
+  local inputs = {
+    identify = opts.identify,
+    windows = opts.windows,
+    workspaces = opts.workspaces,
+  }
+  local snapshot = data
+  if data.snapshot ~= nil then
+    if inputs.identify == nil then
+      inputs.identify = data.identify
+    end
+    if inputs.windows == nil then
+      inputs.windows = data.windows
+    end
+    if inputs.workspaces == nil then
+      inputs.workspaces = data.workspaces
+    end
+    snapshot = data.snapshot
+  end
+  local snapshot_data, snapshot_err = decode_json(snapshot)
+  if type(snapshot_data) ~= "table" then
+    return nil, nil, snapshot_err or "invalid_topology"
+  end
+  local function optional(value)
+    if value == nil or value == "" then
+      return nil
+    end
+    local decoded = decode_json(value)
+    if type(decoded) == "table" then
+      return decoded
+    end
+    return nil
+  end
+  inputs.identify = optional(inputs.identify)
+  inputs.windows = optional(inputs.windows)
+  inputs.workspaces = optional(inputs.workspaces)
+  return snapshot_data, inputs, nil
+end
+
 local function add_entry(state, entry)
   local surface_id = entry.surface_id
   if state.seen_surface[surface_id] then
@@ -163,178 +181,328 @@ local function add_entry(state, entry)
   return entry, nil
 end
 
-local function parse_legacy_topology(data)
-  local state = {
-    targets = {},
-    by_surface = {},
-    seen_surface = {},
-    seen_short = {},
-    seen_order = {},
-  }
-
-  for wi, w in ipairs(data.windows) do
-    if type(w) == "table" and type(w.workspaces) == "table" then
-      for wsi, ws in ipairs(w.workspaces) do
-        if type(ws) == "table" and type(ws.panes) == "table" then
-          for pi, pane in ipairs(ws.panes) do
-            if type(pane) == "table" and type(pane.surfaces) == "table" then
-              for si, surface in ipairs(pane.surfaces) do
-                if type(surface) == "table" and type(surface.id) == "string" and surface.id ~= "" then
-                  local visible, reason = visibility(w, ws, surface)
-                  local workspace_id = type(ws.id) == "string" and ws.id
-                    or ("workspace-index-" .. tostring(wsi))
-                  local workspace_title = type(ws.title) == "string" and ws.title or ""
-                  local surface_title = type(surface.title) == "string" and surface.title or ""
-                  local entry = {
-                    surface_id = surface.id,
-                    workspace_id = workspace_id,
-                    window_id = type(w.id) == "string" and w.id or nil,
-                    pane_id = type(pane.id) == "string" and pane.id
-                      or (type(surface.pane_id) == "string" and surface.pane_id or nil),
-                    surface_title = surface_title,
-                    workspace_title = workspace_title,
-                    surface_type = type(surface.type) == "string" and surface.type or "terminal",
-                    visible = visible,
-                    hidden_reason = reason,
-                    visible_reason = reason,
-                    available = visible and surface.type ~= "browser",
-                    selected = surface.selected == true,
-                    selected_in_pane = surface.selected_in_pane == true,
-                    focused = surface.focused == true,
-                    active = surface.active == true,
-                    here = surface.here == true,
-                    window_index = w.index or wi,
-                    workspace_index = ws.index or wsi,
-                    pane_index = pane.index or pi,
-                    surface_index = surface.index or si,
-                    index_in_pane = surface.index_in_pane or si,
-                    order = { w.index or wi, ws.index or wsi, pane.index or pi,
-                      surface.index or si },
-                  }
-                  local _, err = add_entry(state, entry)
-                  if err then
-                    return nil, err
-                  end
-                end
-              end
-            end
-          end
+-- Collect layout panes in visual order and the active tab of each pane.
+-- cmux 2.x layouts include split nodes (first/second/children), viewport
+-- containers (columns/rows with nested roots) and dock wrappers.
+local function collect_layout(node, order, active_tabs, seen, depth)
+  if type(node) ~= "table" or depth > 64 then
+    return
+  end
+  local pane_id = nonempty(node.pane_id)
+  if pane_id then
+    if not seen[pane_id] then
+      seen[pane_id] = true
+      order[#order + 1] = pane_id
+    end
+    if active_tabs[pane_id] == nil then
+      local active = nonempty(node.active_tab_id)
+      if active then
+        active_tabs[pane_id] = active
+      end
+    end
+    return
+  end
+  collect_layout(node.first, order, active_tabs, seen, depth + 1)
+  collect_layout(node.second, order, active_tabs, seen, depth + 1)
+  if type(node.children) == "table" then
+    for _, child in ipairs(node.children) do
+      collect_layout(child, order, active_tabs, seen, depth + 1)
+    end
+  end
+  for _, key in ipairs({ "columns", "rows", "items" }) do
+    local list = node[key]
+    if type(list) == "table" then
+      for _, child in ipairs(list) do
+        if type(child) == "table" and child.root ~= nil then
+          collect_layout(child.root, order, active_tabs, seen, depth + 1)
+        else
+          collect_layout(child, order, active_tabs, seen, depth + 1)
         end
       end
     end
   end
-
-  local caller = type(data.caller) == "table" and data.caller or {}
-  local active = type(data.active) == "table" and data.active or {}
-  local caller_surface_id = type(caller.surface_id) == "string" and caller.surface_id ~= ""
-    and caller.surface_id or nil
-  if type(active.surface_id) == "string" and active.surface_id ~= "" then
-    caller_surface_id = caller_surface_id or active.surface_id
+  if node.root ~= nil then
+    collect_layout(node.root, order, active_tabs, seen, depth + 1)
   end
-  local caller_workspace_id = nil
-  for _, value in ipairs({ caller.workspace_id, active.workspace_id }) do
-    if type(value) == "string" and value ~= "" then
-      caller_workspace_id = value
+end
+
+local function normalize_windows(inputs, resolve_workspace)
+  local raw_windows = inputs.windows
+  if type(raw_windows) ~= "table" then
+    return nil
+  end
+  local list = raw_windows
+  if #list == 0 and type(raw_windows.windows) == "table" then
+    list = raw_windows.windows
+  end
+  local windows = {}
+  for index, w in ipairs(list) do
+    if type(w) == "table" then
+      local ws_set, ws_list = {}, {}
+      local raw_ws = type(w.workspaces) == "table" and w.workspaces or {}
+      for _, item in ipairs(raw_ws) do
+        local id = resolve_workspace(item)
+          or (type(item) == "string" and item ~= "" and item or nil)
+        if id and not ws_set[id] then
+          ws_set[id] = true
+          ws_list[#ws_list + 1] = id
+        end
+      end
+      local current = resolve_workspace(w.workspace)
+        or (type(w.workspace) == "string" and w.workspace ~= "" and w.workspace or nil)
+      if current and not ws_set[current] then
+        ws_set[current] = true
+        ws_list[#ws_list + 1] = current
+      end
+      windows[#windows + 1] = {
+        id = nonempty(w.id),
+        workspace_id = current,
+        focused_pane_id = nonempty(w.focused_pane),
+        visible = w.visible ~= false,
+        key_window = w.key_window == true,
+        workspace_set = ws_set,
+        workspaces = ws_list,
+        index = index,
+      }
+    end
+  end
+  if #windows == 0 then
+    return nil
+  end
+  return windows
+end
+
+local function find_focused_window_workspace(workspace_list, resolve_workspace)
+  if type(workspace_list) ~= "table" then
+    return nil, false
+  end
+  local list = workspace_list
+  if #list == 0 and type(workspace_list.workspaces) == "table" then
+    list = workspace_list.workspaces
+  end
+  local present = type(workspace_list) == "table"
+  for _, item in ipairs(list) do
+    if type(item) == "table" then
+      present = true
+      if item.focused == true then
+        local id = resolve_workspace(item.id)
+          or (type(item.id) == "string" and item.id ~= "" and item.id or nil)
+        if id then
+          return id, true
+        end
+      end
+    end
+  end
+  return nil, present
+end
+
+local function build_focus(snapshot, inputs, resolve_workspace,
+  panes, screens, screens_by_workspace, pane_screen_id)
+  local windows = normalize_windows(inputs, resolve_workspace)
+  local focus = {
+    source = "snapshot",
+    workspace_id = nil,
+    screen_id = nil,
+    pane_id = nil,
+    key_window = nil,
+    windows = windows,
+  }
+
+  local function pick_window(pred)
+    for _, w in ipairs(windows or {}) do
+      if pred(w) then
+        return w
+      end
+    end
+    return nil
+  end
+
+  if windows then
+    focus.source = "window_list"
+    local key_window = pick_window(function(w) return w.key_window and w.visible end)
+      or pick_window(function(w) return w.visible end)
+      or pick_window(function(w) return w.key_window end)
+      or windows[1]
+    focus.key_window = key_window
+    focus.workspace_id = key_window and key_window.workspace_id or nil
+    focus.pane_id = key_window and key_window.focused_pane_id or nil
+    if focus.pane_id then
+      focus.screen_id = pane_screen_id[focus.pane_id]
+    end
+    if not focus.screen_id and focus.workspace_id then
+      local list = screens_by_workspace[focus.workspace_id] or {}
+      if #list == 1 then
+        focus.screen_id = list[1].id
+      end
+    end
+    return focus
+  end
+
+  local ws_focused, ws_present = find_focused_window_workspace(inputs.workspaces, resolve_workspace)
+  if ws_present then
+    focus.source = "workspace_list"
+    focus.workspace_id = ws_focused
+    if focus.workspace_id then
+      local list = screens_by_workspace[focus.workspace_id] or {}
+      local selected = nil
+      for _, screen in ipairs(list) do
+        if screen.focused == true then
+          selected = screen.id
+          break
+        end
+      end
+      if not selected and #list == 1 then
+        selected = list[1].id
+      end
+      focus.screen_id = selected
+    end
+    return focus
+  end
+
+  for _, ws in ipairs(snapshot.workspaces or {}) do
+    if type(ws) == "table" and ws.focused == true and nonempty(ws.id) then
+      focus.workspace_id = ws.id
       break
     end
   end
-  if caller_workspace_id == nil and caller_surface_id ~= nil then
-    local self_target = state.by_surface[caller_surface_id]
-    local ws = self_target and self_target.workspace_id
-    if type(ws) == "string" and ws ~= "" then
-      caller_workspace_id = ws
+  for _, screen in ipairs(screens) do
+    if type(screen) == "table" and screen.focused == true and nonempty(screen.id) then
+      focus.screen_id = screen.id
+      break
     end
   end
-  return {
-    targets = state.targets,
-    by_surface = state.by_surface,
-    order = state.seen_order,
-    caller_surface_id = caller_surface_id,
-    caller_workspace_id = caller_workspace_id,
-    raw = data,
-  }, nil
+  for _, pane in ipairs(panes) do
+    if type(pane) == "table" and pane.focused == true and nonempty(pane.id) then
+      focus.pane_id = pane.id
+      break
+    end
+  end
+  return focus
 end
 
-local function layout_pane_order(screen, panes)
-  local order = {}
-  local seen = {}
-  local function visit(node)
-    if type(node) ~= "table" then
-      return
-    end
-    if type(node.pane_id) == "string" and node.pane_id ~= "" then
-      if not seen[node.pane_id] then
-        seen[node.pane_id] = true
-        order[#order + 1] = node.pane_id
-      end
-      return
-    end
-    visit(node.first)
-    visit(node.second)
-    if type(node.children) == "table" then
-      for _, child in ipairs(node.children) do
-        visit(child)
-      end
+local function window_for_workspace(windows, ws_id)
+  for _, w in ipairs(windows or {}) do
+    if w.workspace_id == ws_id or w.workspace_set[ws_id] then
+      return w
     end
   end
-  if type(screen) == "table" and type(screen.layout) == "table" then
-    visit(screen.layout.root)
-  end
-  for _, pane in ipairs(panes or {}) do
-    if type(pane) == "table" and type(pane.id) == "string" and not seen[pane.id] then
-      seen[pane.id] = true
-      order[#order + 1] = pane.id
-    end
-  end
-  return order
+  return nil
 end
 
-local function parse_snapshot_topology(data)
-  local state = {
-    targets = {},
-    by_surface = {},
-    seen_surface = {},
-    seen_short = {},
-    seen_order = {},
-  }
-  local workspaces = type(data.workspaces) == "table" and data.workspaces or {}
-  local screens = type(data.screens) == "table" and data.screens or {}
-  local panes = type(data.panes) == "table" and data.panes or {}
-  local tabs = type(data.tabs) == "table" and data.tabs or {}
-  local terminals = type(data.terminals) == "table" and data.terminals or {}
+local function snapshot_visibility(ws, screen, pane, layout, focus, is_selected)
+  if focus.source == "window_list" then
+    local owning = window_for_workspace(focus.windows, ws.id)
+    if owning then
+      if owning.visible == false then
+        return false, "window_hidden"
+      end
+      if owning ~= focus.key_window then
+        return false, "window_inactive"
+      end
+    end
+    if focus.workspace_id == nil or ws.id ~= focus.workspace_id then
+      return false, "workspace_hidden"
+    end
+    if focus.screen_id ~= nil and screen.id ~= focus.screen_id then
+      return false, "screen_hidden"
+    end
+  elseif focus.source == "workspace_list" then
+    if focus.workspace_id == nil or ws.id ~= focus.workspace_id then
+      return false, "workspace_hidden"
+    end
+    if focus.screen_id ~= nil and screen.id ~= focus.screen_id then
+      return false, "screen_hidden"
+    end
+  else
+    if ws.focused ~= true then
+      return false, "workspace_hidden"
+    end
+    if screen.focused ~= true then
+      return false, "screen_hidden"
+    end
+  end
+  local zoomed = type(layout) == "table" and nonempty(layout.zoomed_pane_id) or nil
+  if zoomed and zoomed ~= pane.id then
+    return false, "pane_hidden"
+  end
+  if not is_selected then
+    return false, "surface_hidden"
+  end
+  return true, nil
+end
 
-  local workspace_by_id = {}
+--- Parse a cmux 2.x `session current snapshot` structure (table or JSON
+--- string) together with identify/window-list/workspace-list evidence.
+--- A wrapper `{ snapshot, identify, windows, workspaces }` is also accepted so
+--- callers (and fixtures) can supply the complete 2.x evidence in one value.
+---@param input string|table
+---@param opts table|nil
+---@return table|nil parsed
+---@return string|nil err
+function M.parse_topology(input, opts)
+  local snapshot, inputs, err = normalize_inputs(input, opts)
+  if not snapshot then
+    return nil, err
+  end
+  if type(snapshot.workspaces) ~= "table" then
+    return nil, "invalid_topology"
+  end
+  if type(snapshot.tabs) ~= "table" and type(snapshot.terminals) ~= "table"
+    and type(snapshot.screens) ~= "table" then
+    return nil, "invalid_topology"
+  end
+
+  local workspaces = snapshot.workspaces
+  local screens = type(snapshot.screens) == "table" and snapshot.screens or {}
+  local panes = type(snapshot.panes) == "table" and snapshot.panes or {}
+  local tabs = type(snapshot.tabs) == "table" and snapshot.tabs or {}
+  local terminals = type(snapshot.terminals) == "table" and snapshot.terminals or {}
+
+  local workspace_by_id, workspace_by_key = {}, {}
   for _, ws in ipairs(workspaces) do
-    if type(ws) == "table" and type(ws.id) == "string" and ws.id ~= "" then
+    if type(ws) == "table" and nonempty(ws.id) then
       workspace_by_id[ws.id] = ws
+      if type(ws.extra) == "table" and nonempty(ws.extra.key) then
+        workspace_by_key[ws.extra.key:lower()] = ws.id
+      end
     end
+  end
+  local function resolve_workspace(value)
+    local raw = nonempty(value)
+    if not raw then
+      return nil
+    end
+    if workspace_by_id[raw] then
+      return raw
+    end
+    return workspace_by_key[raw:lower()]
   end
 
   local terminal_by_id = {}
   for _, term in ipairs(terminals) do
-    if type(term) == "table" and type(term.id) == "string" and term.id ~= "" then
+    if type(term) == "table" and nonempty(term.id) then
       terminal_by_id[term.id] = term
     end
   end
 
-  local pane_by_id = {}
-  local panes_by_screen = {}
+  local pane_by_id, panes_by_screen, pane_screen_id = {}, {}, {}
   for _, pane in ipairs(panes) do
-    if type(pane) == "table" and type(pane.id) == "string" and pane.id ~= "" then
+    if type(pane) == "table" and nonempty(pane.id) then
       pane_by_id[pane.id] = pane
       local screen_id = nonempty(pane.screen_id)
       if screen_id then
+        pane_screen_id[pane.id] = screen_id
         panes_by_screen[screen_id] = panes_by_screen[screen_id] or {}
-        table.insert(panes_by_screen[screen_id], pane)
+        panes_by_screen[screen_id][#panes_by_screen[screen_id] + 1] = pane
       end
     end
   end
 
   local tabs_by_pane = {}
   for pos, tab in ipairs(tabs) do
-    if type(tab) == "table" and type(tab.pane_id) == "string" and tab.pane_id ~= "" then
+    if type(tab) == "table" and nonempty(tab.pane_id) then
       tabs_by_pane[tab.pane_id] = tabs_by_pane[tab.pane_id] or {}
-      table.insert(tabs_by_pane[tab.pane_id], { tab = tab, pos = pos })
+      tabs_by_pane[tab.pane_id][#tabs_by_pane[tab.pane_id] + 1] = { tab = tab, pos = pos }
     end
   end
   for _, list in pairs(tabs_by_pane) do
@@ -349,78 +517,135 @@ local function parse_snapshot_topology(data)
   end
 
   local screens_by_workspace = {}
+  for pos, screen in ipairs(screens) do
+    if type(screen) == "table" and nonempty(screen.id) then
+      local workspace_id = resolve_workspace(screen.workspace_id)
+        or (type(screen.workspace_id) == "string" and screen.workspace_id ~= ""
+          and screen.workspace_id or nil)
+      if workspace_id then
+        screens_by_workspace[workspace_id] = screens_by_workspace[workspace_id] or {}
+        screens_by_workspace[workspace_id][#screens_by_workspace[workspace_id] + 1] = {
+          screen = screen,
+          pos = pos,
+        }
+      end
+    end
+  end
+  for _, list in pairs(screens_by_workspace) do
+    table.sort(list, function(a, b)
+      local ai = type(a.screen.index) == "number" and a.screen.index or a.pos
+      local bi = type(b.screen.index) == "number" and b.screen.index or b.pos
+      if ai == bi then
+        return a.pos < b.pos
+      end
+      return ai < bi
+    end)
+  end
+
+  local layout_info = {}
   for _, screen in ipairs(screens) do
-    if type(screen) == "table" and type(screen.workspace_id) == "string"
-      and screen.workspace_id ~= "" then
-      screens_by_workspace[screen.workspace_id] = screens_by_workspace[screen.workspace_id] or {}
-      table.insert(screens_by_workspace[screen.workspace_id], screen)
+    if type(screen) == "table" and nonempty(screen.id) then
+      local layout = type(screen.layout) == "table" and screen.layout or {}
+      local order, active_tabs, seen = {}, {}, {}
+      collect_layout(layout.root, order, active_tabs, seen, 0)
+      for _, pane in ipairs(panes_by_screen[screen.id] or {}) do
+        if nonempty(pane.id) and not seen[pane.id] then
+          seen[pane.id] = true
+          order[#order + 1] = pane.id
+        end
+      end
+      layout_info[screen.id] = {
+        order = order,
+        active_tabs = active_tabs,
+        zoomed_pane_id = nonempty(layout.zoomed_pane_id),
+      }
     end
   end
 
+  local focus = build_focus(snapshot, inputs, resolve_workspace,
+    panes, screens, screens_by_workspace, pane_screen_id)
+
+  local state = {
+    targets = {},
+    by_surface = {},
+    seen_surface = {},
+    seen_short = {},
+    seen_order = {},
+  }
+
   for wsi, ws in ipairs(workspaces) do
-    if type(ws) == "table" and type(ws.id) == "string" and ws.id ~= "" then
+    if type(ws) == "table" and nonempty(ws.id) then
       local workspace_legacy = nil
       if type(ws.extra) == "table" then
         workspace_legacy = nonempty(ws.extra.key)
       end
-      local ws_screens = screens_by_workspace[ws.id] or {}
-      for sci, screen in ipairs(ws_screens) do
-        if type(screen) == "table" then
-          local pane_ids = layout_pane_order(screen, panes_by_screen[screen.id])
-          for pi, pane_id in ipairs(pane_ids) do
-            local pane = pane_by_id[pane_id] or { id = pane_id }
-            for si, item in ipairs(tabs_by_pane[pane_id] or {}) do
-              local tab = item.tab
-              local content_kind = nonempty(tab.content_kind) or "terminal"
-              local surface_type = content_kind == "terminal" and "terminal" or "browser"
-              local content_id = nonempty(tab.content_id)
-              local term = content_id and terminal_by_id[content_id] or nil
-              local surface_id
-              if surface_type == "terminal" then
-                surface_id = nonempty(term and term.id)
-                  or content_id
-                  or nonempty(tab.id)
-              else
-                surface_id = content_id or nonempty(tab.id)
+      local owning_window = window_for_workspace(focus.windows, ws.id)
+      local screen_entries = screens_by_workspace[ws.id] or {}
+      for sci, item in ipairs(screen_entries) do
+        local screen = item.screen
+        local info = layout_info[screen.id] or { order = {}, active_tabs = {}, zoomed_pane_id = nil }
+        for pi, pane_id in ipairs(info.order) do
+          local pane = pane_by_id[pane_id] or { id = pane_id, screen_id = screen.id }
+          local pane_tabs = tabs_by_pane[pane_id] or {}
+          for si, tab_item in ipairs(pane_tabs) do
+            local tab = tab_item.tab
+            local content_kind = nonempty(tab.content_kind) or "terminal"
+            local surface_type = content_kind == "terminal" and "terminal" or "browser"
+            local content_id = nonempty(tab.content_id)
+            local term = content_id and terminal_by_id[content_id] or nil
+            local surface_id
+            if surface_type == "terminal" then
+              surface_id = nonempty(term and term.id) or content_id or nonempty(tab.id)
+            else
+              surface_id = content_id or nonempty(tab.id)
+            end
+            if surface_id then
+              local surface_title = nonempty(tab.name) or ""
+              if surface_title == "" and term then
+                surface_title = nonempty(term.title) or ""
               end
-              if surface_id then
-                local surface_title = nonempty(tab.name) or ""
-                if surface_title == "" and term then
-                  surface_title = nonempty(term.title) or ""
-                end
-                local visible, reason = snapshot_visibility(ws, screen, pane, tab,
-                  screen.layout)
-                local workspace_index = type(ws.index) == "number" and ws.index or wsi
-                local window_index = type(screen.index) == "number" and screen.index or sci
-                local surface_index = type(tab.index) == "number" and tab.index or si
-                local entry = {
-                  surface_id = surface_id,
-                  workspace_id = ws.id,
-                  legacy_workspace_id = workspace_legacy,
-                  pane_id = pane_id,
-                  surface_title = surface_title,
-                  workspace_title = nonempty(ws.name) or "",
-                  surface_type = surface_type,
-                  visible = visible,
-                  hidden_reason = reason,
-                  visible_reason = reason,
-                  available = visible and surface_type ~= "browser",
-                  selected = tab.focused == true,
-                  selected_in_pane = tab.focused == true,
-                  focused = tab.focused == true and pane.focused == true,
-                  active = ws.focused == true and screen.focused == true,
-                  here = false,
-                  window_index = window_index,
-                  workspace_index = workspace_index,
-                  pane_index = pi,
-                  surface_index = surface_index,
-                  index_in_pane = surface_index,
-                  order = { window_index, workspace_index, pi, surface_index },
-                }
-                local _, err = add_entry(state, entry)
-                if err then
-                  return nil, err
-                end
+              local active_tab_id = info.active_tabs[pane_id]
+              local is_selected
+              if active_tab_id ~= nil then
+                is_selected = active_tab_id == tab.id
+              else
+                is_selected = tab.focused == true
+              end
+              local visible, reason = snapshot_visibility(ws, screen, pane,
+                screen.layout, focus, is_selected)
+              local workspace_index = type(ws.index) == "number" and ws.index or wsi
+              local window_index = type(screen.index) == "number" and screen.index or sci
+              local surface_index = type(tab.index) == "number" and tab.index or si
+              local entry = {
+                surface_id = surface_id,
+                tab_id = nonempty(tab.id),
+                workspace_id = ws.id,
+                legacy_workspace_id = workspace_legacy,
+                window_id = owning_window and owning_window.id or nil,
+                pane_id = pane_id,
+                surface_title = surface_title,
+                workspace_title = nonempty(ws.name) or "",
+                surface_type = surface_type,
+                cwd = term and nonempty(term.cwd) or nil,
+                visible = visible,
+                hidden_reason = reason,
+                visible_reason = reason,
+                available = visible and surface_type ~= "browser",
+                selected = is_selected,
+                selected_in_pane = is_selected,
+                focused = is_selected and focus.pane_id == pane_id,
+                active = ws.focused == true,
+                here = false,
+                window_index = window_index,
+                workspace_index = workspace_index,
+                pane_index = pi,
+                surface_index = surface_index,
+                index_in_pane = surface_index,
+                order = { window_index, workspace_index, pi, surface_index },
+              }
+              local _, add_err = add_entry(state, entry)
+              if add_err then
+                return nil, add_err
               end
             end
           end
@@ -429,38 +654,19 @@ local function parse_snapshot_topology(data)
     end
   end
 
-  local function resolve_workspace(value)
-    local raw = nonempty(value)
-    if not raw then
-      return nil
-    end
-    if workspace_by_id[raw] then
-      return raw
-    end
-    local needle = raw:lower()
-    for _, ws in ipairs(workspaces) do
-      if type(ws) == "table" and type(ws.id) == "string" and type(ws.extra) == "table"
-        and type(ws.extra.key) == "string" and ws.extra.key:lower() == needle then
-        return ws.id
-      end
-    end
-    return nil
-  end
-
-  local caller = type(data.caller) == "table" and data.caller or {}
-  local active = type(data.active) == "table" and data.active or {}
+  local identify = inputs.identify
+  local caller = type(identify) == "table" and type(identify.caller) == "table"
+    and identify.caller or {}
   local caller_surface_id = nonempty(caller.terminal_id)
     or nonempty(caller.surface_id)
     or nonempty(caller.terminal)
-    or nonempty(active.terminal_id)
-    or nonempty(active.surface_id)
-    or nonempty(data.caller_surface_id)
-  local caller_workspace_id = resolve_workspace(caller.workspace)
-    or resolve_workspace(caller.workspace_id)
-    or resolve_workspace(caller.workspace_legacy)
-    or resolve_workspace(active.workspace)
-    or resolve_workspace(active.workspace_id)
-    or resolve_workspace(data.caller_workspace_id)
+  local caller_workspace_input = nonempty(caller.workspace)
+    or nonempty(caller.workspace_id)
+    or nonempty(caller.workspace_legacy)
+  local caller_workspace_id = resolve_workspace(caller_workspace_input)
+  if caller_workspace_id == nil and caller_workspace_input ~= nil then
+    caller_workspace_id = caller_workspace_input
+  end
   if caller_workspace_id == nil and caller_surface_id ~= nil then
     local self_target = state.by_surface[caller_surface_id]
     local ws = self_target and self_target.workspace_id
@@ -468,41 +674,16 @@ local function parse_snapshot_topology(data)
       caller_workspace_id = ws
     end
   end
+
   return {
     targets = state.targets,
     by_surface = state.by_surface,
     order = state.seen_order,
     caller_surface_id = caller_surface_id,
     caller_workspace_id = caller_workspace_id,
-    raw = data,
+    focus = focus,
+    raw = snapshot,
   }, nil
-end
-
---- Parse a legacy `cmux --json --id-format uuids tree --all` structure or a
---- cmux 2.x `session snapshot` structure (table or JSON string).
----@param input string|table
----@return table|nil parsed
----@return string|nil err
-function M.parse_topology(input)
-  local data = input
-  if type(input) == "string" then
-    local ok, decoded = pcall(vim.json.decode, input)
-    if not ok or type(decoded) ~= "table" then
-      return nil, "invalid_json"
-    end
-    data = decoded
-  end
-  if type(data) ~= "table" then
-    return nil, "invalid_topology"
-  end
-  if type(data.windows) == "table" then
-    return parse_legacy_topology(data)
-  end
-  if type(data.workspaces) == "table"
-    and (type(data.tabs) == "table" or type(data.terminals) == "table" or type(data.screens) == "table") then
-    return parse_snapshot_topology(data)
-  end
-  return nil, "invalid_topology"
 end
 
 --- Return selectable terminal targets excluding self and browsers.
@@ -595,12 +776,6 @@ local function run_cli(args, timeout_ms, cb)
   return proc
 end
 
-local function is_usage_invalid(obj)
-  local text = tostring(obj and obj.stderr or "") .. "\n" .. tostring(obj and obj.stdout or "")
-  return text:find("usage.invalid", 1, true) ~= nil
-    or text:find("unknown resource scope", 1, true) ~= nil
-end
-
 local function topology_failure(obj)
   local err = "socket_refused"
   if obj.signal and obj.signal ~= 0 then
@@ -608,7 +783,7 @@ local function topology_failure(obj)
   elseif obj.code == 127 then
     err = "cli_missing"
   end
-  log.debug("Cmux", "topology failed", { error = err, code = obj.code })
+  log.debug("Cmux", "command failed", { error = err, code = obj.code })
   return {
     ok = false,
     error = err,
@@ -618,8 +793,53 @@ local function topology_failure(obj)
   }
 end
 
---- Asynchronously read structured cmux topology.
---- Supports both the classic `tree --all` CLI and the cmux 2.x snapshot CLI.
+local function env_identify()
+  local terminal_id = nonempty(vim.env.CMUX_TUI_TERMINAL_ID)
+    or nonempty(vim.env.CMUX_SURFACE_ID)
+  local workspace = nonempty(vim.env.CMUX_WORKSPACE_ID)
+  if terminal_id == nil and workspace == nil then
+    return nil
+  end
+  return {
+    caller = {
+      terminal_id = terminal_id,
+      workspace = workspace,
+    },
+  }
+end
+
+local function merge_identify(identify)
+  local env = env_identify()
+  if type(identify) ~= "table" then
+    return env
+  end
+  local caller = type(identify.caller) == "table" and identify.caller or {}
+  local has_terminal = nonempty(caller.terminal_id) ~= nil
+    or nonempty(caller.surface_id) ~= nil
+  local has_workspace = nonempty(caller.workspace) ~= nil
+    or nonempty(caller.workspace_id) ~= nil
+  if has_terminal and has_workspace then
+    return identify
+  end
+  if env then
+    local merged = vim.deepcopy(identify)
+    merged.caller = merged.caller or {}
+    if not has_terminal and nonempty(env.caller.terminal_id) then
+      merged.caller.terminal_id = env.caller.terminal_id
+    end
+    if not has_workspace and nonempty(env.caller.workspace) then
+      merged.caller.workspace = env.caller.workspace
+    end
+    return merged
+  end
+  return identify
+end
+
+--- Asynchronously read structured cmux 2.x topology:
+--- `session current snapshot` for topology, `identify` for caller location,
+--- and `window list` for authoritative window/workspace/pane focus.
+--- When window list is unavailable/empty, `workspace list` is used as the
+--- session-scoped focus fallback.
 ---@param opts table|nil
 ---@param cb fun(result: table)
 function M.fetch_topology(opts, cb)
@@ -641,128 +861,96 @@ function M.fetch_topology(opts, cb)
   local cli = M.cli(opts)
   local timeout_ms = opts.timeout_ms or cfg.dispatch_timeout_ms or default_timeout_ms
 
-  local function finish_parsed(parsed)
+  local function run_json(args, after)
+    return run_cli(args, timeout_ms, function(obj)
+      if not obj or obj.spawn_failed then
+        after(nil, nil, { ok = false, error = "spawn_failed" })
+        return
+      end
+      if obj.code ~= 0 then
+        after(nil, obj, topology_failure(obj))
+        return
+      end
+      local ok_dec, decoded = pcall(vim.json.decode, obj.stdout or "")
+      if not ok_dec or type(decoded) ~= "table" then
+        after(nil, obj, { ok = false, error = "invalid_json" })
+        return
+      end
+      after(decoded, obj, nil)
+    end)
+  end
+
+  local function parse_and_finish(snapshot, identify, windows, workspaces)
+    local parsed, perr = M.parse_topology(snapshot, {
+      identify = merge_identify(identify),
+      windows = windows,
+      workspaces = workspaces,
+    })
     if not parsed then
-      log.debug("Cmux", "topology invalid", { error = "invalid_topology" })
-      cb({ ok = false, error = "invalid_topology" })
+      log.debug("Cmux", "topology invalid", { error = perr })
+      cb({ ok = false, error = perr or "invalid_topology" })
       return
     end
     cb({ ok = true, parsed = parsed, topology = parsed })
   end
 
-  local function fetch_snapshot()
-    local args = { cli, "--json", "session", "current", "snapshot" }
-    return run_cli(args, timeout_ms, function(obj)
-      if obj.spawn_failed then
-        cb({ ok = false, error = "spawn_failed" })
-        return
-      end
-      if obj.code ~= 0 then
-        cb(topology_failure(obj))
-        return
-      end
-      local ok_dec, data = pcall(vim.json.decode, obj.stdout or "")
-      if not ok_dec or type(data) ~= "table" then
-        log.debug("Cmux", "topology invalid", { error = "invalid_json" })
-        cb({ ok = false, error = "invalid_json" })
-        return
-      end
-      local function finish_with_identify(identify)
-        local caller = type(identify) == "table" and type(identify.caller) == "table"
-          and identify.caller or nil
-        if type(caller) ~= "table" then
-          caller = type(data.caller) == "table" and vim.deepcopy(data.caller) or {}
-        else
-          caller = vim.deepcopy(caller)
+  local function has_windows(windows)
+    if type(windows) ~= "table" then
+      return false
+    end
+    if #windows > 0 then
+      return true
+    end
+    return type(windows.windows) == "table" and #windows.windows > 0
+  end
+
+  return run_json({ cli, "--json", "session", "current", "snapshot" }, function(snapshot, _, snapshot_err)
+    if not snapshot then
+      log.debug("Cmux", "topology failed", { error = snapshot_err and snapshot_err.error or "invalid_topology" })
+      cb(snapshot_err or { ok = false, error = "invalid_topology" })
+      return
+    end
+    run_json({ cli, "--json", "identify" }, function(identify)
+      run_json({ cli, "--json", "window", "list" }, function(windows, _, windows_err)
+        local function fallback_workspaces()
+          run_json({ cli, "--json", "workspace", "list" }, function(workspace_list, _, ws_err)
+            if workspace_list then
+              parse_and_finish(snapshot, identify, nil, workspace_list)
+              return
+            end
+            if windows_err then
+              cb(windows_err)
+              return
+            end
+            if ws_err and type(windows) == "table" and #windows == 0 then
+              -- No window list entry and no workspace list: degrade to
+              -- snapshot focused flags (session without window focus data).
+              parse_and_finish(snapshot, identify, nil, nil)
+              return
+            end
+            cb(ws_err or windows_err or { ok = false, error = "invalid_topology" })
+          end)
         end
-        if nonempty(caller.terminal_id) == nil and nonempty(caller.surface_id) == nil then
-          local terminal_id = nonempty(vim.env.CMUX_TUI_TERMINAL_ID)
-          if terminal_id then
-            caller.terminal_id = terminal_id
-          end
-        end
-        if nonempty(caller.workspace) == nil and nonempty(caller.workspace_id) == nil
-          and nonempty(caller.workspace_legacy) == nil then
-          local workspace_legacy = nonempty(vim.env.CMUX_WORKSPACE_ID)
-          if workspace_legacy then
-            caller.workspace_legacy = workspace_legacy
-          end
-        end
-        if next(caller) ~= nil then
-          data.caller = caller
-        end
-        local parsed, perr = M.parse_topology(data)
-        if not parsed then
-          log.debug("Cmux", "topology invalid", { error = perr })
-          cb({ ok = false, error = perr or "invalid_topology" })
+        if has_windows(windows) then
+          parse_and_finish(snapshot, identify, windows, nil)
           return
         end
-        finish_parsed(parsed)
-      end
-      local identify_args = { cli, "--json", "identify" }
-      return run_cli(identify_args, timeout_ms, function(idobj)
-        local identify = nil
-        if idobj and not idobj.spawn_failed and idobj.code == 0 then
-          local ok_id, decoded = pcall(vim.json.decode, idobj.stdout or "")
-          if ok_id and type(decoded) == "table" then
-            identify = decoded
-          end
+        if windows_err then
+          fallback_workspaces()
+          return
         end
-        finish_with_identify(identify)
+        if type(windows) == "table" then
+          fallback_workspaces()
+          return
+        end
+        parse_and_finish(snapshot, identify, nil, nil)
       end)
     end)
-  end
-
-  if opts.args then
-    local cmd = { cli }
-    for _, arg in ipairs(opts.args) do
-      table.insert(cmd, arg)
-    end
-    return run_cli(cmd, timeout_ms, function(obj)
-      if obj.spawn_failed then
-        cb({ ok = false, error = "spawn_failed" })
-        return
-      end
-      if obj.code ~= 0 then
-        cb(topology_failure(obj))
-        return
-      end
-      local parsed, perr = M.parse_topology(obj.stdout or "")
-      if not parsed then
-        log.debug("Cmux", "topology invalid", { error = perr })
-        cb({ ok = false, error = perr or "invalid_topology" })
-        return
-      end
-      cb({ ok = true, parsed = parsed, topology = parsed })
-    end)
-  end
-
-  local legacy_args = { cli, "--json", "--id-format", "uuids", "tree", "--all" }
-  return run_cli(legacy_args, timeout_ms, function(obj)
-    if obj.spawn_failed then
-      cb({ ok = false, error = "spawn_failed" })
-      return
-    end
-    if obj.code == 0 then
-      local parsed, perr = M.parse_topology(obj.stdout or "")
-      if not parsed then
-        log.debug("Cmux", "topology invalid", { error = perr })
-        cb({ ok = false, error = perr or "invalid_topology" })
-        return
-      end
-      cb({ ok = true, parsed = parsed, topology = parsed })
-      return
-    end
-    if is_usage_invalid(obj) then
-      -- cmux 2.x no longer exposes the legacy `tree` scope; use its snapshot.
-      fetch_snapshot()
-      return
-    end
-    cb(topology_failure(obj))
   end)
 end
 
---- Asynchronously trigger the unread flash on a specific surface.
+--- Asynchronously trigger the unread flash on a specific target pane using
+--- the cmux 2.x app action `action run triggerFlash --target <pane_id>`.
 ---@param workspace_id string
 ---@param surface_id string
 ---@param opts table|nil
@@ -788,6 +976,13 @@ function M.flash(workspace_id, surface_id, opts, cb)
     end)
     return nil
   end
+  local pane_id = nonempty(opts.pane_id)
+  if not pane_id or not is_valid_handle(pane_id) then
+    vim.schedule(function()
+      cb({ ok = false, flashed = false, error = "invalid_target" })
+    end)
+    return nil
+  end
 
   local cli = M.cli(opts)
   local timeout_ms = opts.timeout_ms or cfg.dispatch_timeout_ms or default_timeout_ms
@@ -809,53 +1004,32 @@ function M.flash(workspace_id, surface_id, opts, cb)
     })
   end
 
-  local function flash_snapshot()
-    local pane_id = nonempty(opts.pane_id)
-    if not pane_id or not is_valid_handle(pane_id) then
-      flash_failed(nil, "flash_failed")
-      return nil
-    end
-    local args = { cli, "--json", "action", "run", "triggerFlash", "--target", pane_id }
-    return run_cli(args, timeout_ms, function(obj)
-      if obj.spawn_failed then
-        cb({ ok = false, flashed = false, error = "spawn_failed" })
-        return
-      end
-      if obj.code == 0 then
-        local ok_dec, decoded = pcall(vim.json.decode, obj.stdout or "")
-        if ok_dec and type(decoded) == "table" and decoded.ran == false then
-          flash_failed(obj, "flash_failed")
-          return
-        end
-        cb({ ok = true, flashed = true })
-        return
-      end
-      flash_failed(obj, "flash_failed")
-    end)
-  end
-
-  local cmd = {
+  local args = {
     cli,
-    "trigger-flash",
-    "--workspace",
-    workspace_id,
-    "--surface",
-    surface_id,
+    "--json",
+    "action",
+    "run",
+    "triggerFlash",
+    "--target",
+    pane_id,
   }
-  return run_cli(cmd, timeout_ms, function(obj)
-    if obj.spawn_failed then
+  return run_cli(args, timeout_ms, function(obj)
+    if not obj or obj.spawn_failed then
       cb({ ok = false, flashed = false, error = "spawn_failed" })
       return
     end
-    if obj.code == 0 then
-      cb({ ok = true, flashed = true })
+    if obj.code ~= 0 then
+      flash_failed(obj, "flash_failed")
       return
     end
-    if is_usage_invalid(obj) then
-      flash_snapshot()
-      return
+    local ok_dec, decoded = pcall(vim.json.decode, obj.stdout or "")
+    if ok_dec and type(decoded) == "table" then
+      if decoded.ran == false or decoded.ok == false then
+        flash_failed(obj, "flash_failed")
+        return
+      end
     end
-    flash_failed(obj, "flash_failed")
+    cb({ ok = true, flashed = true })
   end)
 end
 

@@ -68,7 +68,7 @@ nvim --headless -u tests/minimal_init.lua -l tests/run.lua
 # Optional read-only live cmux connectivity inside a dedicated cmux workspace.
 S2T_CMUX_LIVE=1 nvim --headless -u tests/minimal_init.lua -l tests/e2e/cmux.lua
 
-# U1 CLI wire probe (private fake socket; no live target).
+# cmux 2.x app-control RPC probe (private fake socket; no live target).
 python3 tests/e2e/cmux_wire.py
 
 # Real Pi/OMP extension fill/submit/draft rejection/uninstall (isolated dirs).
