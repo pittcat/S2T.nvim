@@ -708,7 +708,8 @@ export function createAgentReceiverExtension(config: AgentExtensionConfig) {
         // from ps. They report their cmux env here over the signed loopback
         // channel; the hub still verifies PID/UID/start/process and uses its own
         // observed env when available, rejecting mismatches.
-        surface_id: (typeof process !== "undefined" && process.env && process.env.CMUX_SURFACE_ID) || "",
+        surface_id: (typeof process !== "undefined" && process.env
+          && (process.env.CMUX_TUI_TERMINAL_ID || process.env.CMUX_SURFACE_ID)) || "",
         workspace_id: (typeof process !== "undefined" && process.env && process.env.CMUX_WORKSPACE_ID) || "",
       };
       if (tmuxLocation) {

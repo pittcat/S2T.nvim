@@ -681,6 +681,24 @@ local function tmux_location_matches(session, target)
     and tostring(sloc.server_start) == tostring(tloc.server_start)
 end
 
+local function workspace_matches(session_workspace, target)
+  if target.workspace_id == nil or target.workspace_id == "" then
+    return true
+  end
+  if session_workspace == nil or session_workspace == "" then
+    return true
+  end
+  if session_workspace == target.workspace_id then
+    return true
+  end
+  local legacy = target.legacy_workspace_id
+  if type(legacy) == "string" and legacy ~= ""
+    and tostring(session_workspace):lower() == legacy:lower() then
+    return true
+  end
+  return false
+end
+
 local function find_matching_session(sessions, target)
   local best = nil
   local target_agent = target.agent
@@ -702,9 +720,7 @@ local function find_matching_session(sessions, target)
           workspace_match = false
         else
           location_match = s.surface_id == target.surface_id
-          workspace_match = target.workspace_id == nil
-            or s.workspace_id == nil
-            or s.workspace_id == target.workspace_id
+          workspace_match = workspace_matches(s.workspace_id, target)
         end
       end
       if session_match and location_match and workspace_match and agent_match then
@@ -784,7 +800,7 @@ local function classify_target_against_sessions(inspect_result, target)
         local sloc = type(s.location) == "table" and s.location or nil
         same_location = not (sloc and sloc.type == "tmux")
           and s.surface_id == target.surface_id
-          and (target.workspace_id == nil or s.workspace_id == nil or s.workspace_id == target.workspace_id)
+          and workspace_matches(s.workspace_id, target)
       end
       if same_location then
         return {

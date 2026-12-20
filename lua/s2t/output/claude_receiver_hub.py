@@ -303,8 +303,8 @@ def ps_env_identity(pid: int) -> dict:
     else:
         out = ps_run(["/bin/ps", "eww", "-p", str(pid)], timeout=1.5)
     wanted = {
-        "CMUX_SURFACE_ID", "CMUX_WORKSPACE_ID", "CMUX_TAB_ID",
-        "TMUX", "TMUX_PANE",
+        "CMUX_TUI_TERMINAL_ID", "CMUX_SURFACE_ID", "CMUX_WORKSPACE_ID",
+        "CMUX_TAB_ID", "TMUX", "TMUX_PANE",
     }
     found = {}
     for token in out.split():
@@ -312,6 +312,11 @@ def ps_env_identity(pid: int) -> dict:
         if sep and key in wanted:
             found[key] = value
     return found
+
+
+def cmux_surface_id(env: dict) -> str:
+    """Prefer the cmux 2.x terminal id when present; fall back to classic surface id."""
+    return env.get("CMUX_TUI_TERMINAL_ID") or env.get("CMUX_SURFACE_ID") or ""
 
 
 def parent_pid(pid: int) -> int | None:
@@ -1325,7 +1330,7 @@ class Hub:
                         "pid": probe,
                         "pid_start": pid_start,
                         "session_id": registry.get("sessionId"),
-                        "surface_id": env.get("CMUX_SURFACE_ID") or "",
+                        "surface_id": cmux_surface_id(env),
                         "workspace_id": env.get("CMUX_WORKSPACE_ID") or "",
                         "name": registry.get("name"),
                         "cwd": registry.get("cwd"),
@@ -1336,7 +1341,7 @@ class Hub:
 
     def _env_matches_identity(self, record: dict) -> bool:
         env = ps_env_identity(record["pid"])
-        if env.get("CMUX_SURFACE_ID") != record.get("surface_id"):
+        if cmux_surface_id(env) != record.get("surface_id"):
             return False
         if record.get("workspace_id") and env.get("CMUX_WORKSPACE_ID") != record.get("workspace_id"):
             return False
@@ -1833,7 +1838,8 @@ class Hub:
             if requests_surface and record.get("surface_id") != requests_surface:
                 matched_by_surface = record
                 continue
-            if requests_workspace and record.get("workspace_id") and record.get("workspace_id") != requests_workspace:
+            if requests_workspace and record.get("workspace_id") and (
+                    str(record.get("workspace_id")).lower() != str(requests_workspace).lower()):
                 continue
             return record, None
         if matched_by_surface is not None or mismatch:

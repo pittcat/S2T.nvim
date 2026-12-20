@@ -182,7 +182,8 @@ func psEnvIdentity(pid int) map[string]string {
 		out = psRun(1500*time.Millisecond, "/bin/ps", "eww", "-p", strconv.Itoa(pid))
 	}
 	wanted := map[string]bool{
-		"CMUX_SURFACE_ID": true, "CMUX_WORKSPACE_ID": true, "CMUX_TAB_ID": true,
+		"CMUX_TUI_TERMINAL_ID": true, "CMUX_SURFACE_ID": true,
+		"CMUX_WORKSPACE_ID": true, "CMUX_TAB_ID": true,
 		"TMUX": true, "TMUX_PANE": true,
 	}
 	found := map[string]string{}
@@ -193,6 +194,15 @@ func psEnvIdentity(pid int) map[string]string {
 		}
 	}
 	return found
+}
+
+// cmuxSurfaceID prefers the cmux 2.x terminal id when present; classic cmux
+// only sets CMUX_SURFACE_ID.
+func cmuxSurfaceID(env map[string]string) string {
+	if v := env["CMUX_TUI_TERMINAL_ID"]; v != "" {
+		return v
+	}
+	return env["CMUX_SURFACE_ID"]
 }
 
 func parentPID(pid int) (int, bool) {
@@ -589,7 +599,7 @@ func (h *Hub) identifyAgentClient(clientPort int, agent string) (*Identity, stri
 				return &Identity{
 					PID:         probe,
 					PIDStart:    start,
-					SurfaceID:   env["CMUX_SURFACE_ID"],
+					SurfaceID:   cmuxSurfaceID(env),
 					WorkspaceID: env["CMUX_WORKSPACE_ID"],
 					Agent:       agent,
 				}, ""
@@ -930,7 +940,7 @@ func (h *Hub) identifyClientSession(clientPort int) (*Identity, string) {
 						PID:           probe,
 						PIDStart:      start,
 						SessionID:     reg.SessionID,
-						SurfaceID:     env["CMUX_SURFACE_ID"],
+						SurfaceID:     cmuxSurfaceID(env),
 						WorkspaceID:   env["CMUX_WORKSPACE_ID"],
 						Name:          reg.Name,
 						Cwd:           reg.Cwd,
@@ -955,7 +965,7 @@ func (h *Hub) envMatchesIdentity(s *Session) bool {
 	if agent == "" {
 		agent = "claude"
 	}
-	observedSurface := env["CMUX_SURFACE_ID"]
+	observedSurface := cmuxSurfaceID(env)
 	observedWorkspace := env["CMUX_WORKSPACE_ID"]
 	if agent != "claude" && observedSurface == "" && observedWorkspace == "" && !s.EnvObserved {
 		// Process-title-setting clients (Pi/OMP) hide their env from ps; the
@@ -1841,7 +1851,7 @@ func (h *Hub) findLiveSessionLocked(target map[string]any, now time.Time) (*Sess
 			matchedBySurface = s
 			continue
 		}
-		if reqWorkspace != "" && s.WorkspaceID != "" && s.WorkspaceID != reqWorkspace {
+		if reqWorkspace != "" && s.WorkspaceID != "" && !strings.EqualFold(s.WorkspaceID, reqWorkspace) {
 			continue
 		}
 		return s, ""

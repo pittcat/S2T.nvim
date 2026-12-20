@@ -80,7 +80,7 @@ function M.detect_environment(env)
   if type(env.TMUX) == "string" and env.TMUX ~= "" then
     return "tmux"
   end
-  for _, key in ipairs({ "CMUX_SURFACE_ID", "CMUX_WORKSPACE_ID", "CMUX_TAB_ID", "CMUX_SOCKET_PATH" }) do
+  for _, key in ipairs({ "CMUX_TUI_TERMINAL_ID", "CMUX_SURFACE_ID", "CMUX_WORKSPACE_ID", "CMUX_TAB_ID", "CMUX_SOCKET_PATH" }) do
     local value = env[key]
     if type(value) == "string" and value ~= "" then
       return "cmux"
@@ -262,6 +262,7 @@ local function normalize_binding_fields(candidate)
     source = source,
     surface_id = candidate.surface_id,
     workspace_id = candidate.workspace_id,
+    legacy_workspace_id = candidate.legacy_workspace_id,
     session_id = candidate.session_id,
     agent = candidate.agent or candidate.kind,
     generation = candidate.generation,
@@ -587,7 +588,7 @@ local function resolve_binding_parsed(tabpage, binding, parsed, emit_update, sou
     local target = resolved.target
     if target then
       for _, field in ipairs({
-        "workspace_title", "surface_title", "short_id", "label",
+        "workspace_title", "surface_title", "short_id", "label", "legacy_workspace_id",
         "session_title", "session_name", "window_title", "window_name",
         "window_index", "pane_index", "pane_tty", "tty", "attached", "visible",
         "hidden_reason", "server_pid", "server_start", "socket", "pane_id",
@@ -792,6 +793,9 @@ function M.preview(target, opts, cb)
       return
     end
     local flash_opts = vim.tbl_extend("force", {}, opts.flash_opts or {})
+    if flash_opts.pane_id == nil then
+      flash_opts.pane_id = fresh.pane_id or target.pane_id
+    end
     if flash_opts.cli == nil and opts.cli ~= nil then
       flash_opts.cli = opts.cli
     end
@@ -1346,7 +1350,15 @@ function M.list_candidates(opts, cb)
         for _, raw_target in ipairs(raw) do
           raw_by_id[raw_target.surface_id] = raw_target
         end
-        local self_surface = opts.self_surface_id or res.parsed.caller_surface_id or vim.env.CMUX_SURFACE_ID
+        local function nonempty(value)
+          if type(value) == "string" and value ~= "" then
+            return value
+          end
+          return nil
+        end
+        local self_surface = opts.self_surface_id or res.parsed.caller_surface_id
+          or nonempty(vim.env.CMUX_TUI_TERMINAL_ID)
+          or nonempty(vim.env.CMUX_SURFACE_ID)
         local exclude = opts.exclude_surface_ids or {}
         for _, session in ipairs(inspect_sessions) do
           if type(session) == "table" and type(session.surface_id) == "string" then

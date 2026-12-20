@@ -252,6 +252,7 @@ local function clean_target(target)
 		host = target.host,
 		host_label = target.host_label,
 		workspace_id = target.workspace_id,
+		legacy_workspace_id = target.legacy_workspace_id,
 		surface_id = target.surface_id,
 		session_id = target.session_id,
 		location = loc,

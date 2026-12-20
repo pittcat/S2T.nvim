@@ -68,6 +68,7 @@ function M.version_capabilities(version, opts)
 end
 
 local ENV_KEYS = {
+  CMUX_TUI_TERMINAL_ID = true,
   CMUX_SURFACE_ID = true,
   CMUX_WORKSPACE_ID = true,
   CMUX_TAB_ID = true,
@@ -189,14 +190,16 @@ function M.discover_sessions(opts)
     if pid_s and is_codex_tui(args) then
       local pid = tonumber(pid_s)
       local env = read_env_tokens(pid)
-      if env and env.CMUX_SURFACE_ID and env.CMUX_SURFACE_ID ~= "" then
+      local surface_id = env and (env.CMUX_TUI_TERMINAL_ID ~= "" and env.CMUX_TUI_TERMINAL_ID
+        or (env.CMUX_SURFACE_ID ~= "" and env.CMUX_SURFACE_ID or nil)) or nil
+      if surface_id then
         if not opts.codex_home or env.CODEX_HOME == opts.codex_home then
           table.insert(sessions, {
             agent = M.agent,
             session_id = "pid:" .. tostring(pid),
             pid = pid,
             status = "unknown",
-            surface_id = env.CMUX_SURFACE_ID,
+            surface_id = surface_id,
             workspace_id = env.CMUX_WORKSPACE_ID,
             codex_home = env.CODEX_HOME,
           })

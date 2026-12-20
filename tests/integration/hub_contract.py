@@ -183,6 +183,7 @@ class Agent:
         if extra_args:
             cmd += extra_args
         env = dict(os.environ)
+        env.pop("CMUX_TUI_TERMINAL_ID", None)
         if env_remove_cmux:
             env.pop("CMUX_SURFACE_ID", None)
             env.pop("CMUX_WORKSPACE_ID", None)
@@ -266,6 +267,7 @@ class AgentExt:
         shutil.copy2(fixture, self.exec_path)
         os.chmod(self.exec_path, 0o755)
         env = dict(os.environ)
+        env.pop("CMUX_TUI_TERMINAL_ID", None)
         env["CMUX_SURFACE_ID"] = surface_id
         env["CMUX_WORKSPACE_ID"] = workspace_id
         env["S2T_AGENT_SECRET"] = self.secret

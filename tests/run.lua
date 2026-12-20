@@ -3,6 +3,7 @@ vim.env.S2T_CONFIG_TEST_ISOLATED = "1"
 local suites = {
   "tests/e2e/session_capabilities.lua",
   "tests/unit/target.lua",
+  "tests/unit/cmux_v2.lua",
   "tests/unit/dispatch.lua",
   "tests/unit/tmux.lua",
   "tests/unit/memory_client.lua",

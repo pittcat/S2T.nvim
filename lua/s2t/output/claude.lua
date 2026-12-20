@@ -16,6 +16,7 @@ M.channel = "plugin-function-hooks"
 M.reason = nil
 
 local ENV_KEYS = {
+  CMUX_TUI_TERMINAL_ID = true,
   CMUX_SURFACE_ID = true,
   CMUX_WORKSPACE_ID = true,
   CMUX_TAB_ID = true,
@@ -109,6 +110,21 @@ local function in_tmux(env)
     and type(env.TMUX_PANE) == "string" and env.TMUX_PANE ~= ""
 end
 
+local function cmux_surface_id(env)
+  if type(env) ~= "table" then
+    return nil
+  end
+  local terminal_id = env.CMUX_TUI_TERMINAL_ID
+  if type(terminal_id) == "string" and terminal_id ~= "" then
+    return terminal_id
+  end
+  local surface_id = env.CMUX_SURFACE_ID
+  if type(surface_id) == "string" and surface_id ~= "" then
+    return surface_id
+  end
+  return nil
+end
+
 --- Discover live interactive Claude Code sessions mapped to cmux surfaces.
 --- Sessions nested inside tmux prefer the tmux location and are not reported
 --- as cmux surfaces (R3).
@@ -126,8 +142,8 @@ function M.discover_sessions(opts)
       local pid = tonumber(data.pid)
       if pid and pid_alive(pid) then
         local env = read_env_tokens(pid)
-        if env and not in_tmux(env)
-          and env.CMUX_SURFACE_ID and env.CMUX_SURFACE_ID ~= "" then
+        local surface_id = cmux_surface_id(env)
+        if env and not in_tmux(env) and surface_id then
           table.insert(sessions, {
             agent = M.agent,
             session_id = data.sessionId,
@@ -135,7 +151,7 @@ function M.discover_sessions(opts)
             name = data.name,
             status = data.status or "unknown",
             cwd = data.cwd,
-            surface_id = env.CMUX_SURFACE_ID,
+            surface_id = surface_id,
             workspace_id = env.CMUX_WORKSPACE_ID,
             version = data.version,
             protocol = data.peerProtocol,
@@ -365,7 +381,7 @@ function M.request(req, cb)
       target = {
         session_id = target.session_id,
         surface_id = target.surface_id,
-        workspace_id = target.workspace_id,
+        workspace_id = target.legacy_workspace_id or target.workspace_id,
         agent = target.agent,
         generation = target.generation,
         source = target.source,
@@ -416,7 +432,7 @@ function M.request(req, cb)
       target = {
         session_id = target.session_id,
         surface_id = target.surface_id,
-        workspace_id = target.workspace_id,
+        workspace_id = target.legacy_workspace_id or target.workspace_id,
         agent = target.agent,
         generation = target.generation,
         source = target.source,
