@@ -13,9 +13,10 @@
 CLI 二进制需在 PATH 中，或把 `memory.bin` 配成绝对路径：
 
 ```bash
-cargo build --release --locked -p memory-cli --bin s2t-memory   # 在 s2t-memory 仓库执行
+cargo build --release --locked -p memory-cli --bin s2t-memory --features unicode,pinyin,spelling   # 在 s2t-memory 仓库执行
 install -m 0755 target/release/s2t-memory ~/.local/bin/s2t-memory
 s2t-memory --version   # 0.1.0 (protocol 1, schema 3)
+s2t-memory setup       # 查看已编译的 enhance_options
 ```
 
 在 S2T 配置文件（默认 `stdpath("data")/s2t/config.json`；本机 macOS Neovim 实测为 `~/.local/share/nvim/s2t/config.json`）加入：
@@ -26,6 +27,7 @@ s2t-memory --version   # 0.1.0 (protocol 1, schema 3)
     "mode": "off",
     "bin": "s2t-memory",
     "data_dir": "~/Library/Application Support/s2t-memory",
+    "enhance": "unicode,pinyin,spelling",
     "timeout_ms": 100,
     "learn_timeout_ms": 2000,
     "manage_timeout_ms": 5000,
@@ -35,6 +37,8 @@ s2t-memory --version   # 0.1.0 (protocol 1, schema 3)
 ```
 
 `mode`：`off`（默认）| `observe`（只收集待审项，永不改展示文本）| `active`（应用已批准规则，可选高亮）。
+
+`enhance`：可选逗号列表，插件在 `correct` 命令中追加 `--enhance <LIST>`；默认空字符串不传该参数（基线建议）。正式构建支持 `unicode,pinyin,spelling`（NFC/受控全半角规范化、拼音同音/声调/受限近音、ASCII 拼写相似），`index` 为未发布实验项。列表只允许这些选项且会校验格式；使用前用 `s2t-memory setup` 确认 `enhance_options` 包含对应选项，未编译选项会返回 `bad_arguments` 并由插件按故障降级回退原文。增强建议只读，不修改正文、`applied` 或数据库。
 
 注意：用户批准的纠错文字可能随既有润色或投递流程发送；首次启用时需知悉。`active` 下会跳过内置 `terms.correct`，避免内置规则二次覆盖已批准术语。
 

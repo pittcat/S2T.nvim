@@ -180,6 +180,23 @@ function M.validate_config(cfg)
       if memory.highlight ~= nil and type(memory.highlight) ~= "boolean" then
         table.insert(errors, "memory.highlight must be a boolean")
       end
+      if memory.enhance ~= nil then
+        if type(memory.enhance) ~= "string" then
+          table.insert(errors, "memory.enhance must be a comma-separated string")
+        else
+          local trimmed = memory.enhance:match("^%s*(.-)%s*$")
+          if trimmed ~= "" then
+            local known = { unicode = true, pinyin = true, spelling = true, index = true }
+            for part in (trimmed .. ","):gmatch("([^,]*),") do
+              local token = part:match("^%s*(.-)%s*$")
+              if token == "" or not known[token] then
+                table.insert(errors, "memory.enhance contains invalid option: " .. tostring(token))
+                break
+              end
+            end
+          end
+        end
+      end
     end
   end
 

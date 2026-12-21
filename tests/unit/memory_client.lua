@@ -18,6 +18,7 @@ local function main()
   support.truthy(cfg.memory and cfg.memory.mode == "off", "memory defaults off")
   support.truthy(cfg.memory.data_dir ~= cfg.paths.history_file, "memory data dir independent of history")
   support.truthy(cfg.memory.timeout_ms == 100, "correct timeout default 100ms")
+  support.eq(cfg.memory.enhance, "", "enhance defaults to empty baseline")
 
   local schema = require("s2t.config.schema")
   local bad = vim.tbl_deep_extend("force", vim.deepcopy(cfg), {
@@ -29,6 +30,17 @@ local function main()
   support.truthy(joined:find("memory.bin", 1, true), "empty bin rejected")
   support.truthy(joined:find("memory.timeout_ms", 1, true), "non-positive timeout rejected")
   support.truthy(joined:find("memory.highlight", 1, true), "non-boolean highlight rejected")
+  local bad_enhance_type = vim.tbl_deep_extend("force", vim.deepcopy(cfg), { memory = { enhance = 123 } })
+  local enhance_errors = table.concat(schema.validate_config(bad_enhance_type), "\n")
+  support.truthy(enhance_errors:find("memory.enhance", 1, true), "non-string enhance rejected")
+  local bad_enhance_token = vim.tbl_deep_extend("force", vim.deepcopy(cfg), { memory = { enhance = "unicode,bogus" } })
+  support.truthy(table.concat(schema.validate_config(bad_enhance_token), "\n"):find("memory.enhance", 1, true),
+    "unknown enhance option rejected")
+  local bad_enhance_empty = vim.tbl_deep_extend("force", vim.deepcopy(cfg), { memory = { enhance = "unicode,,spelling" } })
+  support.truthy(table.concat(schema.validate_config(bad_enhance_empty), "\n"):find("memory.enhance", 1, true),
+    "empty enhance option rejected")
+  local good_enhance = vim.tbl_deep_extend("force", vim.deepcopy(cfg), { memory = { enhance = "unicode, pinyin,spelling" } })
+  support.eq(#schema.validate_config(good_enhance), 0, "valid enhance list accepted")
 
   -- Session: active applied refs survive only matching displayed ranges.
   local session_mod = require("s2t.memory.session")
@@ -326,7 +338,18 @@ local function main()
   support.eq(command_seen[2], "--data-dir", "data dir global flag")
   support.eq(command_seen[3], "/tmp/s2t memory test", "data dir path single argv element")
   support.eq(command_seen[4], "correct", "subcommand argv")
+  support.eq(#command_seen, 4, "no --enhance flag when memory.enhance is empty")
   support.eq(vim.json.decode(stdin_seen).observe, true, "observe flag in stdin JSON")
+
+  fake_cfg.enhance = " unicode, pinyin,spelling "
+  ok, err, res = await(function(cb)
+    client.correct(fake_cfg, { text = "用牛维姆", observe = false }, cb)
+  end)
+  support.truthy(ok, "correct with enhance accepted")
+  support.eq(command_seen[4], "correct", "enhanced correct still uses correct subcommand")
+  support.eq(command_seen[5], "--enhance", "enhance flag passed as argv")
+  support.eq(command_seen[6], "unicode,pinyin,spelling", "enhance list normalized into single argv")
+  fake_cfg.enhance = ""
 
   mode = "invalid_observe"
   ok, err = await(function(cb)

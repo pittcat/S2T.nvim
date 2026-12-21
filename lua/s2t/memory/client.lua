@@ -17,6 +17,29 @@ local function expand_path(path)
   return path
 end
 
+local function enhance_option(cfg)
+  if type(cfg) ~= "table" then
+    return nil
+  end
+  local raw = cfg.enhance
+  if type(raw) ~= "string" then
+    return nil
+  end
+  local trimmed = raw:match("^%s*(.-)%s*$")
+  if trimmed == "" then
+    return nil
+  end
+  local parts = {}
+  for part in (trimmed .. ","):gmatch("([^,]*),") do
+    local token = part:match("^%s*(.-)%s*$")
+    if token == "" then
+      return nil
+    end
+    table.insert(parts, token)
+  end
+  return table.concat(parts, ",")
+end
+
 local function command_prefix(cfg, args)
   local bin = type(cfg) == "table" and cfg.bin or nil
   if type(bin) ~= "string" or bin == "" then
@@ -329,7 +352,13 @@ function M.correct(cfg, payload, cb)
     observe = type(payload) == "table" and payload.observe == true,
   }
   local timeout = type(cfg) == "table" and cfg.timeout_ms or 100
-  return M.request(cfg, { "correct" }, request, {
+  local args = { "correct" }
+  local enhance = enhance_option(cfg)
+  if enhance then
+    table.insert(args, "--enhance")
+    table.insert(args, enhance)
+  end
+  return M.request(cfg, args, request, {
     timeout_ms = timeout,
     validate = function(parsed)
       return validate_correct(parsed, request)

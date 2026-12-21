@@ -118,6 +118,7 @@ function M.get()
       mode = "off", -- "off" | "observe" | "active"
       bin = "s2t-memory",
       data_dir = memory_data_dir(), -- 独立于插件历史，不复用 history.json
+      enhance = "", -- 可选 correct --enhance 逗号列表（需二进制编译对应 features，如 unicode,pinyin,spelling）
       timeout_ms = 100, -- correct 纠错超时；超时回退原文并丢弃迟到返回
       learn_timeout_ms = 2000, -- 终态 learn 异步尽力提交
       manage_timeout_ms = 5000, -- :S2TMemory 管理命令
