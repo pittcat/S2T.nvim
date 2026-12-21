@@ -750,6 +750,51 @@ local function main_fake()
     settle(30)
     support.eq(#fake.learn_calls, 0, "not_ready does not learn")
 
+    -- Scenario 3c: an adapter-local project_id rejected with not_found is
+    -- retried once without project context so active rules still apply.
+    support.configure({
+      memory = {
+        mode = "active",
+        data_dir = support.root .. "/memory-project-retry",
+        timeout_ms = 800,
+      },
+    })
+    local retry_context = require("s2t.memory.context")
+    retry_context._reset()
+    local retry_project = retry_context.project_for_dir(vim.fn.getcwd())
+    retry_context.set_project_cli_registered(retry_project.id, true)
+    fake.reset()
+    fake.correct_handler = function(payload, cb)
+      vim.schedule(function()
+        if payload.project_id then
+          cb(false, { code = "not_found" }, nil)
+        else
+          cb(true, nil, {
+            v = 1,
+            text = "用Neovim打开",
+            applied = { applied_ref },
+            db_generation = "g-retry",
+            not_ready = false,
+          })
+        end
+      end)
+    end
+    local origin3c, base_open3c = start_transcribe("用牛维姆打开")
+    support.wait(function()
+      return #opened == base_open3c + 1
+    end, 1500)
+    support.eq(#fake.correct_calls, 2, "not_found triggers one retry without project")
+    support.eq(fake.correct_calls[1].payload.project_id, retry_project.id,
+      "first attempt carried local project id")
+    support.eq(fake.correct_calls[2].payload.project_id, nil, "retry drops project id")
+    support.eq(fake.correct_calls[2].payload.project_revision, nil, "retry drops project revision")
+    support.eq(fake.correct_calls[2].payload.project_enabled, false, "retry disables project context")
+    support.eq(retry_context.project_cli_registered(retry_project.id), false,
+      "rejected project cached as not CLI-registered")
+    local confirm3c = opened[#opened]
+    support.eq(confirm3c.handle.get_buf_text(), "用Neovim打开", "retry applies corrected display")
+    support.truthy(buf_text(origin3c) ~= nil, "retry origin buffer alive")
+
     -- Scenario 4: cancel while correct is pending discards the session and ignores
     -- a late callback; confirm is never opened.
     fake.reset()
@@ -1539,6 +1584,44 @@ local function main_real_cli()
   support.eq(type(learn_res.feedback.kept), "number", "real learn feedback has kept count")
   support.eq(learn_res.mode, "suggest", "real learn reports CLI mode")
   support.eq(type(learn_res.enhanced_candidates), "table", "real learn reports enhanced_candidates array")
+
+  -- Local adapter project ids are not registered in the CLI project store;
+  -- the adapter must omit them from experience so correct/learn still work.
+  local unregistered_project = "prj-0000000000000001"
+  local ok_proj, err_proj, proj_res = await(function(cb)
+    client.correct(cfg, {
+      text = "用牛维姆打开",
+      observe = false,
+      project_id = unregistered_project,
+      document_terms = { { target = "Neovim" } },
+      session_terms = { { source = "牛维姆", target = "Neovim", age_seconds = 10 } },
+    }, cb)
+  end)
+  support.truthy(ok_proj, "real correct with unregistered local project id: "
+    .. tostring(err_proj and err_proj.code))
+  support.eq(proj_res.text, "用Neovim打开", "real correct applies rules without registered project")
+
+  local proj_session = session_mod.new({
+    utterance_id = "u-real-cli-project",
+    event_id = "e-real-cli-project",
+    created_at = session_mod.utc_now(),
+    project_id = unregistered_project,
+  })
+  proj_session:on_correct_result({
+    v = 1,
+    text = "用克劳德扣打开",
+    applied = {},
+    db_generation = generation,
+    not_ready = false,
+  }, "observe")
+  proj_session:set_before("用克劳德扣打开")
+  local proj_payload = proj_session:finalize_payload("用Claude Code打开。")
+  support.truthy(proj_payload ~= nil, "real project session built learn payload")
+  local ok_learn_proj, err_learn_proj = await(function(cb)
+    client.learn(cfg, proj_payload, cb)
+  end, 4000)
+  support.truthy(ok_learn_proj, "real learn with unregistered local project id: "
+    .. tostring(err_learn_proj and err_learn_proj.code))
 
   local ok_policy, err_policy, policy = await(function(cb)
     client.memory(cfg, { "policy" }, cb)

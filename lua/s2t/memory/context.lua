@@ -347,6 +347,26 @@ end
 
 local project_revisions = {}
 
+-- Whether the CLI project store knows this project id. Adapter-local ids are
+-- withheld from correct/learn requests until the CLI confirms the project
+-- (e.g. a response with project_revision); an unknown project id makes the
+-- real CLI reject the whole request with not_found.
+local project_cli_registration = {}
+
+function M.set_project_cli_registered(project_id, registered)
+  if type(project_id) ~= "string" or project_id == "" then
+    return
+  end
+  project_cli_registration[project_id] = registered == true
+end
+
+function M.project_cli_registered(project_id)
+  if type(project_id) ~= "string" then
+    return false
+  end
+  return project_cli_registration[project_id] == true
+end
+
 function M.set_project_revision(project_id, revision)
   if type(project_id) ~= "string" or project_id == "" then
     return
@@ -355,6 +375,7 @@ function M.set_project_revision(project_id, revision)
     return
   end
   project_revisions[project_id] = revision
+  project_cli_registration[project_id] = true
 end
 
 function M.project_revision(project_id)
@@ -378,6 +399,7 @@ function M._reset()
   session_terms = {}
   session_order = {}
   project_revisions = {}
+  project_cli_registration = {}
 end
 
 return M

@@ -128,7 +128,7 @@ function M.get()
       suggestions = true, -- 确认窗展示只读建议（gs 交互采纳/拒绝，写入需显式确认）
       smart_format = true, -- 确认窗 gf 智能排版预览，gu 撤销；不写入学习证据
       context = { -- P0/P1 调用方上下文（逐项 false 关闭；CLI 不扫描项目文件）
-        project = true, -- 传入不透明 project_id（按项目根注册，持久映射）
+        project = true, -- 按项目根生成持久映射的 project_id；仅 CLI 确认项目已注册后才随请求发送
         document = true, -- 从当前缓冲区提取 document_terms（只读建议）
         session = true, -- 会话级临时词表（1800s 过期、64 项 LRU、随项目清空）
       },

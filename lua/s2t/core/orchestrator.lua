@@ -1463,9 +1463,48 @@ function M.transcribe_wav(path, opts)
         local caller = memory_caller_context(origin, memory_cfg, session.transcribe_project)
         session.transcribe_memory_caller = caller
         local caller_project_id = caller.project_id
-        local function finish_correct(ok, err, response)
+        local correct_project_retry_done = false
+        local function send_correct(correct_caller, cb)
+          local ok_call, handle = pcall(function()
+            local payload = {
+              v = 1,
+              text = text,
+              observe = memory_mode == "observe",
+            }
+            for key, value in pairs(correct_caller) do
+              payload[key] = value
+            end
+            return require("s2t.memory.client").correct(memory_cfg, payload, cb)
+          end)
+          if not ok_call then
+            cb(false, { code = "cli_unavailable" }, nil)
+            return nil
+          end
+          return handle
+        end
+        local finish_correct
+        finish_correct = function(ok, err, response)
           if opened or not session.transcribe_confirm_pending or session.transcribe_cancelled
             or memory_token ~= session.transcribe_memory_token then
+            return
+          end
+          if not ok and err and err.code == "not_found" and not correct_project_retry_done
+            and caller.project_id ~= nil then
+            correct_project_retry_done = true
+            local context = load_memory_context()
+            if context and type(context.set_project_cli_registered) == "function" then
+              context.set_project_cli_registered(caller.project_id, false)
+            end
+            local retry_caller = vim.deepcopy(caller)
+            retry_caller.project_id = nil
+            retry_caller.project_revision = nil
+            retry_caller.project_enabled = false
+            session.transcribe_memory_handle = nil
+            local retry_handle = send_correct(retry_caller, finish_correct)
+            if retry_handle and session.transcribe_confirm_pending and not session.transcribe_cancelled
+              and memory_token == session.transcribe_memory_token then
+              session.transcribe_memory_handle = retry_handle
+            end
             return
           end
           session.transcribe_confirm_pending = false
@@ -1528,20 +1567,8 @@ function M.transcribe_wav(path, opts)
           show_result(display_text)
         end
 
-        local ok_call, handle = pcall(function()
-          local payload = {
-            v = 1,
-            text = text,
-            observe = memory_mode == "observe",
-          }
-          for key, value in pairs(caller) do
-            payload[key] = value
-          end
-          return require("s2t.memory.client").correct(memory_cfg, payload, finish_correct)
-        end)
-        if not ok_call then
-          finish_correct(false, { code = "cli_unavailable" }, nil)
-        elseif session.transcribe_confirm_pending and not session.transcribe_cancelled
+        local handle = send_correct(caller, finish_correct)
+        if handle and session.transcribe_confirm_pending and not session.transcribe_cancelled
           and memory_token == session.transcribe_memory_token then
           session.transcribe_memory_handle = handle
         end

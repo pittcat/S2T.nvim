@@ -546,9 +546,23 @@ local function valid_session_term(item)
   return type(age) == "number" and age >= 0 and age == math.floor(age)
 end
 
+local function project_cli_registered(project_id)
+  if type(project_id) ~= "string" or project_id == "" then
+    return false
+  end
+  local ok, context = pcall(require, "s2t.memory.context")
+  if not ok or type(context) ~= "table" or type(context.project_cli_registered) ~= "function" then
+    return false
+  end
+  local call_ok, registered = pcall(context.project_cli_registered, project_id)
+  return call_ok and registered == true
+end
+
 ---Build the optional P0/P1 `experience` object from caller-supplied context.
 ---Returns nil when there is nothing valid to send; malformed items are
----dropped rather than failing the whole request.
+---dropped rather than failing the whole request. Adapter-local project ids
+---are only sent after the CLI has confirmed the project exists; the real CLI
+---rejects unknown project ids with not_found.
 ---@param payload table|nil
 ---@return table|nil
 build_experience = function(payload)
@@ -568,12 +582,14 @@ build_experience = function(payload)
       ensure()[key] = value
     end
   end
-  if type(payload.project_id) == "string" and payload.project_id ~= "" then
+  if type(payload.project_id) == "string" and payload.project_id ~= ""
+    and payload.project_enabled ~= false
+    and project_cli_registered(payload.project_id) then
     ensure().project_id = payload.project_id
-  end
-  if type(payload.project_revision) == "number" and payload.project_revision >= 0
-    and payload.project_revision == math.floor(payload.project_revision) then
-    ensure().project_revision = payload.project_revision
+    if type(payload.project_revision) == "number" and payload.project_revision >= 0
+      and payload.project_revision == math.floor(payload.project_revision) then
+      ensure().project_revision = payload.project_revision
+    end
   end
   if type(payload.document_terms) == "table" then
     local terms = {}

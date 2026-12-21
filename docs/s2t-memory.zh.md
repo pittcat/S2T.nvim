@@ -72,7 +72,7 @@ s2t-memory setup       # 查看已编译的 enhance_options
 
 `memory.context` 三个开关（默认全开）控制 `correct`/`learn` 请求携带的调用方上下文（CLI 不扫描项目文件，全部上下文由适配层提供）：
 
-- `project`：按录音时工作目录向上找最近 `.git` 确定项目根，生成并持久映射不透明 `project_id`（存于 `stdpath("data")/s2t/memory-projects.json`，`0600`；不同根不复用 ID），随请求发送；`correct` 响应的 `project_revision` 会被缓存，遇到 `stale_suggestion` 自动丢弃。`learn` 也携带 `project_id`（启用项目拒绝抑制）。
+- `project`：按录音时工作目录向上找最近 `.git` 确定项目根，生成并持久映射不透明 `project_id`（存于 `stdpath("data")/s2t/memory-projects.json`，`0600`；不同根不复用 ID），用于本地会话词表分组。适配层本地生成的 `project_id` 默认不会发给 CLI；只有 CLI 明确确认项目已存在（例如 `correct` 响应带 `project_revision`）后，`correct`/`learn` 才在 `experience` 中携带 `project_id`（`project_revision` 会被缓存，遇到 `stale_suggestion` 自动丢弃）。若已发送的 `project_id` 被 CLI 以 `not_found` 拒绝，适配层会将其标记为未注册，去掉项目上下文（`project_enabled:false`）重试一次 `correct`；`learn` 同样只在项目已注册时携带 `project_id`（启用项目拒绝抑制）。
 - `document`：从当前缓冲区提取 `document_terms`（最多 32 项）：`中文（Term）`/`Term（中文）` 成对形式给出 `alias → target`，高频拉丁/技术词作为 `target`；只作只读建议。
 - `session`：维护会话级临时词表（随录音项目隔离、1800 秒闲置过期、最多 64 项 LRU），来源为确认窗采纳的建议；随 `correct` 请求发送，重启即清空。
 
@@ -101,7 +101,7 @@ s2t-memory setup       # 查看已编译的 enhance_options
 | `meta` | `db_generation`；`memory clear` 会更换代次以隔离迟到事件 |
 | `policy_state` / `rule_meta` / `observations` / `daily_stats` / `skip_daily` / `telemetry_daily` / `competitions` | schema 2 的自适应学习策略、确认/自动归属、按录音观察、按日汇总与竞争标记 |
 | `feedback_daily` / `feedback_occurrences`、`observations.extra_hits` | schema 3 的反馈归因（`kept`/`reverted`/`competing`/`unknown`）与额外命中标记 |
-| 项目词包、项目拒绝与导出授权 | schema 4；插件随请求传入 `project_id`（见“项目 / 文档 / 会话上下文”），不管理项目词包 |
+| 项目词包、项目拒绝与导出授权 | schema 4；插件只在项目已注册时才随请求传入 `project_id`（见“项目 / 文档 / 会话上下文”），不管理项目词包 |
 | 候选词库、版本、索引与热词授权 | schema 5；启用的个人/项目词库提供只读建议，经 `:S2TMemory dictionary` 管理 |
 | `PRAGMA user_version` | schema 版本，当前 `5` |
 

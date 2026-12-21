@@ -99,6 +99,14 @@ local function main()
   support.eq(context.project_revision("prj-x"), 3, "revision cached")
   context.invalidate_project_revision("prj-x")
   support.eq(context.project_revision("prj-x"), nil, "revision invalidated")
+  support.eq(context.project_cli_registered("prj-default"), false,
+    "local project id not CLI-registered by default")
+  support.eq(context.project_cli_registered("prj-x"), true,
+    "project revision response marks project CLI-registered")
+  context.set_project_cli_registered("prj-default", true)
+  support.eq(context.project_cli_registered("prj-default"), true, "project marked CLI-registered")
+  context.set_project_cli_registered("prj-default", false)
+  support.eq(context.project_cli_registered("prj-default"), false, "project CLI registration revoked")
 
   -- Session: excluded edits (accepted suggestions / tool formatting) are
   -- reverted from the learn snapshot; project_id rides in the payload.
@@ -178,6 +186,16 @@ local function main()
         not_ready = false,
         project_revision = 2,
       })
+    elseif mode == "learn_ok" then
+      reply({
+        v = 1,
+        duplicate = false,
+        stale_generation = false,
+        stale_event = false,
+        candidates = 0,
+        paused = 0,
+        skipped = {},
+      })
     elseif mode == "format_ok" then
       reply({ v = 1, status = "ok", text = "用 Neovim 写代码", edits = {
         { start = 3, ["end"] = 3, replacement = " " },
@@ -194,6 +212,7 @@ local function main()
   end
 
   local fake_cfg = { bin = "s2t-memory", data_dir = "/tmp/x", timeout_ms = 50 }
+  context.set_project_cli_registered("prj-9", true)
   local ok, err, res = await(function(cb)
     client.correct(fake_cfg, {
       text = "用牛维姆",
@@ -214,6 +233,46 @@ local function main()
   support.eq(sent.experience.session_terms[1].age_seconds, 10, "session term age sent")
   support.eq(sent.experience.document_enabled, false, "switch sent")
   support.eq(sent.experience.bogus_switch, nil, "unknown switch not forwarded")
+
+  -- Unregistered adapter-local project ids must not reach the CLI: the real
+  -- CLI rejects them with not_found and drops the whole correction request.
+  mode = "ok"
+  ok, err, res = await(function(cb)
+    client.correct(fake_cfg, {
+      text = "用牛维姆",
+      project_id = "prj-unregistered",
+      project_revision = 3,
+      document_terms = { { target = "Neovim" } },
+      session_terms = { { source = "牛维姆", target = "Neovim", age_seconds = 5 } },
+    }, cb)
+  end)
+  support.truthy(ok, "correct with unregistered project accepted")
+  local sent_unregistered = vim.json.decode(stdin_seen)
+  support.eq(sent_unregistered.experience.project_id, nil,
+    "unregistered project_id is not sent to correct")
+  support.eq(sent_unregistered.experience.project_revision, nil,
+    "project_revision dropped with unregistered project")
+  support.eq(#sent_unregistered.experience.document_terms, 1,
+    "document terms still sent without registered project")
+  support.eq(#sent_unregistered.experience.session_terms, 1,
+    "session terms still sent without registered project")
+
+  mode = "learn_ok"
+  ok, err, res = await(function(cb)
+    client.learn(fake_cfg, {
+      v = 1,
+      event_id = "e-learn-unreg",
+      created_at = "2026-12-21T00:00:00Z",
+      utterance_id = "u-learn-unreg",
+      db_generation = "g-fake",
+      project_id = "prj-unregistered",
+      segments = { { stage = "asr", before = "a", after = "b", applied = {} } },
+    }, cb)
+  end)
+  support.truthy(ok, "learn with unregistered project accepted")
+  local sent_learn = vim.json.decode(stdin_seen)
+  support.eq(sent_learn.experience and sent_learn.experience.project_id or nil, nil,
+    "unregistered project_id is not sent to learn")
 
   mode = "experience"
   ok, err, res = await(function(cb)
