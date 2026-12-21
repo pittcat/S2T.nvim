@@ -180,6 +180,22 @@ function M.validate_config(cfg)
       if memory.highlight ~= nil and type(memory.highlight) ~= "boolean" then
         table.insert(errors, "memory.highlight must be a boolean")
       end
+      for _, key in ipairs({ "suggestions", "smart_format" }) do
+        if memory[key] ~= nil and type(memory[key]) ~= "boolean" then
+          table.insert(errors, "memory." .. key .. " must be a boolean")
+        end
+      end
+      if memory.context ~= nil then
+        if type(memory.context) ~= "table" then
+          table.insert(errors, "memory.context must be a table")
+        else
+          for _, key in ipairs({ "project", "document", "session" }) do
+            if memory.context[key] ~= nil and type(memory.context[key]) ~= "boolean" then
+              table.insert(errors, "memory.context." .. key .. " must be a boolean")
+            end
+          end
+        end
+      end
       if memory.cli_mode ~= nil
         and memory.cli_mode ~= "off"
         and memory.cli_mode ~= "suggest"

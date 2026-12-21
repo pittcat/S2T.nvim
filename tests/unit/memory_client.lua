@@ -328,7 +328,7 @@ local function main()
             v = 1,
             ok = true,
             protocol_version = 1,
-            schema_version = 99,
+            schema_version = 6,
             db_generation = "g-fake",
           }),
           stderr = "",
@@ -348,7 +348,7 @@ local function main()
           stderr = "",
         })
       end)
-    elseif mode == "init_schema_3" then
+    elseif mode:match("^init_schema_[345]$") then
       vim.schedule(function()
         on_exit({
           code = 0,
@@ -356,7 +356,7 @@ local function main()
             v = 1,
             ok = true,
             protocol_version = 1,
-            schema_version = 3,
+            schema_version = tonumber(mode:sub(-1)),
             db_generation = "g-fake",
           }),
           stderr = "",
@@ -629,12 +629,14 @@ local function main()
   support.eq(ok, true, "schema 2 handshake accepted")
   support.eq(res.schema_version, 2, "schema 2 version returned")
 
-  mode = "init_schema_3"
-  ok, err, res = await(function(cb)
-    client.init({ bin = "s2t-memory", data_dir = "/tmp/x", manage_timeout_ms = 50 }, cb)
-  end)
-  support.eq(ok, true, "schema 3 handshake accepted")
-  support.eq(res.schema_version, 3, "schema 3 version returned")
+  for schema = 3, 5 do
+    mode = "init_schema_" .. schema
+    ok, err, res = await(function(cb)
+      client.init({ bin = "s2t-memory", data_dir = "/tmp/x", manage_timeout_ms = 50 }, cb)
+    end)
+    support.eq(ok, true, mode .. " handshake accepted")
+    support.eq(res.schema_version, schema, mode .. " version returned")
+  end
 
   mode = "learn_ok"
   ok, err, res = await(function(cb)

@@ -513,6 +513,182 @@ local function parse_confirm_args(argv)
   return payload, { yes = yes, summary = summary }, nil
 end
 
+local DICTIONARY_VALUE_FLAGS = {
+  ["input"] = true,
+  ["format"] = true,
+  ["name"] = true,
+  ["scope"] = true,
+  ["project-id"] = true,
+  ["source"] = true,
+  ["license"] = true,
+  ["source-type"] = true,
+  ["preview-token"] = true,
+  ["expected-revision"] = true,
+  ["to-version"] = true,
+  ["target"] = true,
+  ["version"] = true,
+}
+
+local DICTIONARY_BOOL_FLAGS = {
+  ["apply"] = true,
+  ["yes"] = true,
+}
+
+local DICTIONARY_REQUIRED = {
+  ["import"] = { "input", "format", "name", "scope" },
+  ["list"] = { "scope" },
+  ["show"] = { "name", "scope" },
+  ["enable"] = { "name", "scope", "expected-revision" },
+  ["disable"] = { "name", "scope", "expected-revision" },
+  ["rollback"] = { "name", "scope", "expected-revision" },
+  ["delete"] = { "name", "scope", "expected-revision" },
+  ["allow-export"] = { "name", "scope", "expected-revision", "target" },
+  ["revoke-export"] = { "name", "scope", "expected-revision", "target" },
+}
+
+local function parse_dictionary_args(argv)
+  local sub = argv[2]
+  if type(sub) ~= "string" or DICTIONARY_REQUIRED[sub] == nil then
+    return nil, "dictionary 子命令须为 import|list|show|enable|disable|rollback|delete|allow-export|revoke-export"
+  end
+  local flags = {}
+  local i = 3
+  while i <= #argv do
+    local token = argv[i]
+    if token:sub(1, 2) == "--" then
+      local key = token:sub(3)
+      if DICTIONARY_BOOL_FLAGS[key] then
+        flags[key] = true
+        i = i + 1
+      elseif DICTIONARY_VALUE_FLAGS[key] then
+        local value = argv[i + 1]
+        if value == nil or value:sub(1, 2) == "--" then
+          return nil, "--" .. key .. " 需要值"
+        end
+        flags[key] = value
+        i = i + 2
+      else
+        return nil, "dictionary 不支持的参数：" .. token
+      end
+    else
+      return nil, "dictionary 不支持的参数：" .. token
+    end
+  end
+  for _, key in ipairs(DICTIONARY_REQUIRED[sub]) do
+    if flags[key] == nil or flags[key] == "" then
+      return nil, "dictionary " .. sub .. " 需要 --" .. key
+    end
+  end
+  if sub == "import" and flags["format"] == "txt"
+    and (flags["source"] == nil or flags["license"] == nil) then
+    return nil, "dictionary import --format txt 需要 --source 与 --license"
+  end
+  if flags["scope"] ~= nil and flags["scope"] ~= "personal" and flags["scope"] ~= "project" then
+    return nil, "--scope 只能是 personal 或 project"
+  end
+  if flags["scope"] == "project" and flags["project-id"] == nil then
+    return nil, "项目词库需要 --project-id"
+  end
+  for _, key in ipairs({ "expected-revision", "to-version", "version" }) do
+    local value = flags[key]
+    if value ~= nil and (not tostring(value):match("^%d+$") or tonumber(value) < 1) then
+      return nil, "--" .. key .. " 需要正整数"
+    end
+  end
+  return { sub = sub, flags = flags }, nil
+end
+
+local function format_dictionary_result(parsed, res)
+  local sub = parsed.sub
+  res = res or {}
+  if sub == "list" then
+    local dicts = type(res.dictionaries) == "table" and res.dictionaries or {}
+    if #dicts == 0 then
+      return { "S2T memory 词库：没有词库" }
+    end
+    local lines = { string.format("S2T memory 词库 (%d)：", #dicts) }
+    for _, dict in ipairs(dicts) do
+      lines[#lines + 1] = string.format("- %s [%s] rev=%s 当前=v%s 最新=v%s 启用=%s 词=%s 别名=%s",
+        clean_value(dict.name), clean_value(dict.scope), clean_value(dict.revision),
+        clean_value(dict.current_version), clean_value(dict.latest_version),
+        dict.enabled and "是" or "否", clean_value(dict.terms), clean_value(dict.aliases))
+    end
+    return lines
+  end
+  if sub == "show" then
+    local dict = type(res.dictionary) == "table" and res.dictionary or {}
+    local version = type(res.version) == "table" and res.version or {}
+    local lines = {
+      string.format("S2T memory 词库 %s [%s] rev=%s version=%s%s 启用=%s",
+        clean_value(dict.name), clean_value(dict.scope), clean_value(dict.revision),
+        clean_value(res.version ~= nil and (version.version or dict.current_version) or nil),
+        res.current and "（当前）" or "", dict.enabled and "是" or "否"),
+      string.format("来源=%s 许可=%s 索引=%s",
+        clean_value(version.source), clean_value(version.license),
+        clean_value(version.index_capabilities ~= nil
+          and table.concat(type(version.index_capabilities) == "table" and version.index_capabilities or {}, ",")
+          or nil)),
+    }
+    local terms = type(res.terms) == "table" and res.terms or {}
+    for _, term in ipairs(terms) do
+      local aliases = type(term.aliases) == "table" and table.concat(term.aliases, ",") or ""
+      lines[#lines + 1] = string.format("- %s%s [%s]",
+        clean_value(term.target), aliases ~= "" and ("（" .. sanitize_line(aliases) .. "）") or "",
+        clean_value(term.source_type))
+    end
+    local grants = type(res.export_grants) == "table" and #res.export_grants or 0
+    lines[#lines + 1] = string.format("导出授权=%d", grants)
+    return lines
+  end
+  if sub == "import" then
+    if res.applied then
+      return { string.format("S2T memory 词库已应用：%s [%s] v=%s rev=%s 启用=%s 变化=%s 词=%s 别名=%s",
+        clean_value(res.name), clean_value(res.scope), clean_value(res.version),
+        clean_value(res.revision), res.enabled and "是" or "否",
+        clean_value(res.changed), clean_value(res.terms), clean_value(res.aliases)) }
+    end
+    local invalid = type(res.invalid) == "table" and #res.invalid or 0
+    local duplicates = type(res.duplicates) == "table" and #res.duplicates or 0
+    local conflicts = type(res.conflicts) == "table" and #res.conflicts or 0
+    local lines = {
+      string.format("S2T memory 词库预览：%s [%s] 总计=%s 有效=%s 无效=%d 重复=%d 冲突=%d",
+        clean_value(res.name), clean_value(res.scope), clean_value(res.total),
+        clean_value(res.valid), invalid, duplicates, conflicts),
+      string.format("新增=%s 移除=%s 不变=%s",
+        clean_value(res.pending_add), clean_value(res.pending_remove),
+        clean_value(res.unchanged)),
+    }
+    if type(res.preview_token) == "string" and res.preview_token ~= "" then
+      lines[#lines + 1] = "应用：:S2TMemory dictionary import ... --apply --preview-token " .. res.preview_token
+    end
+    return lines
+  end
+  -- enable/disable/rollback/delete/allow-export/revoke-export
+  local parts = {
+    string.format("S2T memory 词库 %s：%s [%s]", parsed.sub,
+      clean_value(res.name), clean_value(res.scope)),
+  }
+  if res.revision ~= nil and res.revision ~= vim.NIL then
+    parts[#parts + 1] = "rev=" .. clean_value(res.revision)
+  end
+  if res.version ~= nil and res.version ~= vim.NIL then
+    parts[#parts + 1] = "v=" .. clean_value(res.version)
+  end
+  if res.enabled ~= nil and res.enabled ~= vim.NIL then
+    parts[#parts + 1] = "启用=" .. (res.enabled and "是" or "否")
+  end
+  if res.current_version ~= nil and res.current_version ~= vim.NIL then
+    parts[#parts + 1] = "当前=v" .. clean_value(res.current_version)
+  end
+  if res.target ~= nil and res.target ~= vim.NIL then
+    parts[#parts + 1] = "target=" .. clean_value(res.target)
+  end
+  if res.removed ~= nil and res.removed ~= vim.NIL then
+    parts[#parts + 1] = "已删除=" .. (res.removed and "是" or "否")
+  end
+  return { table.concat(parts, " ") }
+end
+
 local function run_memory_command(raw)
   local argv = split_command_args(raw or "")
   local action = argv[1]
@@ -529,6 +705,13 @@ local function run_memory_command(raw)
       "S2TMemory edit ID [--source S] [--target T]",
       "S2TMemory export --output PATH|export-hotwords --output PATH",
       "S2TMemory import --input PATH [--apply]|cleanup",
+      "S2TMemory dictionary import --input FILE --format txt|json --name NAME --scope personal|project [--project-id ID] [--source S --license L] [--apply --preview-token T]",
+      "S2TMemory dictionary list --scope S [--project-id ID]",
+      "S2TMemory dictionary show --name N --scope S [--project-id ID] [--version N]",
+      "S2TMemory dictionary enable|disable --name N --scope S --expected-revision R [--project-id ID]",
+      "S2TMemory dictionary rollback --name N --scope S --expected-revision R [--to-version V] [--project-id ID]",
+      "S2TMemory dictionary delete --name N --scope S --expected-revision R [--project-id ID] (--yes 或交互确认)",
+      "S2TMemory dictionary allow-export|revoke-export --name N --scope S --expected-revision R --target T [--project-id ID] [--version N]",
       "S2TMemory stats|evaluate|observations list|explain --source WORD",
     })
     return
@@ -546,6 +729,37 @@ local function run_memory_command(raw)
         return
       end
       echo_visible(format_memory_result(action, argv, res))
+    end)
+    return
+  end
+  if action == "dictionary" then
+    local parsed, dict_err = parse_dictionary_args(argv)
+    if not parsed then
+      echo_visible("S2T memory 失败：invalid_request — " .. sanitize_line(dict_err))
+      return
+    end
+    if parsed.sub == "delete" and not vim.tbl_contains(argv, "--yes") then
+      local name = ""
+      for i, token in ipairs(argv) do
+        if token == "--name" then
+          name = sanitize_line(argv[i + 1] or "")
+        end
+      end
+      if vim.fn.confirm("删除词库 " .. name .. " 及其全部版本与索引，不可恢复。继续？",
+        "&Yes\n&No", 2) ~= 1 then
+        echo_visible("S2T memory: 已取消")
+        return
+      end
+      argv[#argv + 1] = "--yes"
+    end
+    local cfg = require("s2t.config").get()
+    local client = require("s2t.memory.client")
+    client.memory(cfg.memory or {}, argv, function(ok, err, res)
+      if not ok then
+        echo_visible("S2T memory 失败：" .. sanitize_line(err and err.code or "unknown_error"))
+        return
+      end
+      echo_visible(format_dictionary_result(parsed, res))
     end)
     return
   end
@@ -626,7 +840,7 @@ local function complete_memory(arg_lead)
   local items = {
     "init", "list", "review", "policy", "approve", "approve-batch", "confirm",
     "reject", "disable", "delete", "clear", "add", "edit", "export",
-    "export-hotwords", "import", "cleanup", "stats", "evaluate", "observations",
+    "export-hotwords", "import", "dictionary", "cleanup", "stats", "evaluate", "observations",
     "explain",
   }
   local out = {}

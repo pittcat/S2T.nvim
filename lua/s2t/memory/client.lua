@@ -5,7 +5,7 @@ local uv = vim.uv or vim.loop
 local M = {}
 
 M.PROTOCOL_VERSION = 1
-M.SCHEMA_VERSION = 3
+M.SCHEMA_VERSION = 5
 
 local function expand_path(path)
   if type(path) ~= "string" or path == "" then
@@ -205,6 +205,12 @@ local function validate_optional_correct_fields(parsed, request)
   end
   if parsed.enhancement ~= nil and not valid_enhancement_value(parsed.enhancement) then
     return false
+  end
+  if parsed.project_revision ~= nil then
+    local revision = parsed.project_revision
+    if type(revision) ~= "number" or revision < 0 or revision ~= math.floor(revision) then
+      return false
+    end
   end
   if parsed.suggestions ~= nil then
     if type(parsed.suggestions) ~= "table" then
@@ -481,6 +487,8 @@ function M.init(cfg, cb)
   end)
 end
 
+local build_experience
+
 function M.correct(cfg, payload, cb)
   local request = {
     v = M.PROTOCOL_VERSION,
@@ -488,6 +496,10 @@ function M.correct(cfg, payload, cb)
     text = type(payload) == "table" and payload.text or "",
     observe = type(payload) == "table" and payload.observe == true,
   }
+  local experience = build_experience(payload)
+  if experience then
+    request.experience = experience
+  end
   local timeout = type(cfg) == "table" and cfg.timeout_ms or 100
   local args = { "correct" }
   local enhance = enhance_option(cfg)
@@ -503,16 +515,176 @@ function M.correct(cfg, payload, cb)
   }, cb)
 end
 
+local EXPERIENCE_SWITCHES = {
+  "context_v2",
+  "aliases_v2",
+  "technical",
+  "project_enabled",
+  "document_enabled",
+  "session_enabled",
+}
+
+local function valid_document_term(item)
+  if type(item) ~= "table" or type(item.target) ~= "string" or item.target == "" then
+    return false
+  end
+  if item.alias ~= nil and type(item.alias) ~= "string" then
+    return false
+  end
+  return true
+end
+
+local function valid_session_term(item)
+  if type(item) ~= "table" then
+    return false
+  end
+  if type(item.source) ~= "string" or item.source == ""
+    or type(item.target) ~= "string" or item.target == "" then
+    return false
+  end
+  local age = item.age_seconds
+  return type(age) == "number" and age >= 0 and age == math.floor(age)
+end
+
+---Build the optional P0/P1 `experience` object from caller-supplied context.
+---Returns nil when there is nothing valid to send; malformed items are
+---dropped rather than failing the whole request.
+---@param payload table|nil
+---@return table|nil
+build_experience = function(payload)
+  if type(payload) ~= "table" then
+    return nil
+  end
+  local experience = nil
+  local function ensure()
+    if not experience then
+      experience = {}
+    end
+    return experience
+  end
+  for _, key in ipairs(EXPERIENCE_SWITCHES) do
+    local value = payload[key]
+    if type(value) == "boolean" then
+      ensure()[key] = value
+    end
+  end
+  if type(payload.project_id) == "string" and payload.project_id ~= "" then
+    ensure().project_id = payload.project_id
+  end
+  if type(payload.project_revision) == "number" and payload.project_revision >= 0
+    and payload.project_revision == math.floor(payload.project_revision) then
+    ensure().project_revision = payload.project_revision
+  end
+  if type(payload.document_terms) == "table" then
+    local terms = {}
+    for _, item in ipairs(payload.document_terms) do
+      if valid_document_term(item) and #terms < 32 then
+        local entry = { target = item.target }
+        if type(item.alias) == "string" and item.alias ~= "" then
+          entry.alias = item.alias
+        end
+        table.insert(terms, entry)
+      end
+    end
+    if #terms > 0 then
+      ensure().document_terms = terms
+    end
+  end
+  if type(payload.session_terms) == "table" then
+    local terms = {}
+    for _, item in ipairs(payload.session_terms) do
+      if valid_session_term(item) and #terms < 64 then
+        table.insert(terms, {
+          source = item.source,
+          target = item.target,
+          age_seconds = item.age_seconds,
+        })
+      end
+    end
+    if #terms > 0 then
+      ensure().session_terms = terms
+    end
+  end
+  return experience
+end
+
 function M.learn(cfg, payload, cb)
   local timeout = type(cfg) == "table" and cfg.learn_timeout_ms or 2000
   local request = payload
   if type(payload) == "table" then
     request = vim.deepcopy(payload)
     request.mode = cli_mode_option(cfg)
+    local experience = build_experience(payload)
+    if experience then
+      request.experience = experience
+    end
   end
   return M.request(cfg, { "learn" }, request, {
     timeout_ms = timeout,
     validate = validate_learn,
+  }, cb)
+end
+
+local function validate_format(parsed, request)
+  if type(parsed.status) ~= "string"
+    or (parsed.status ~= "ok" and parsed.status ~= "unavailable") then
+    return false, { code = "invalid_response" }
+  end
+  if type(parsed.text) ~= "string" then
+    return false, { code = "invalid_response" }
+  end
+  if type(parsed.edits) ~= "table" then
+    return false, { code = "invalid_response" }
+  end
+  if parsed.status == "unavailable" then
+    if #parsed.edits > 0 or parsed.text ~= request.text then
+      return false, { code = "invalid_response" }
+    end
+    return true
+  end
+  local last_start = -1
+  local parts = {}
+  local pos = 1 -- 1-based byte cursor into request.text
+  for _, edit in ipairs(parsed.edits) do
+    if type(edit) ~= "table" then
+      return false, { code = "invalid_response" }
+    end
+    local start_pos, end_pos = edit.start, edit["end"]
+    if type(start_pos) ~= "number" or type(end_pos) ~= "number"
+      or start_pos ~= math.floor(start_pos) or end_pos ~= math.floor(end_pos)
+      or start_pos < 0 or start_pos > end_pos or end_pos > #request.text
+      or start_pos < last_start then
+      return false, { code = "invalid_response" }
+    end
+    if type(edit.replacement) ~= "string" then
+      return false, { code = "invalid_response" }
+    end
+    last_start = start_pos
+    table.insert(parts, request.text:sub(pos, start_pos))
+    table.insert(parts, edit.replacement)
+    pos = end_pos + 1
+  end
+  table.insert(parts, request.text:sub(pos))
+  if table.concat(parts) ~= parsed.text then
+    return false, { code = "invalid_response" }
+  end
+  return true
+end
+
+---Run the read-only `format` command (smart spacing preview). The response
+---carries `status` ("ok"/"unavailable"), `text` (formatted) and `edits`
+---(zero-based half-open byte ranges with replacements, sorted by start).
+---@param cfg table|nil memory config
+---@param payload table { text: string }
+---@param cb function(ok:boolean, err:table|nil, response:table|nil)
+function M.format(cfg, payload, cb)
+  local request = { v = M.PROTOCOL_VERSION, text = type(payload) == "table" and payload.text or "" }
+  local timeout = type(cfg) == "table" and cfg.timeout_ms or 100
+  return M.request(cfg, { "format" }, request, {
+    timeout_ms = timeout,
+    validate = function(parsed)
+      return validate_format(parsed, request)
+    end,
   }, cb)
 end
 

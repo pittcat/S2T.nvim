@@ -63,6 +63,174 @@ local function submit_memory_payload(payload)
   end
 end
 
+local function load_memory_context()
+  local ok, context = pcall(require, "s2t.memory.context")
+  if ok then
+    return context
+  end
+  return nil
+end
+
+---Build caller-supplied P0/P1 context (project/document/session) for one
+---correct request. `project` may be pre-resolved at session start.
+local function memory_caller_context(origin, memory_cfg, project)
+  local context = load_memory_context()
+  if not context then
+    return {}
+  end
+  local context_cfg = type(memory_cfg) == "table" and memory_cfg.context or {}
+  if type(context_cfg) ~= "table" then
+    context_cfg = {}
+  end
+  local out = {}
+  if context_cfg.project ~= false then
+    if not project and origin then
+      project = context.project_for_origin(origin)
+    end
+    if project and type(project.id) == "string" and project.id ~= "" then
+      out.project_id = project.id
+      local revision = context.project_revision(project.id)
+      if revision then
+        out.project_revision = revision
+      end
+    end
+  end
+  if context_cfg.document ~= false and origin and origin.bufnr
+    and vim.api.nvim_buf_is_valid(origin.bufnr) then
+    local terms = context.document_terms(origin.bufnr)
+    if #terms > 0 then
+      out.document_terms = terms
+    end
+  end
+  if context_cfg.session ~= false then
+    local terms = context.session_terms()
+    if #terms > 0 then
+      out.session_terms = terms
+    end
+  end
+  return out
+end
+
+---Map suggestion byte offsets from the original request text onto the
+---displayed text using the applied references; drop suggestions that overlap
+---an applied correction.
+local function map_suggestions_to_display(suggestions, applied)
+  if type(suggestions) ~= "table" or #suggestions == 0 then
+    return {}
+  end
+  local refs = {}
+  for _, ref in ipairs(type(applied) == "table" and applied or {}) do
+    if type(ref) == "table" and type(ref.source_bytes) == "table"
+      and type(ref.source_bytes[1]) == "number" and type(ref.source_bytes[2]) == "number"
+      and type(ref.from) == "string" and type(ref.to) == "string" then
+      table.insert(refs, ref)
+    end
+  end
+  if #refs == 0 then
+    return vim.deepcopy(suggestions)
+  end
+  table.sort(refs, function(a, b)
+    return a.source_bytes[1] < b.source_bytes[1]
+  end)
+  local out = {}
+  for _, suggestion in ipairs(suggestions) do
+    local start_pos, end_pos = suggestion.start, suggestion["end"]
+    if type(start_pos) == "number" and type(end_pos) == "number" then
+      local delta, overlap = 0, false
+      for _, ref in ipairs(refs) do
+        local ref_start, ref_end = ref.source_bytes[1], ref.source_bytes[2]
+        if ref_end <= start_pos then
+          delta = delta + (#ref.to - #ref.from)
+        elseif ref_start < end_pos then
+          overlap = true
+          break
+        end
+      end
+      if not overlap then
+        local mapped = vim.deepcopy(suggestion)
+        mapped.start = start_pos + delta
+        mapped["end"] = end_pos + delta
+        table.insert(out, mapped)
+      end
+    end
+  end
+  return out
+end
+
+local function valid_related_rules(value)
+  local out = {}
+  if type(value) ~= "table" then
+    return #out > 0 and out or nil
+  end
+  for _, ref in ipairs(value) do
+    if type(ref) == "table" and type(ref.id) == "string" and ref.id ~= ""
+      and type(ref.revision) == "number" and ref.revision >= 1
+      and ref.revision == math.floor(ref.revision) then
+      table.insert(out, { id = ref.id, revision = ref.revision })
+    end
+  end
+  return #out > 0 and out or nil
+end
+
+---Handle a suggestion action from the confirm window: update the session
+---term table, then optionally persist via `memory confirm add` or reject via
+---`memory reject-suggestion` (both transactional, best-effort).
+local function handle_suggestion_action(memory_cfg, mem, suggestion, action, project_id)
+  local context = load_memory_context()
+  if action == "accept_once" or action == "accept_always" then
+    if context then
+      context.add_session_term(project_id, suggestion.source, suggestion.target)
+    end
+  end
+  local db_generation = mem and mem.db_generation or nil
+  if type(db_generation) ~= "string" or db_generation == "" then
+    if action == "accept_always" or action == "reject" then
+      require("s2t.ui.notify").warn("记忆未就绪，未写入规则")
+    end
+    return
+  end
+  local client = require("s2t.memory.client")
+  if action == "accept_always" then
+    local payload = {
+      v = 1,
+      action = "add",
+      db_generation = db_generation,
+      source = suggestion.source,
+      target = suggestion.target,
+      state = "active",
+    }
+    local related = valid_related_rules(suggestion.related_rules)
+    if related then
+      payload.related_rules = related
+    end
+    client.confirm(memory_cfg, payload, function(ok, err, res)
+      if not ok then
+        require("s2t.ui.notify").warn("写入记忆规则失败（" .. tostring(err and err.code or "unknown_error") .. "），文本已按本次采纳修改")
+        return
+      end
+      require("s2t.ui.notify").info("已写入记忆规则")
+    end)
+  elseif action == "reject" then
+    local payload = {
+      v = 1,
+      db_generation = db_generation,
+      source = suggestion.source,
+      target = suggestion.target,
+    }
+    local related = valid_related_rules(suggestion.related_rules)
+    if related then
+      payload.related_rules = related
+    end
+    client.memory(memory_cfg, { "reject-suggestion" }, payload, function(ok, err)
+      if not ok then
+        require("s2t.ui.notify").warn("拒绝建议失败：" .. tostring(err and err.code or "unknown_error"))
+        return
+      end
+      require("s2t.ui.notify").info("已拒绝该建议")
+    end)
+  end
+end
+
 local function finish_memory_session(mem, final_text, recorded_only)
   if not mem then
     return
@@ -385,6 +553,8 @@ local function discard_session_memory(session)
     return
   end
   session.transcribe_confirm_pending = false
+  session.transcribe_project = nil
+  session.transcribe_memory_caller = nil
   if session.transcribe_memory_handle then
     local handle = session.transcribe_memory_handle
     session.transcribe_memory_handle = nil
@@ -930,6 +1100,17 @@ local function do_open_confirm(ctx, text, opts)
         opts.model_info or ""),
       text = text,
       enter = enter,
+      suggestions = ctx.suggestions,
+      format_fn = ctx.memory_format_fn,
+      on_excluded_edit = function(start_pos, end_pos, replacement, original)
+        if ctx.memory then
+          ctx.memory:record_excluded_edit(start_pos, end_pos, replacement, original)
+        end
+      end,
+      on_suggestion = function(suggestion, action)
+        local _, suggestion_memory_cfg = memory_config()
+        handle_suggestion_action(suggestion_memory_cfg, ctx.memory, suggestion, action, ctx.project_id)
+      end,
       on_accept = function(final_text)
         debug_log("confirm", "accept", {
           text_len = #final_text,
@@ -1122,8 +1303,16 @@ function M.transcribe_wav(path, opts)
   discard_session_memory(session)
   if memory_mode ~= "off" then
     local memory_session_mod = require("s2t.memory.session")
+    local project = nil
+    local context = load_memory_context()
+    local context_cfg = type(memory_cfg.context) == "table" and memory_cfg.context or {}
+    if context and context_cfg.project ~= false then
+      project = context.project_for_origin(session.transcribe_origin)
+    end
+    session.transcribe_project = project
     session.transcribe_memory = memory_session_mod.new({
       created_at = memory_session_mod.utc_now(),
+      project_id = project and project.id or nil,
     })
   end
 
@@ -1271,6 +1460,9 @@ function M.transcribe_wav(path, opts)
       if memory_session and memory_mode ~= "off" then
         local opened = false
         session.transcribe_confirm_pending = true
+        local caller = memory_caller_context(origin, memory_cfg, session.transcribe_project)
+        session.transcribe_memory_caller = caller
+        local caller_project_id = caller.project_id
         local function finish_correct(ok, err, response)
           if opened or not session.transcribe_confirm_pending or session.transcribe_cancelled
             or memory_token ~= session.transcribe_memory_token then
@@ -1297,12 +1489,39 @@ function M.transcribe_wav(path, opts)
                 interceptions = type(response.interceptions) == "table" and #response.interceptions or 0,
               })
             end
+            local context = load_memory_context()
+            if context and caller_project_id and type(response.project_revision) == "number" then
+              context.set_project_revision(caller_project_id, response.project_revision)
+            end
+            if memory_cfg.suggestions ~= false and type(response.suggestions) == "table"
+              and #response.suggestions > 0 then
+              local applied = memory_mode == "active" and type(response.applied) == "table"
+                and response.applied or {}
+              ctx.suggestions = map_suggestions_to_display(response.suggestions, applied)
+              ctx.project_id = caller_project_id
+            end
+            if memory_cfg.smart_format ~= false then
+              ctx.memory_format_fn = function(format_text, cb)
+                local ok_client, client = pcall(require, "s2t.memory.client")
+                if not ok_client or type(client.format) ~= "function" then
+                  cb(false, { code = "cli_unavailable" })
+                  return
+                end
+                client.format(memory_cfg, { text = format_text }, cb)
+              end
+            end
             if memory_mode == "active" and type(response.text) == "string" then
               display_text = response.text
             end
           else
             memory_session:on_correct_failure()
             if err then
+              if err.code == "stale_suggestion" and caller_project_id then
+                local context = load_memory_context()
+                if context then
+                  context.invalidate_project_revision(caller_project_id)
+                end
+              end
               log.warn("Memory", "correct fallback", { code = err.code or "unknown_error" })
             end
           end
@@ -1310,11 +1529,15 @@ function M.transcribe_wav(path, opts)
         end
 
         local ok_call, handle = pcall(function()
-          return require("s2t.memory.client").correct(memory_cfg, {
+          local payload = {
             v = 1,
             text = text,
             observe = memory_mode == "observe",
-          }, finish_correct)
+          }
+          for key, value in pairs(caller) do
+            payload[key] = value
+          end
+          return require("s2t.memory.client").correct(memory_cfg, payload, finish_correct)
         end)
         if not ok_call then
           finish_correct(false, { code = "cli_unavailable" }, nil)

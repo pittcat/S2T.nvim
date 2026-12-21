@@ -15,7 +15,7 @@ CLI 二进制需在 PATH 中，或把 `memory.bin` 配成绝对路径：
 ```bash
 cargo build --release --locked -p memory-cli --bin s2t-memory --features unicode,pinyin,spelling   # 在 s2t-memory 仓库执行
 install -m 0755 target/release/s2t-memory ~/.local/bin/s2t-memory
-s2t-memory --version   # 0.1.0 (protocol 1, schema 3)
+s2t-memory --version   # 0.1.0 (protocol 1, schema 5)
 s2t-memory setup       # 查看已编译的 enhance_options
 ```
 
@@ -33,7 +33,10 @@ s2t-memory setup       # 查看已编译的 enhance_options
     "timeout_ms": 100,
     "learn_timeout_ms": 2000,
     "manage_timeout_ms": 5000,
-    "highlight": true
+    "highlight": true,
+    "suggestions": true,
+    "smart_format": true,
+    "context": { "project": true, "document": true, "session": true }
   }
 }
 ```
@@ -50,6 +53,28 @@ s2t-memory setup       # 查看已编译的 enhance_options
 - 若词表/增强配置失效使 CLI 返回 `bad_arguments`，`correct` 按既有故障降级回退原文，不阻塞转写；修复配置或换回不带 `--enhance` 的配置即可恢复。
 
 注意：用户批准的纠错文字可能随既有润色或投递流程发送；首次启用时需知悉。`active` 下会跳过内置 `terms.correct`，避免内置规则二次覆盖已批准术语。
+
+## 建议展示与交互采纳（确认窗）
+
+`correct` 返回的只读 `suggestions`（最多 3 条，来源可为个人/项目/文档/会话/技术/词库）会在确认窗中以高亮 + 行尾提示展示，不改变正文。按 `gs` 打开选择菜单，对每条建议可：
+
+- **总是采纳（写入记忆规则）**：替换正文，并调用原子 `memory confirm add` 写入长期规则（携带 `db_generation` 与建议的 `related_rules`；失败会提示且正文保留为“仅本次”效果）。
+- **仅本次采纳**：只替换正文，并刷新会话级临时词表（同一会话后续 `correct` 会带上该词对）。
+- **拒绝该建议**：调用 `memory reject-suggestion` 事务性拒绝对应词对。
+
+采纳（无论哪种）都会把该处改动从 `learn` 的人工编辑快照中排除，避免把已接受建议误学为人工纠正；正文已变化导致建议失效时会提示并忽略。可用 `memory.suggestions = false` 关闭展示。
+
+## 智能排版（确认窗）
+
+确认窗按 `gf` 调用只读 `format` 命令预览智能排版（当前仅在汉字与完整拉丁术语/含字母数字型号交界插入空格），应用到可编辑正文并可用 `gu` 撤销。排版改动同样从 `learn` 快照排除，不写任何学习证据；`format` 不可用或库未就绪时保持关闭。可用 `memory.smart_format = false` 关闭。
+
+## 项目 / 文档 / 会话上下文
+
+`memory.context` 三个开关（默认全开）控制 `correct`/`learn` 请求携带的调用方上下文（CLI 不扫描项目文件，全部上下文由适配层提供）：
+
+- `project`：按录音时工作目录向上找最近 `.git` 确定项目根，生成并持久映射不透明 `project_id`（存于 `stdpath("data")/s2t/memory-projects.json`，`0600`；不同根不复用 ID），随请求发送；`correct` 响应的 `project_revision` 会被缓存，遇到 `stale_suggestion` 自动丢弃。`learn` 也携带 `project_id`（启用项目拒绝抑制）。
+- `document`：从当前缓冲区提取 `document_terms`（最多 32 项）：`中文（Term）`/`Term（中文）` 成对形式给出 `alias → target`，高频拉丁/技术词作为 `target`；只作只读建议。
+- `session`：维护会话级临时词表（随录音项目隔离、1800 秒闲置过期、最多 64 项 LRU），来源为确认窗采纳的建议；随 `correct` 请求发送，重启即清空。
 
 ## 数据存哪里
 
@@ -76,9 +101,11 @@ s2t-memory setup       # 查看已编译的 enhance_options
 | `meta` | `db_generation`；`memory clear` 会更换代次以隔离迟到事件 |
 | `policy_state` / `rule_meta` / `observations` / `daily_stats` / `skip_daily` / `telemetry_daily` / `competitions` | schema 2 的自适应学习策略、确认/自动归属、按录音观察、按日汇总与竞争标记 |
 | `feedback_daily` / `feedback_occurrences`、`observations.extra_hits` | schema 3 的反馈归因（`kept`/`reverted`/`competing`/`unknown`）与额外命中标记 |
-| `PRAGMA user_version` | schema 版本，当前 `3` |
+| 项目词包、项目拒绝与导出授权 | schema 4；插件随请求传入 `project_id`（见“项目 / 文档 / 会话上下文”），不管理项目词包 |
+| 候选词库、版本、索引与热词授权 | schema 5；启用的个人/项目词库提供只读建议，经 `:S2TMemory dictionary` 管理 |
+| `PRAGMA user_version` | schema 版本，当前 `5` |
 
-不持久化完整句子、左右上下文、音频、目标参数或模型提示词；日志只记录长度/状态/错误码，不记录正文。未审/暂停项与相关证据、过期观察/竞争/反馈与窗口外汇总按 30 天清理，active 规则保留至用户删除，事件接收窗口 24 小时。schema 1/2 旧库不会被只读 `correct` 隐式迁移，需先执行 `memory init`（升级前生成 `memory.sqlite3.bak.v<旧版本>`）。
+不持久化完整句子、左右上下文、音频、目标参数或模型提示词；日志只记录长度/状态/错误码，不记录正文。未审/暂停项与相关证据、过期观察/竞争/反馈与窗口外汇总按 30 天清理，active 规则保留至用户删除，事件接收窗口 24 小时。schema 1–4 旧库不会被只读 `correct` 隐式迁移，需先执行 `memory init`（升级前生成 `memory.sqlite3.bak.v<旧版本>`）。
 
 ## 第一次真实启用与看效果
 
@@ -107,6 +134,13 @@ Neovim：
 :S2TMemory policy --mode shadow
 :S2TMemory policy --mode auto --confirm-version dynamic-v2
 :S2TMemory export-hotwords --output PATH
+:S2TMemory dictionary import --input FILE --format txt|json --name NAME --scope personal|project [--project-id ID] [--source S --license L] [--apply --preview-token T]
+:S2TMemory dictionary list --scope S [--project-id ID]
+:S2TMemory dictionary show --name N --scope S [--project-id ID] [--version N]
+:S2TMemory dictionary enable|disable --name N --scope S --expected-revision R [--project-id ID]
+:S2TMemory dictionary rollback --name N --scope S --expected-revision R [--to-version V] [--project-id ID]
+:S2TMemory dictionary delete --name N --scope S --expected-revision R [--project-id ID] （交互确认）
+:S2TMemory dictionary allow-export|revoke-export --name N --scope S --expected-revision R --target T [--project-id ID] [--version N]
 :S2TMemory stats
 :S2TMemory evaluate
 :S2TMemory observations list [--show-words]
@@ -119,6 +153,7 @@ Neovim：
 - `policy` 只读查看当前模式；切换 `shadow`/`legacy` 可关闭自动晋升，`auto` 必须带 `--confirm-version dynamic-v2` 且同版本已有合格类别。`observe` 展示模式不改正文，但 `auto` 仍会更新存储规则。
 - `stats` / `evaluate` / `observations list` / `explain` 为只读诊断命令，不创建或迁移数据库；`observations` 默认隐藏词形，需显式 `--show-words`。
 - `export-hotwords` 只导出已明确确认且 `active` 的目标词，一行一个，文件 `0600`；不包含错误写法、计数或历史。
+- `dictionary` 管理版本化候选词库：`import` 默认只读预览（差异、无效/重复/冲突计数与 `preview_token`），`--apply --preview-token` 在单事务内重验并写入新版本；`list/show` 只读；`enable/disable/rollback/delete` 需 `--expected-revision`（`delete` 需 `--yes` 或交互确认，清除全部版本、索引与导出授权）；`allow-export/revoke-export` 管理当前版本目标词的热词导出授权。项目词库必须带 `--project-id`。词库命中只作为只读建议（`origin_kind:"dictionary"`），不自动修改正文或生成规则。
 
 CLI（与插件使用同一个数据目录）：
 

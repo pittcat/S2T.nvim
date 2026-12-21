@@ -56,6 +56,7 @@ local function main_fake()
     fake.learn_calls = {}
     fake.memory_calls = {}
     fake.read_calls = {}
+    fake.format_calls = {}
     fake.correct_cancelled = 0
     fake.correct_handler = nil
   end
@@ -114,6 +115,31 @@ local function main_fake()
           feedback = { kept = 0, reverted = 0, competing = 0, unknown = 0 },
           skipped = {},
         })
+      end)
+    end
+    return { cancel = function() end }
+  end
+  function fake.format(cfg, payload, cb)
+    fake.format_calls = fake.format_calls or {}
+    table.insert(fake.format_calls, {
+      cfg = vim.deepcopy(cfg),
+      payload = vim.deepcopy(payload),
+    })
+    if cb then
+      vim.schedule(function()
+        if payload.text == "用Neovim写代码" then
+          cb(true, nil, {
+            v = 1,
+            status = "ok",
+            text = "用 Neovim 写代码",
+            edits = {
+              { start = 3, ["end"] = 3, replacement = " " },
+              { start = 9, ["end"] = 9, replacement = " " },
+            },
+          })
+        else
+          cb(true, nil, { v = 1, status = "ok", text = payload.text, edits = {} })
+        end
       end)
     end
     return { cancel = function() end }
@@ -1091,6 +1117,237 @@ local function main_fake()
     support.eq(polish_payload.segments[2].after, "请使用Neovim打开", "model rewrite not human diff")
     support.eq(#polish_payload.segments[2].applied, 0, "polish has no applied")
 
+    -- Scenario 7: caller context (project/document/session terms) is passed to
+    -- correct; suggestions display in the local confirm window and can be
+    -- accepted once/always or rejected; smart format applies and can be undone;
+    -- accepted suggestions and tool formatting are excluded from learn.
+    support.configure({
+      memory = {
+        mode = "observe",
+        data_dir = support.root .. "/memory-suggest",
+        timeout_ms = 800,
+        suggestions = true,
+        smart_format = true,
+      },
+    })
+    local context_mod = require("s2t.memory.context")
+    context_mod._reset()
+    local project = context_mod.project_for_dir(vim.fn.getcwd())
+    context_mod.add_session_term(project.id, "兰途", "BlueMap")
+    fake.reset()
+    local suggestion_response = function(payload)
+      return {
+        v = 1,
+        text = payload.text,
+        applied = {},
+        db_generation = "g-suggest",
+        not_ready = false,
+        suggestions = {
+          {
+            start = 3,
+            ["end"] = 12,
+            source = "牛维姆",
+            target = "Neovim",
+            matched_form = "牛维姆",
+            matched_kind = "alias",
+            support = "session",
+            reasons = { "session_term" },
+            score = 0.8,
+          },
+        },
+      }
+    end
+    fake.correct_handler = function(payload, cb)
+      vim.schedule(function()
+        cb(true, nil, suggestion_response(payload))
+      end)
+    end
+
+    local origin7 = make_origin()
+    vim.api.nvim_buf_set_lines(origin7, 0, -1, false, {
+      "Neovim（牛维姆）与 Banana API 的 Banana 配置",
+    })
+    local base_open7 = #opened
+    last_doubao_opts = nil
+    orch.transcribe_wav(wav_path, { local_only = true })
+    support.wait(function()
+      return last_doubao_opts ~= nil
+    end, 1000)
+    last_doubao_opts.on_final("用牛维姆写代码", { duration = 0.5 })
+    support.wait(function()
+      return #opened == base_open7 + 1
+    end, 1500)
+    support.wait(function()
+      return #fake.correct_calls == 1
+    end, 1000)
+
+    local correct7 = fake.correct_calls[1].payload
+    support.eq(correct7.project_id, project.id, "project_id passed to correct")
+    support.truthy(type(correct7.document_terms) == "table", "document terms passed")
+    local doc_pair = nil
+    for _, term in ipairs(correct7.document_terms or {}) do
+      if term.target == "Neovim" then
+        doc_pair = term
+      end
+    end
+    support.truthy(doc_pair ~= nil and doc_pair.alias == "牛维姆", "document alias pair passed")
+    support.eq(correct7.session_terms[1].source, "兰途", "session terms passed")
+    support.eq(correct7.session_terms[1].target, "BlueMap", "session target passed")
+
+    local confirm7 = opened[#opened]
+    support.truthy(type(confirm7.opts.suggestions) == "table" and #confirm7.opts.suggestions == 1,
+      "suggestions reach the confirm window")
+    support.eq(confirm7.handle.get_buf_text(), "用牛维姆写代码", "observe keeps original text")
+    local suggest_ns = vim.api.nvim_get_namespaces()["s2t-memory-suggestions"]
+    support.truthy(suggest_ns ~= nil, "suggestion namespace exists")
+    local suggest_marks = vim.api.nvim_buf_get_extmarks(confirm7.handle.bufnr, suggest_ns, 0, -1, {})
+    support.eq(#suggest_marks, 1, "suggestion rendered as extmark")
+
+    -- Accept once via the gs menu: text changes, no rule write, session term updates.
+    local saved_ui_select = vim.ui.select
+    local ui_select_script = { 1, 2 } -- first select: suggestion #1; second: 仅本次采纳
+    local ui_select_step = 0
+    vim.ui.select = function(items, opts, on_choice)
+      ui_select_step = ui_select_step + 1
+      on_choice(items[ui_select_script[ui_select_step]])
+    end
+    focus(confirm7.handle)
+    settle(30)
+    keys("gs")
+    support.wait(function()
+      return confirm7.handle.get_buf_text() == "用Neovim写代码"
+    end, 1000)
+    support.eq(ui_select_step, 2, "gs drives both select prompts")
+    support.eq(#fake.confirm_calls, 0, "accept-once does not write a rule")
+    local session_terms7 = context_mod.session_terms()
+    local has_neovim_term = false
+    for _, term in ipairs(session_terms7) do
+      if term.source == "牛维姆" and term.target == "Neovim" then
+        has_neovim_term = true
+      end
+    end
+    support.truthy(has_neovim_term, "accepted suggestion refreshes the session term table")
+
+    -- Smart format via gf applies edits; gu undoes them.
+    keys("gf")
+    support.wait(function()
+      return confirm7.handle.get_buf_text() == "用 Neovim 写代码"
+    end, 1000)
+    support.eq(#fake.format_calls, 1, "gf calls the format command")
+    keys("gu")
+    support.wait(function()
+      return confirm7.handle.get_buf_text() == "用Neovim写代码"
+    end, 1000)
+
+    -- Human edit on top, then accept: learn excludes the accepted suggestion.
+    vim.api.nvim_buf_set_lines(confirm7.handle.bufnr, 0, -1, false, { "用Neovim写代码。" })
+    keys("<CR>")
+    support.wait(function()
+      return #fake.learn_calls == 1
+    end, 1500)
+    local learn7 = fake.learn_calls[1].payload
+    support.eq(learn7.segments[1].before, "用牛维姆写代码", "learn before is displayed text")
+    support.eq(learn7.segments[1].after, "用牛维姆写代码。", "accepted suggestion excluded from learn")
+    support.eq(learn7.project_id, project.id, "learn payload carries project_id")
+    vim.ui.select = saved_ui_select
+
+    -- Accept always writes a rule via memory confirm add.
+    fake.reset()
+    fake.correct_handler = function(payload, cb)
+      vim.schedule(function()
+        cb(true, nil, suggestion_response(payload))
+      end)
+    end
+    context_mod.add_session_term(project.id, "兰途", "BlueMap")
+    local origin7b = make_origin()
+    local base_open7b = #opened
+    last_doubao_opts = nil
+    orch.transcribe_wav(wav_path, { local_only = true })
+    support.wait(function()
+      return last_doubao_opts ~= nil
+    end, 1000)
+    last_doubao_opts.on_final("用牛维姆写代码", { duration = 0.5 })
+    support.wait(function()
+      return #opened == base_open7b + 1
+    end, 1500)
+    local confirm7b = opened[#opened]
+    ui_select_script = { 1, 1 } -- suggestion #1, then 总是采纳
+    ui_select_step = 0
+    vim.ui.select = function(items, opts, on_choice)
+      ui_select_step = ui_select_step + 1
+      on_choice(items[ui_select_script[ui_select_step]])
+    end
+    focus(confirm7b.handle)
+    settle(30)
+    keys("gs")
+    support.wait(function()
+      return #fake.confirm_calls == 1
+    end, 1000)
+    support.eq(fake.confirm_calls[1].payload.action, "add", "accept-always confirms an add")
+    support.eq(fake.confirm_calls[1].payload.source, "牛维姆", "confirmed source")
+    support.eq(fake.confirm_calls[1].payload.target, "Neovim", "confirmed target")
+    support.eq(fake.confirm_calls[1].payload.db_generation, "g-suggest", "confirmed generation")
+    support.eq(confirm7b.handle.get_buf_text(), "用Neovim写代码", "accept-always also applies text")
+    vim.ui.select = saved_ui_select
+    focus(confirm7b.handle)
+    keys("q")
+
+    -- Reject drives memory reject-suggestion.
+    fake.reset()
+    fake.correct_handler = function(payload, cb)
+      vim.schedule(function()
+        cb(true, nil, suggestion_response(payload))
+      end)
+    end
+    context_mod.add_session_term(project.id, "兰途", "BlueMap")
+    local origin7c = make_origin()
+    local base_open7c = #opened
+    last_doubao_opts = nil
+    orch.transcribe_wav(wav_path, { local_only = true })
+    support.wait(function()
+      return last_doubao_opts ~= nil
+    end, 1000)
+    last_doubao_opts.on_final("用牛维姆写代码", { duration = 0.5 })
+    support.wait(function()
+      return #opened == base_open7c + 1
+    end, 1500)
+    local confirm7c = opened[#opened]
+    ui_select_script = { 1, 3 } -- suggestion #1, then 拒绝该建议
+    ui_select_step = 0
+    vim.ui.select = function(items, opts, on_choice)
+      ui_select_step = ui_select_step + 1
+      on_choice(items[ui_select_script[ui_select_step]])
+    end
+    focus(confirm7c.handle)
+    settle(30)
+    keys("gs")
+    support.wait(function()
+      return #fake.memory_calls == 1
+    end, 1000)
+    support.eq(fake.memory_calls[1].argv, { "reject-suggestion" }, "reject uses reject-suggestion")
+    support.eq(fake.memory_calls[1].payload.source, "牛维姆", "rejected source")
+    support.eq(fake.memory_calls[1].payload.target, "Neovim", "rejected target")
+    support.eq(confirm7c.handle.get_buf_text(), "用牛维姆写代码", "reject leaves text unchanged")
+    vim.ui.select = saved_ui_select
+    focus(confirm7c.handle)
+    keys("q")
+
+    -- Dictionary management commands pass argv through to the CLI.
+    fake.reset()
+    reset_echo()
+    vim.cmd("S2TMemory dictionary list --scope personal")
+    support.wait(function()
+      return #fake.memory_calls == 1
+    end, 1000)
+    support.eq(fake.memory_calls[1].argv, { "dictionary", "list", "--scope", "personal" },
+      "dictionary list argv")
+    wait_echo("词库")
+    fake.memory_calls = {}
+    vim.cmd("S2TMemory dictionary import --input /tmp/nope.txt --format txt --name demo --scope project --source s --license MIT")
+    local dict_err_output = wait_echo("project-id")
+    support.eq(#fake.memory_calls, 0, "project scope without project-id rejected locally")
+    support.truthy(dict_err_output:find("project", 1, true) ~= nil, "project-id error explained")
+
     provider.select_provider_interactive = saved_provider.select_provider_interactive
     provider.get_default_provider = saved_provider.get_default_provider
     provider.set_default_provider = saved_provider.set_default_provider
@@ -1150,7 +1407,7 @@ local function main_real_cli()
     client.init(cfg, cb)
   end)
   support.truthy(ok, "real CLI init succeeded: " .. tostring(err and err.code))
-  support.eq(init_res.schema_version, 3, "real init schema version")
+  support.eq(init_res.schema_version, 5, "real init schema version")
   support.truthy(type(init_res.db_generation) == "string" and init_res.db_generation ~= "",
     "real init generation")
   local generation = init_res.db_generation
@@ -1436,6 +1693,104 @@ local function main_real_cli()
   end)
   support.eq(ok_conflict, false, "real confirm active conflict rejected")
   support.eq(err_conflict.code, "conflict", "real confirm conflict code")
+
+  -- New adapter features against the real binary: format, caller context
+  -- (document/session terms), and the dictionary management roundtrip.
+  local ok_fmt, err_fmt, formatted = await(function(cb)
+    client.format(cfg, { text = "用Neovim写代码" }, cb)
+  end)
+  support.truthy(ok_fmt, "real format succeeded: " .. tostring(err_fmt and err_fmt.code))
+  support.eq(formatted.status, "ok", "real format status ok")
+  support.eq(formatted.text, "用 Neovim 写代码", "real format inserts CJK/latin spaces")
+  support.eq(#formatted.edits, 2, "real format returns both edits")
+
+  local ok_doc, err_doc, doc_res = await(function(cb)
+    client.correct(cfg, {
+      text = "打开维艾斯科德走兰途看看",
+      observe = true,
+      document_terms = { { target = "VS Code", alias = "维艾斯科德" } },
+      session_terms = { { source = "兰途", target = "BlueMap", age_seconds = 5 } },
+    }, cb)
+  end)
+  support.truthy(ok_doc, "real correct with caller context succeeded: " .. tostring(err_doc and err_doc.code))
+  local doc_suggestion = nil
+  local session_suggestion = nil
+  for _, item in ipairs(doc_res.suggestions or {}) do
+    if item.source == "维艾斯科德" then
+      doc_suggestion = item
+    elseif item.source == "兰途" then
+      session_suggestion = item
+    end
+  end
+  support.truthy(doc_suggestion ~= nil and doc_suggestion.target == "VS Code",
+    "document term yields a read-only suggestion")
+  support.truthy(session_suggestion ~= nil and session_suggestion.target == "BlueMap",
+    "session term yields a read-only suggestion")
+  support.eq(doc_res.text, "打开维艾斯科德走兰途看看", "caller context never changes observe text")
+
+  local dict_path = support.root .. "/dict.json"
+  support.write_file(dict_path, vim.json.encode({
+    kind = "s2t-memory-dictionary",
+    format_version = 1,
+    source = "tests",
+    license = "MIT",
+    terms = {
+      { target = "RustRover", aliases = { "拉斯特罗弗" }, source_type = "user" },
+      { target = "Neovim", aliases = vim.NIL, source_type = "user" },
+    },
+  }))
+  local dict_argv = { "dictionary", "import", "--input", dict_path, "--format", "json",
+    "--name", "adapter-dict", "--scope", "personal" }
+  local ok_dprev, err_dprev, dprev = await(function(cb)
+    client.memory(cfg, dict_argv, cb)
+  end)
+  support.truthy(ok_dprev, "real dictionary preview succeeded: " .. tostring(err_dprev and err_dprev.code))
+  support.eq(dprev.applied, false, "dictionary import preview is read-only")
+  support.truthy(type(dprev.preview_token) == "string" and dprev.preview_token ~= "",
+    "dictionary preview returns a token")
+  local apply_argv = vim.deepcopy(dict_argv)
+  table.insert(apply_argv, "--apply")
+  table.insert(apply_argv, "--preview-token")
+  table.insert(apply_argv, dprev.preview_token)
+  local ok_dapp, err_dapp, dapp = await(function(cb)
+    client.memory(cfg, apply_argv, cb)
+  end)
+  support.truthy(ok_dapp, "real dictionary apply succeeded: " .. tostring(err_dapp and err_dapp.code))
+  support.eq(dapp.name, "adapter-dict", "applied dictionary name")
+  support.eq(dapp.version, 1, "first dictionary version")
+
+  local ok_dlist, err_dlist, dlist = await(function(cb)
+    client.memory(cfg, { "dictionary", "list", "--scope", "personal" }, cb)
+  end)
+  support.truthy(ok_dlist, "real dictionary list succeeded: " .. tostring(err_dlist and err_dlist.code))
+  local listed = nil
+  for _, item in ipairs(dlist.dictionaries or {}) do
+    if item.name == "adapter-dict" then
+      listed = item
+    end
+  end
+  support.truthy(listed ~= nil and listed.enabled, "dictionary listed and enabled")
+  local dict_revision = listed and listed.revision or nil
+
+  local ok_ddict, err_ddict, dict_correct = await(function(cb)
+    client.correct(cfg, { text = "打开拉斯特罗弗", observe = true }, cb)
+  end)
+  support.truthy(ok_ddict, "real correct with dictionary succeeded: " .. tostring(err_ddict and err_ddict.code))
+  local dict_suggestion = nil
+  for _, item in ipairs(dict_correct.suggestions or {}) do
+    if item.target == "RustRover" then
+      dict_suggestion = item
+    end
+  end
+  support.truthy(dict_suggestion ~= nil and dict_suggestion.origin_kind == "dictionary",
+    "enabled dictionary yields read-only dictionary suggestion")
+
+  local ok_ddel, err_ddel = await(function(cb)
+    client.memory(cfg, { "dictionary", "delete", "--name", "adapter-dict",
+      "--scope", "personal", "--expected-revision", tostring(dict_revision), "--yes" }, cb)
+  end)
+  support.truthy(ok_ddel, "real dictionary delete succeeded: " .. tostring(err_ddel and err_ddel.code))
+
   print("PASS memory real CLI")
 end
 

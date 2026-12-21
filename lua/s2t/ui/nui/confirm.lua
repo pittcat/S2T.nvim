@@ -6,6 +6,8 @@ local uv = vim.uv or vim.loop
 
 local M = {}
 
+local suggestion_ns = vim.api.nvim_create_namespace("s2t-memory-suggestions")
+
 local function get_buf_text(bufnr)
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
   return table.concat(lines, "\n")
@@ -213,16 +215,285 @@ function M.open(opts)
     end)
   end
 
+  -- Read-only memory suggestions (adapter-mapped display offsets) and the
+  -- optional smart-format preview. Suggestions never change text on their
+  -- own; the user picks an action explicitly via `gs`.
+  local suggestions = {}
+  if type(opts.suggestions) == "table" then
+    for index, item in ipairs(opts.suggestions) do
+      if type(item) == "table" and type(item.start) == "number" and type(item["end"]) == "number"
+        and type(item.source) == "string" and type(item.target) == "string" then
+        local copy = vim.tbl_extend("force", { index = index }, item)
+        suggestions[#suggestions + 1] = copy
+      end
+    end
+  end
+  local format_stack = {}
+  local formatting = false
+
+  local function offset_to_row_col(text, offset)
+    local row = 0
+    local line_start = 1
+    while line_start <= offset do
+      local nl = text:find("\n", line_start, true)
+      if not nl or nl > offset then
+        return row, offset - (line_start - 1)
+      end
+      row = row + 1
+      line_start = nl + 1
+    end
+    return row, 0
+  end
+
+  local function render_suggestions()
+    if closed or not popup.bufnr or not vim.api.nvim_buf_is_valid(popup.bufnr) then
+      return
+    end
+    pcall(vim.api.nvim_set_hl, 0, "S2TSuggestion", { link = "Underlined", default = true })
+    vim.api.nvim_buf_clear_namespace(popup.bufnr, suggestion_ns, 0, -1)
+    local text = get_buf_text(popup.bufnr)
+    for position, suggestion in ipairs(suggestions) do
+      if not suggestion.applied and not suggestion.stale then
+        if suggestion["end"] <= #text
+          and text:sub(suggestion.start + 1, suggestion["end"]) == suggestion.source then
+          local srow, scol = offset_to_row_col(text, suggestion.start)
+          local erow, ecol = offset_to_row_col(text, suggestion["end"])
+          if srow == erow then
+            pcall(vim.api.nvim_buf_set_extmark, popup.bufnr, suggestion_ns, srow, scol, {
+              end_row = erow,
+              end_col = ecol,
+              hl_group = "S2TSuggestion",
+              virt_text = {
+                { string.format(" ⇐ 建议: %s（gs 处理 #%d）", suggestion.target, position), "Comment" },
+              },
+              virt_text_pos = "eol",
+            })
+          end
+        else
+          suggestion.stale = true
+        end
+      end
+    end
+  end
+
+  local function shift_suggestions(from_offset, delta)
+    if delta == 0 then
+      return
+    end
+    for _, suggestion in ipairs(suggestions) do
+      if not suggestion.applied then
+        if suggestion.start >= from_offset then
+          suggestion.start = math.max(0, suggestion.start + delta)
+          suggestion["end"] = math.max(suggestion.start, suggestion["end"] + delta)
+        elseif suggestion["end"] > from_offset then
+          suggestion.stale = true
+        end
+      end
+    end
+  end
+
+  local function apply_replacement(start_pos, end_pos, replacement)
+    local text = get_buf_text(popup.bufnr)
+    local original = text:sub(start_pos + 1, end_pos)
+    text = text:sub(1, start_pos) .. replacement .. text:sub(end_pos + 1)
+    set_buf_text(popup.bufnr, text)
+    shift_suggestions(end_pos, #replacement - (end_pos - start_pos))
+    return original
+  end
+
+  local function apply_suggestion(suggestion, action)
+    if closed or suggestion.applied then
+      return
+    end
+    local text = get_buf_text(popup.bufnr)
+    if suggestion["end"] > #text
+      or text:sub(suggestion.start + 1, suggestion["end"]) ~= suggestion.source then
+      notify.warn("建议已失效（正文已变化），已忽略")
+      suggestion.stale = true
+      render_suggestions()
+      return
+    end
+    local original = apply_replacement(suggestion.start, suggestion["end"], suggestion.target)
+    suggestion.applied = true
+    render_suggestions()
+    if opts.on_excluded_edit then
+      pcall(opts.on_excluded_edit, suggestion.start, suggestion["end"], suggestion.target, original)
+    end
+    if opts.on_suggestion then
+      pcall(opts.on_suggestion, suggestion, action)
+    end
+  end
+
+  local function suggestion_menu()
+    local candidates = {}
+    for position, suggestion in ipairs(suggestions) do
+      if not suggestion.applied and not suggestion.stale then
+        table.insert(candidates, {
+          position = position,
+          suggestion = suggestion,
+          label = string.format("#%d  %s → %s", position, suggestion.source, suggestion.target),
+        })
+      end
+    end
+    if #candidates == 0 then
+      notify.info("没有可用建议")
+      return
+    end
+    vim.ui.select(candidates, {
+      prompt = "选择建议",
+      format_item = function(item)
+        return item.label
+      end,
+    }, function(choice)
+      if not choice then
+        return
+      end
+      local suggestion = choice.suggestion
+      vim.ui.select({ "总是采纳（写入记忆规则）", "仅本次采纳", "拒绝该建议" }, {
+        prompt = string.format("%s → %s", suggestion.source, suggestion.target),
+      }, function(action_choice)
+        if not action_choice then
+          return
+        end
+        if action_choice:find("总是") then
+          apply_suggestion(suggestion, "accept_always")
+        elseif action_choice:find("仅本次") then
+          apply_suggestion(suggestion, "accept_once")
+        else
+          suggestion.applied = true
+          render_suggestions()
+          if opts.on_suggestion then
+            pcall(opts.on_suggestion, suggestion, "reject")
+          end
+        end
+      end)
+    end)
+  end
+
+  local function apply_format()
+    if closed or formatting then
+      return
+    end
+    if type(opts.format_fn) ~= "function" then
+      notify.info("智能排版不可用")
+      return
+    end
+    formatting = true
+    local text = get_buf_text(popup.bufnr)
+    opts.format_fn(text, function(ok, err, response)
+      formatting = false
+      if closed then
+        return
+      end
+      if not ok or type(response) ~= "table" then
+        notify.warn("智能排版失败：" .. tostring(err and err.code or "unknown_error"))
+        return
+      end
+      if response.status == "unavailable" or type(response.edits) ~= "table" or #response.edits == 0 then
+        notify.info("智能排版无可用修改")
+        return
+      end
+      local current = get_buf_text(popup.bufnr)
+      if current ~= text then
+        notify.warn("正文已变化，未应用排版")
+        return
+      end
+      local applied = {}
+      for i = #response.edits, 1, -1 do
+        local edit = response.edits[i]
+        local original = current:sub(edit.start + 1, edit["end"])
+        current = current:sub(1, edit.start) .. edit.replacement .. current:sub(edit["end"] + 1)
+        table.insert(applied, 1, {
+          start = edit.start,
+          ["end"] = edit["end"],
+          replacement = edit.replacement,
+          original = original,
+        })
+        if opts.on_excluded_edit then
+          pcall(opts.on_excluded_edit, edit.start, edit["end"], edit.replacement, original)
+        end
+      end
+      set_buf_text(popup.bufnr, current)
+      local shift_records = {}
+      for _, suggestion in ipairs(suggestions) do
+        if not suggestion.applied then
+          local delta = 0
+          local overlaps = false
+          for _, edit in ipairs(response.edits) do
+            if edit["end"] <= suggestion.start then
+              delta = delta + (#edit.replacement - (edit["end"] - edit.start))
+            elseif edit.start < suggestion["end"] then
+              overlaps = true
+            end
+          end
+          if overlaps then
+            suggestion.stale = true
+          elseif delta ~= 0 then
+            suggestion.start = suggestion.start + delta
+            suggestion["end"] = suggestion["end"] + delta
+            table.insert(shift_records, { suggestion = suggestion, delta = delta })
+          end
+        end
+      end
+      table.insert(format_stack, { applied = applied, shifts = shift_records })
+      render_suggestions()
+      notify.info("已应用智能排版（gu 撤销）")
+    end)
+  end
+
+  local function undo_format()
+    if closed then
+      return
+    end
+    local entry = table.remove(format_stack)
+    if not entry then
+      notify.info("没有可撤销的排版")
+      return
+    end
+    local applied = entry.applied
+    local deltas = {}
+    local acc = 0
+    for i, edit in ipairs(applied) do
+      deltas[i] = acc
+      acc = acc + (#edit.replacement - (edit["end"] - edit.start))
+    end
+    local text = get_buf_text(popup.bufnr)
+    for i = #applied, 1, -1 do
+      local edit = applied[i]
+      local pos0 = edit.start + deltas[i]
+      text = text:sub(1, pos0) .. edit.original .. text:sub(pos0 + #edit.replacement + 1)
+    end
+    set_buf_text(popup.bufnr, text)
+    for _, record in ipairs(entry.shifts or {}) do
+      local suggestion = record.suggestion
+      if not suggestion.applied then
+        suggestion.start = math.max(0, suggestion.start - record.delta)
+        suggestion["end"] = math.max(suggestion.start, suggestion["end"] - record.delta)
+        suggestion.stale = false
+      end
+    end
+    render_suggestions()
+    notify.info("已撤销智能排版")
+  end
+
   vim.keymap.set("n", "q", cancel, { buffer = popup.bufnr, nowait = true, silent = true })
   vim.keymap.set("n", "<Esc>", cancel, { buffer = popup.bufnr, nowait = true, silent = true })
   vim.keymap.set("n", "<CR>", accept, { buffer = popup.bufnr, nowait = true, silent = true })
   vim.keymap.set({ "n", "i" }, "<C-s>", accept, { buffer = popup.bufnr, nowait = true, silent = true })
   vim.keymap.set("n", "y", copy, { buffer = popup.bufnr, nowait = true, silent = true })
   vim.keymap.set("n", "p", polish, { buffer = popup.bufnr, nowait = true, silent = true })
+  vim.keymap.set("n", "gs", suggestion_menu, { buffer = popup.bufnr, nowait = true, silent = true })
+  vim.keymap.set("n", "gf", apply_format, { buffer = popup.bufnr, nowait = true, silent = true })
+  vim.keymap.set("n", "gu", undo_format, { buffer = popup.bufnr, nowait = true, silent = true })
 
   vim.keymap.set("n", "?", function()
-    vim.api.nvim_echo({ { "Enter/Ctrl-s: paste, y: copy, p: polish, q: cancel", "Normal" } }, false, {})
+    vim.api.nvim_echo({ {
+      "Enter/Ctrl-s: paste, y: copy, p: polish, gs: 建议, gf: 智能排版, gu: 撤销排版, q: cancel",
+      "Normal",
+    } }, false, {})
   end, { buffer = popup.bufnr, nowait = true, silent = true })
+
+  render_suggestions()
 
   -- Record the tabpage where popup is located, to determine if it's a cross-tab switch
   local popup_tabpage = vim.api.nvim_win_get_tabpage(popup.winid)

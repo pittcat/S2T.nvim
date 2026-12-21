@@ -7,6 +7,7 @@ local suites = {
   "tests/unit/dispatch.lua",
   "tests/unit/tmux.lua",
   "tests/unit/memory_client.lua",
+  "tests/unit/memory_experience.lua",
   "tests/integration/receiver.lua",
   "tests/integration/claude_adapter.lua",
   "tests/integration/receiver_manager.lua",

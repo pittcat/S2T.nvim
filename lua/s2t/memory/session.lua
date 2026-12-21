@@ -57,6 +57,7 @@ function M.new(opts)
     created_at = opts.created_at or M.utc_now(),
     history_id = opts.history_id,
     db_generation = nil,
+    project_id = type(opts.project_id) == "string" and opts.project_id or nil,
     ready = false,
     segments = {},
     current_stage = "asr",
@@ -64,6 +65,7 @@ function M.new(opts)
     before = nil,
     current_applied = {},
     pending_applied = {},
+    excluded_edits = {},
     submitted = false,
     discarded = false,
   }, Session)
@@ -116,6 +118,49 @@ function Session:get_current_applied()
   return deepcopy(self.current_applied or {})
 end
 
+local function revert_excluded(after, edits)
+  if type(after) ~= "string" or type(edits) ~= "table" or #edits == 0 then
+    return after
+  end
+  local ordered = {}
+  for _, edit in ipairs(edits) do
+    table.insert(ordered, edit)
+  end
+  table.sort(ordered, function(a, b)
+    return a.start_pos > b.start_pos
+  end)
+  local text = after
+  for _, edit in ipairs(ordered) do
+    local from = edit.start_pos + 1
+    local to = edit.start_pos + #edit.replacement
+    if text:sub(from, to) == edit.replacement then
+      text = text:sub(1, edit.start_pos) .. edit.original .. text:sub(to + 1)
+    end
+  end
+  return text
+end
+
+---Record an adapter-applied change (accepted suggestion or tool formatting)
+---so it is excluded from the human-edit snapshot submitted to `learn`.
+---`start_pos`/`end_pos` are zero-based half-open byte offsets in the
+---displayed text at the time of application; `original` is the text slice
+---that was replaced.
+function Session:record_excluded_edit(start_pos, end_pos, replacement, original)
+  if self.discarded or self.submitted then
+    return
+  end
+  if type(start_pos) ~= "number" or type(end_pos) ~= "number" or start_pos < 0
+    or end_pos < start_pos or type(replacement) ~= "string" or type(original) ~= "string" then
+    return
+  end
+  table.insert(self.excluded_edits, {
+    start_pos = start_pos,
+    end_pos = end_pos,
+    replacement = replacement,
+    original = original,
+  })
+end
+
 local function append_current(self, after)
   if self.before == nil then
     return
@@ -124,6 +169,8 @@ local function append_current(self, after)
   if type(after) ~= "string" then
     after = before
   end
+  after = revert_excluded(after, self.excluded_edits)
+  self.excluded_edits = {}
   self.segments[#self.segments + 1] = {
     stage = self.current_stage,
     before = before,
@@ -166,7 +213,7 @@ local function has_changes(segments)
 end
 
 local function build_payload(self, segments)
-  return {
+  local payload = {
     v = 1,
     event_id = self.event_id,
     created_at = self.created_at,
@@ -174,6 +221,10 @@ local function build_payload(self, segments)
     db_generation = self.db_generation,
     segments = segments,
   }
+  if type(self.project_id) == "string" and self.project_id ~= "" then
+    payload.project_id = self.project_id
+  end
+  return payload
 end
 
 function Session:clear_sensitive()
@@ -181,6 +232,7 @@ function Session:clear_sensitive()
   self.before = nil
   self.current_applied = {}
   self.pending_applied = {}
+  self.excluded_edits = {}
 end
 
 function Session:discard()
