@@ -41,6 +41,7 @@ local function main_fake()
 
   local fake = {
     correct_calls = {},
+    confirm_calls = {},
     learn_calls = {},
     memory_calls = {},
     read_calls = {},
@@ -50,6 +51,8 @@ local function main_fake()
   }
   function fake.reset()
     fake.correct_calls = {}
+    fake.confirm_calls = {}
+    fake.confirm_error_code = nil
     fake.learn_calls = {}
     fake.memory_calls = {}
     fake.read_calls = {}
@@ -187,6 +190,34 @@ local function main_fake()
           ok = true,
           rules = {
             { id = "r-demo", state = "pending", revision = 1, source = "牛维姆", target = "Neovim" },
+          },
+        })
+      end)
+    end
+    return { cancel = function() end }
+  end
+  fake.confirm_calls = {}
+  fake.confirm_error_code = nil
+  function fake.confirm(cfg, payload, cb)
+    table.insert(fake.confirm_calls, {
+      cfg = vim.deepcopy(cfg),
+      payload = vim.deepcopy(payload),
+    })
+    if cb then
+      vim.schedule(function()
+        if fake.confirm_error_code then
+          cb(false, { code = fake.confirm_error_code })
+          return
+        end
+        cb(true, nil, {
+          v = 1,
+          ok = true,
+          rule = {
+            id = "r-confirmed",
+            source = payload and payload.source or "兰途",
+            target = payload and payload.target or "BlueMap",
+            state = payload and payload.state or "active",
+            revision = 2,
           },
         })
       end)
@@ -456,6 +487,67 @@ local function main_fake()
     support.eq(#fake.memory_calls, 0, "invalid approve-batch does not call CLI")
     support.truthy(invalid_output:find("revision", 1, true) ~= nil,
       "invalid approve-batch explains revision requirement")
+
+    fake.memory_calls = {}
+    reset_echo()
+    vim.cmd([[S2TMemory confirm add --db-generation g-1 --source "兰途" --target "BlueMap" --state pending --related r-1@2 --related r-2@3 --confirm-conflict --yes]])
+    support.wait(function()
+      return #fake.confirm_calls == 1
+    end, 1000)
+    support.eq(fake.confirm_calls[1].payload, {
+      v = 1,
+      action = "add",
+      db_generation = "g-1",
+      source = "兰途",
+      target = "BlueMap",
+      state = "pending",
+      confirm_conflict = true,
+      related_rules = {
+        { id = "r-1", revision = 2 },
+        { id = "r-2", revision = 3 },
+      },
+    }, "S2TMemory confirm add payload")
+    local confirm_output = wait_echo("BlueMap")
+    support.truthy(confirm_output:find("r-confirmed", 1, true) ~= nil, "confirm output shows rule id")
+
+    fake.confirm_calls = {}
+    reset_echo()
+    vim.cmd([[S2TMemory confirm approve --db-generation g-1 --rule-id r-9 --expected-revision 2 --expected-source "兰途" --expected-target "BlueMap" --yes]])
+    support.wait(function()
+      return #fake.confirm_calls == 1
+    end, 1000)
+    support.eq(fake.confirm_calls[1].payload, {
+      v = 1,
+      action = "approve",
+      db_generation = "g-1",
+      rule_id = "r-9",
+      expected_revision = 2,
+      expected_source = "兰途",
+      expected_target = "BlueMap",
+    }, "S2TMemory confirm approve payload")
+
+    fake.confirm_calls = {}
+    reset_echo()
+    local confirm_invalid = nil
+    vim.cmd([[S2TMemory confirm add --source "兰途" --target "BlueMap" --yes]])
+    confirm_invalid = wait_echo("db-generation")
+    support.eq(#fake.confirm_calls, 0, "confirm missing generation does not call CLI")
+    support.truthy(confirm_invalid:find("S2T memory 失败", 1, true) ~= nil, "confirm missing generation reports error")
+
+    fake.confirm_calls = {}
+    reset_echo()
+    vim.cmd([[S2TMemory confirm add --db-generation g-1 --source "兰途" --target "BlueMap" --related bad --yes]])
+    local related_invalid = wait_echo("related")
+    support.eq(#fake.confirm_calls, 0, "confirm bad related spec does not call CLI")
+    support.truthy(related_invalid:find("ID@revision", 1, true) ~= nil, "bad related spec explains format")
+
+    fake.confirm_calls = {}
+    reset_echo()
+    fake.confirm_error_code = "stale_generation"
+    vim.cmd([[S2TMemory confirm add --db-generation old --source "兰途" --target "BlueMap" --yes]])
+    local stale_output = wait_echo("stale_generation")
+    support.truthy(stale_output:find("S2T memory 失败", 1, true) ~= nil, "stale confirm error surfaced")
+    fake.confirm_error_code = nil
 
     fake.memory_calls = {}
     reset_echo()
@@ -1094,6 +1186,65 @@ local function main_real_cli()
   support.eq(#observed.applied, 0, "real observe has no applied")
   support.eq(observed.db_generation, generation, "real observe generation matches")
   support.eq(observed.not_ready, false, "real observe ready")
+  support.eq(observed.mode, "suggest", "real observe response reports CLI mode")
+  support.eq(type(observed.suggestions), "table", "real observe response includes suggestions array")
+
+  -- New integration features: --enhance, cli_mode off/protect, resources override.
+  local ok_code, err_code = await(function(cb)
+    client.memory(cfg, { "add", "--source", "科德X", "--target", "CodeX", "--state", "active" }, cb)
+  end)
+  support.truthy(ok_code, "real add CodeX rule: " .. tostring(err_code and err_code.code))
+  local enhanced_cfg = vim.tbl_extend("force", cfg, { enhance = "unicode" })
+  local ok_enh, err_enh, enhanced = await(function(cb)
+    client.correct(enhanced_cfg, { text = "使用ＣｏｄｅＸ", observe = false }, cb)
+  end)
+  support.truthy(ok_enh, "real enhanced correct succeeded: " .. tostring(err_enh and err_enh.code))
+  support.eq(enhanced.mode, "suggest", "enhanced response mode")
+  support.eq(enhanced.enhancement, "available", "enhanced response enhancement")
+  support.eq(#enhanced.suggestions, 1, "enhanced unicode suggestion returned")
+  support.eq(enhanced.suggestions[1].source, "ＣｏｄｅＸ", "enhanced suggestion original source")
+  support.eq(enhanced.suggestions[1].target, "CodeX", "enhanced suggestion target")
+  support.eq(enhanced.suggestions[1].start, 6, "enhanced suggestion byte start")
+  support.eq(enhanced.suggestions[1]["end"], 21, "enhanced suggestion byte end")
+  local ok_base, err_base, base_res = await(function(cb)
+    client.correct(cfg, { text = "使用ＣｏｄｅＸ", observe = false }, cb)
+  end)
+  support.truthy(ok_base, "real baseline correct succeeded: " .. tostring(err_base and err_base.code))
+  support.eq(#base_res.suggestions, 0, "baseline without --enhance returns no fullwidth suggestion")
+
+  local off_cfg = vim.tbl_extend("force", cfg, { cli_mode = "off" })
+  local ok_off, err_off, off_res = await(function(cb)
+    client.correct(off_cfg, { text = "用牛维姆打开", observe = false }, cb)
+  end)
+  support.truthy(ok_off, "real off cli_mode succeeded: " .. tostring(err_off and err_off.code))
+  support.eq(off_res.mode, "off", "off response mode")
+  support.eq(off_res.enhancement, "off", "off response enhancement")
+  support.eq(off_res.text, "用Neovim打开", "off exact rules still apply")
+  support.eq(#off_res.suggestions, 0, "off returns no suggestions")
+
+  local ok_short, err_short = await(function(cb)
+    client.memory(cfg, { "add", "--source", "麦克", "--target", "Mac", "--state", "active" }, cb)
+  end)
+  support.truthy(ok_short, "real add short manual rule: " .. tostring(err_short and err_short.code))
+  local protect_cfg = vim.tbl_extend("force", cfg, { cli_mode = "protect" })
+  local ok_protect, err_protect, protect_res = await(function(cb)
+    client.correct(protect_cfg, { text = "升级麦克风系统", observe = false }, cb)
+  end)
+  support.truthy(ok_protect, "real protect correct succeeded: " .. tostring(err_protect and err_protect.code))
+  support.eq(protect_res.mode, "protect", "protect response mode")
+  support.eq(type(protect_res.warnings), "table", "protect response warnings table")
+  support.eq(#protect_res.warnings, 1, "manual short rule risk warning returned")
+  support.eq(protect_res.warnings[1].reason, "short_rule_inside_longer_word", "warning reason")
+  support.eq(#protect_res.suggestions, 0, "protect returns no suggestions")
+
+  local res_cfg = vim.tbl_extend("force", cfg, { resources_dir = support.root .. "/missing-resources" })
+  local ok_res, err_res, res_missing = await(function(cb)
+    client.correct(res_cfg, { text = "用牛维姆打开", observe = false }, cb)
+  end)
+  support.truthy(ok_res, "real missing resources fallback succeeded: " .. tostring(err_res and err_res.code))
+  support.eq(res_missing.enhancement, "unavailable", "explicit missing resources reports unavailable")
+  support.eq(res_missing.text, "用Neovim打开", "missing resources still applies exact rule")
+  support.eq(#res_missing.suggestions, 0, "missing resources returns no suggestions")
 
   for _, protected_text in ipairs({ "/tmp/牛维姆", "cat 牛维姆", "token=牛维姆" }) do
     local ok_p, err_p, res_p = await(function(cb)
@@ -1129,6 +1280,8 @@ local function main_real_cli()
   support.eq(type(learn_res.conflicts), "number", "real learn reports conflicts")
   support.eq(type(learn_res.feedback), "table", "real learn reports feedback")
   support.eq(type(learn_res.feedback.kept), "number", "real learn feedback has kept count")
+  support.eq(learn_res.mode, "suggest", "real learn reports CLI mode")
+  support.eq(type(learn_res.enhanced_candidates), "table", "real learn reports enhanced_candidates array")
 
   local ok_policy, err_policy, policy = await(function(cb)
     client.memory(cfg, { "policy" }, cb)
@@ -1214,6 +1367,75 @@ local function main_real_cli()
   support.truthy(ok_batch, "real approve-batch succeeded: " .. tostring(err_batch and err_batch.code))
   support.eq(batch_res.approved[1].id, batch_rule.id, "real approve-batch approved selected rule")
   support.eq(batch_res.approved[1].state, "active", "real approve-batch activates rule")
+
+  -- Atomic confirm: success, stale generation, stale related revision, conflict.
+  local ok_pending, err_pending, pending_added = await(function(cb)
+    client.memory(cfg, {
+      "add",
+      "--source",
+      "确认源",
+      "--target",
+      "ConfirmTarget",
+      "--state",
+      "pending",
+    }, cb)
+  end)
+  support.truthy(ok_pending, "real confirm fixture added: " .. tostring(err_pending and err_pending.code))
+  local pending_rule = pending_added.rule
+  local ok_confirm, err_confirm, confirmed = await(function(cb)
+    client.confirm(cfg, {
+      v = 1,
+      db_generation = generation,
+      action = "approve",
+      rule_id = pending_rule.id,
+      expected_revision = pending_rule.revision,
+      expected_source = pending_rule.source,
+      expected_target = pending_rule.target,
+    }, cb)
+  end)
+  support.truthy(ok_confirm, "real atomic confirm succeeded: " .. tostring(err_confirm and err_confirm.code))
+  support.eq(confirmed.rule.state, "active", "real atomic confirm activates rule")
+  support.eq(confirmed.rule.revision, pending_rule.revision + 1, "real atomic confirm increments revision")
+
+  local ok_stale_gen, err_stale_gen = await(function(cb)
+    client.confirm(cfg, {
+      v = 1,
+      db_generation = "stale-generation",
+      action = "add",
+      source = "不应写入",
+      target = "NeverTarget",
+      state = "active",
+    }, cb)
+  end)
+  support.eq(ok_stale_gen, false, "real confirm stale generation rejected")
+  support.eq(err_stale_gen.code, "stale_generation", "real confirm stale generation code")
+
+  local ok_stale_rel, err_stale_rel = await(function(cb)
+    client.confirm(cfg, {
+      v = 1,
+      db_generation = generation,
+      action = "add",
+      source = "不应写入",
+      target = "NeverTarget",
+      state = "active",
+      related_rules = { { id = pending_rule.id, revision = 99 } },
+    }, cb)
+  end)
+  support.eq(ok_stale_rel, false, "real confirm stale related revision rejected")
+  support.eq(err_stale_rel.code, "stale_suggestion", "real confirm stale related code")
+
+  local ok_conflict, err_conflict = await(function(cb)
+    client.confirm(cfg, {
+      v = 1,
+      db_generation = generation,
+      action = "add",
+      source = "牛维姆",
+      target = "OtherTarget",
+      state = "active",
+    }, cb)
+  end)
+  support.eq(ok_conflict, false, "real confirm active conflict rejected")
+  support.eq(err_conflict.code, "conflict", "real confirm conflict code")
   print("PASS memory real CLI")
 end
 

@@ -180,6 +180,12 @@ function M.validate_config(cfg)
       if memory.highlight ~= nil and type(memory.highlight) ~= "boolean" then
         table.insert(errors, "memory.highlight must be a boolean")
       end
+      if memory.cli_mode ~= nil
+        and memory.cli_mode ~= "off"
+        and memory.cli_mode ~= "suggest"
+        and memory.cli_mode ~= "protect" then
+        table.insert(errors, "memory.cli_mode must be 'off', 'suggest', or 'protect'")
+      end
       if memory.enhance ~= nil then
         if type(memory.enhance) ~= "string" then
           table.insert(errors, "memory.enhance must be a comma-separated string")
@@ -196,6 +202,9 @@ function M.validate_config(cfg)
             end
           end
         end
+      end
+      if memory.resources_dir ~= nil and type(memory.resources_dir) ~= "string" then
+        table.insert(errors, "memory.resources_dir must be a string")
       end
     end
   end

@@ -19,6 +19,8 @@ local function main()
   support.truthy(cfg.memory.data_dir ~= cfg.paths.history_file, "memory data dir independent of history")
   support.truthy(cfg.memory.timeout_ms == 100, "correct timeout default 100ms")
   support.eq(cfg.memory.enhance, "", "enhance defaults to empty baseline")
+  support.eq(cfg.memory.cli_mode, "suggest", "CLI request mode defaults to suggest")
+  support.eq(cfg.memory.resources_dir, "", "resources dir defaults to embedded lexicon")
 
   local schema = require("s2t.config.schema")
   local bad = vim.tbl_deep_extend("force", vim.deepcopy(cfg), {
@@ -41,6 +43,16 @@ local function main()
     "empty enhance option rejected")
   local good_enhance = vim.tbl_deep_extend("force", vim.deepcopy(cfg), { memory = { enhance = "unicode, pinyin,spelling" } })
   support.eq(#schema.validate_config(good_enhance), 0, "valid enhance list accepted")
+  local bad_cli_mode = vim.tbl_deep_extend("force", vim.deepcopy(cfg), { memory = { cli_mode = "always" } })
+  support.truthy(table.concat(schema.validate_config(bad_cli_mode), "\n"):find("memory.cli_mode", 1, true),
+    "invalid cli_mode rejected")
+  local bad_resources = vim.tbl_deep_extend("force", vim.deepcopy(cfg), { memory = { resources_dir = 42 } })
+  support.truthy(table.concat(schema.validate_config(bad_resources), "\n"):find("memory.resources_dir", 1, true),
+    "non-string resources_dir rejected")
+  local good_new_fields = vim.tbl_deep_extend("force", vim.deepcopy(cfg), {
+    memory = { cli_mode = "protect", resources_dir = "/tmp/resources" },
+  })
+  support.eq(#schema.validate_config(good_new_fields), 0, "valid cli_mode/resources_dir accepted")
 
   -- Session: active applied refs survive only matching displayed ranges.
   local session_mod = require("s2t.memory.session")
@@ -192,6 +204,98 @@ local function main()
           stderr = "",
         })
       end)
+    elseif mode == "ok_with_fields" then
+      vim.schedule(function()
+        on_exit({
+          code = 0,
+          stdout = vim.json.encode({
+            v = 1,
+            mode = "suggest",
+            enhancement = "available",
+            text = "用牛维姆",
+            applied = {},
+            db_generation = "g-fake",
+            not_ready = false,
+            suggestions = {
+              {
+                start = 3,
+                ["end"] = 12,
+                source = "牛维姆",
+                target = "Neovim",
+                matched_form = "牛维姆",
+                matched_kind = "alias",
+                support = "technical",
+                reasons = { "unicode_width_fold_equivalent" },
+                score = 0.9,
+              },
+            },
+            warnings = {
+              { rule_id = "r-1", revision = 1, source_bytes = { 3, 12 }, reason = "short_rule_inside_longer_word" },
+            },
+            interceptions = {
+              { rule_id = "r-2", revision = 2, source_bytes = { 3, 12 }, reason = "short_rule_inside_longer_word" },
+            },
+          }),
+          stderr = "",
+        })
+      end)
+    elseif mode == "invalid_suggestion" then
+      vim.schedule(function()
+        on_exit({
+          code = 0,
+          stdout = vim.json.encode({
+            v = 1,
+            text = "用牛维姆",
+            applied = {},
+            db_generation = "g-fake",
+            not_ready = false,
+            suggestions = {
+              {
+                start = 3,
+                ["end"] = 12,
+                source = "不匹配",
+                target = "Neovim",
+                matched_form = "牛维姆",
+                matched_kind = "alias",
+                support = "technical",
+                reasons = {},
+                score = 0.9,
+              },
+            },
+          }),
+          stderr = "",
+        })
+      end)
+    elseif mode == "invalid_warning" then
+      vim.schedule(function()
+        on_exit({
+          code = 0,
+          stdout = vim.json.encode({
+            v = 1,
+            text = "用牛维姆",
+            applied = {},
+            db_generation = "g-fake",
+            not_ready = false,
+            warnings = { { rule_id = "r-1", revision = 1, source_bytes = { 3, 99 }, reason = "" } },
+          }),
+          stderr = "",
+        })
+      end)
+    elseif mode == "invalid_mode_field" then
+      vim.schedule(function()
+        on_exit({
+          code = 0,
+          stdout = vim.json.encode({
+            v = 1,
+            mode = "weird",
+            text = "用牛维姆",
+            applied = {},
+            db_generation = "g-fake",
+            not_ready = false,
+          }),
+          stderr = "",
+        })
+      end)
     elseif mode == "invalid_observe" then
       vim.schedule(function()
         on_exit({
@@ -276,6 +380,50 @@ local function main()
           stderr = "",
         })
       end)
+    elseif mode == "learn_with_fields" then
+      vim.schedule(function()
+        on_exit({
+          code = 0,
+          stdout = vim.json.encode({
+            v = 1,
+            mode = "suggest",
+            enhancement = "available",
+            duplicate = false,
+            stale_generation = false,
+            stale_event = false,
+            candidates = 1,
+            paused = 0,
+            conflicts = 0,
+            feedback = { kept = 0, reverted = 0, competing = 0, unknown = 0 },
+            skipped = {},
+            enhanced_candidates = {
+              { source = "VS 科德", target = "VS Code", reason = "term_like", occurrences = 2 },
+            },
+          }),
+          stderr = "",
+        })
+      end)
+    elseif mode == "learn_invalid_enhanced" then
+      vim.schedule(function()
+        on_exit({
+          code = 0,
+          stdout = vim.json.encode({
+            v = 1,
+            duplicate = false,
+            stale_generation = false,
+            stale_event = false,
+            candidates = 0,
+            paused = 0,
+            conflicts = 0,
+            feedback = { kept = 0, reverted = 0, competing = 0, unknown = 0 },
+            skipped = {},
+            enhanced_candidates = {
+              { source = "VS 科德", target = "VS Code", reason = "", occurrences = 0 },
+            },
+          }),
+          stderr = "",
+        })
+      end)
     elseif mode == "learn_legacy" then
       vim.schedule(function()
         on_exit({
@@ -310,6 +458,26 @@ local function main()
           stderr = "",
         })
       end)
+    elseif mode == "confirm_ok" then
+      vim.schedule(function()
+        on_exit({
+          code = 0,
+          stdout = vim.json.encode({
+            v = 1,
+            ok = true,
+            rule = { id = "r-9", source = "兰途", target = "BlueMap", state = "active", revision = 2 },
+          }),
+          stderr = "",
+        })
+      end)
+    elseif mode == "confirm_invalid" then
+      vim.schedule(function()
+        on_exit({
+          code = 0,
+          stdout = vim.json.encode({ v = 1, ok = true }),
+          stderr = "",
+        })
+      end)
     elseif mode == "memory_ok" then
       vim.schedule(function()
         on_exit({
@@ -338,8 +506,27 @@ local function main()
   support.eq(command_seen[2], "--data-dir", "data dir global flag")
   support.eq(command_seen[3], "/tmp/s2t memory test", "data dir path single argv element")
   support.eq(command_seen[4], "correct", "subcommand argv")
-  support.eq(#command_seen, 4, "no --enhance flag when memory.enhance is empty")
+  support.eq(#command_seen, 4, "no --enhance/--resources-dir flags when unset")
   support.eq(vim.json.decode(stdin_seen).observe, true, "observe flag in stdin JSON")
+  support.eq(vim.json.decode(stdin_seen).mode, "suggest", "CLI mode sent in stdin JSON")
+
+  fake_cfg.cli_mode = "protect"
+  ok, err, res = await(function(cb)
+    client.correct(fake_cfg, { text = "用牛维姆", observe = false }, cb)
+  end)
+  support.truthy(ok, "protect mode correct accepted")
+  support.eq(vim.json.decode(stdin_seen).mode, "protect", "cli_mode values forwarded")
+  fake_cfg.cli_mode = "suggest"
+
+  fake_cfg.resources_dir = "/tmp/s2t resources test"
+  ok, err, res = await(function(cb)
+    client.correct(fake_cfg, { text = "用牛维姆", observe = false }, cb)
+  end)
+  support.truthy(ok, "correct with resources_dir accepted")
+  support.eq(command_seen[4], "--resources-dir", "resources override global flag")
+  support.eq(command_seen[5], "/tmp/s2t resources test", "resources path single argv")
+  support.eq(command_seen[6], "correct", "correct after global flags")
+  fake_cfg.resources_dir = ""
 
   fake_cfg.enhance = " unicode, pinyin,spelling "
   ok, err, res = await(function(cb)
@@ -357,6 +544,38 @@ local function main()
   end)
   support.eq(ok, false, "observe text change is an invalid response")
   support.eq(err.code, "invalid_response", "invalid observe error code")
+
+  mode = "ok_with_fields"
+  ok, err, res = await(function(cb)
+    client.correct(fake_cfg, { text = "用牛维姆", observe = true }, cb)
+  end)
+  support.truthy(ok, "mode/enhancement/suggestions/warnings/interceptions accepted")
+  support.eq(res.mode, "suggest", "response mode surfaced")
+  support.eq(res.enhancement, "available", "enhancement surfaced")
+  support.eq(res.suggestions[1].target, "Neovim", "suggestion parsed")
+  support.eq(res.warnings[1].reason, "short_rule_inside_longer_word", "warning reason parsed")
+  support.eq(res.interceptions[1].rule_id, "r-2", "interception rule parsed")
+
+  mode = "invalid_suggestion"
+  ok, err = await(function(cb)
+    client.correct(fake_cfg, { text = "用牛维姆", observe = true }, cb)
+  end)
+  support.eq(ok, false, "suggestion source/range mismatch rejected")
+  support.eq(err.code, "invalid_response", "bad suggestion invalid_response")
+
+  mode = "invalid_warning"
+  ok, err = await(function(cb)
+    client.correct(fake_cfg, { text = "用牛维姆", observe = true }, cb)
+  end)
+  support.eq(ok, false, "malformed warning rejected")
+  support.eq(err.code, "invalid_response", "bad warning invalid_response")
+
+  mode = "invalid_mode_field"
+  ok, err = await(function(cb)
+    client.correct(fake_cfg, { text = "用牛维姆", observe = true }, cb)
+  end)
+  support.eq(ok, false, "invalid response mode rejected")
+  support.eq(err.code, "invalid_response", "bad mode invalid_response")
 
   mode = "timeout"
   killed = false
@@ -425,6 +644,22 @@ local function main()
   support.eq(res.conflicts, 1, "learn conflicts returned")
   support.eq(res.feedback.reverted, 1, "learn feedback returned")
 
+  support.eq(vim.json.decode(stdin_seen).mode, "suggest", "learn request forwards cli_mode")
+
+  mode = "learn_with_fields"
+  ok, err, res = await(function(cb)
+    client.learn(fake_cfg, { v = 1 }, cb)
+  end)
+  support.eq(ok, true, "learn response with mode/enhanced_candidates accepted")
+  support.eq(res.enhanced_candidates[1].target, "VS Code", "enhanced candidate parsed")
+
+  mode = "learn_invalid_enhanced"
+  ok, err = await(function(cb)
+    client.learn(fake_cfg, { v = 1 }, cb)
+  end)
+  support.eq(ok, false, "malformed enhanced candidate rejected")
+  support.eq(err.code, "invalid_response", "bad enhanced candidate code")
+
   mode = "learn_legacy"
   ok, err = await(function(cb)
     client.learn(fake_cfg, { v = 1 }, cb)
@@ -437,6 +672,31 @@ local function main()
   end)
   support.eq(ok, false, "malformed learn feedback rejected")
   support.eq(err.code, "invalid_response", "malformed learn feedback code")
+
+  mode = "confirm_ok"
+  stdin_seen = nil
+  ok, err, res = await(function(cb)
+    client.confirm(fake_cfg, {
+      v = 1,
+      db_generation = "g-fake",
+      action = "add",
+      source = "兰途",
+      target = "BlueMap",
+      state = "active",
+    }, cb)
+  end)
+  support.eq(ok, true, "confirm response accepted")
+  support.eq(res.rule.id, "r-9", "confirm rule returned")
+  support.eq(command_seen[4], "memory", "confirm uses memory subcommand")
+  support.eq(command_seen[5], "confirm", "confirm action argv")
+  support.eq(vim.json.decode(stdin_seen).action, "add", "confirm payload action")
+
+  mode = "confirm_invalid"
+  ok, err = await(function(cb)
+    client.confirm(fake_cfg, { v = 1, db_generation = "g-fake", action = "add", source = "a", target = "b" }, cb)
+  end)
+  support.eq(ok, false, "confirm without rule rejected")
+  support.eq(err.code, "invalid_response", "bad confirm invalid_response")
 
   mode = "memory_ok"
   stdin_seen = nil

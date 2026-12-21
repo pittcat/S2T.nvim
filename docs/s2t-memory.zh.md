@@ -25,9 +25,11 @@ s2t-memory setup       # 查看已编译的 enhance_options
 {
   "memory": {
     "mode": "off",
+    "cli_mode": "suggest",
     "bin": "s2t-memory",
     "data_dir": "~/Library/Application Support/s2t-memory",
     "enhance": "unicode,pinyin,spelling",
+    "resources_dir": "",
     "timeout_ms": 100,
     "learn_timeout_ms": 2000,
     "manage_timeout_ms": 5000,
@@ -36,9 +38,16 @@ s2t-memory setup       # 查看已编译的 enhance_options
 }
 ```
 
-`mode`：`off`（默认）| `observe`（只收集待审项，永不改展示文本）| `active`（应用已批准规则，可选高亮）。
+`mode`：插件自身的展示/学习模式，`off`（默认，不启动记忆进程）| `observe`（只收集待审项，永不改展示文本）| `active`（后台自动应用已批准规则，可选高亮）。使用体验与未接入记忆前一致，不需要额外确认窗口操作。
+
+`cli_mode`：CLI 请求的 `mode` 字段，`off` | `suggest`（默认）| `protect`，随 `correct`/`learn` stdin 发送。`off` 跳过轻量词表、走精确/核心路径；`suggest` 返回只读建议（`correct.suggestions`、`learn.enhanced_candidates`），不修改正文或 `applied`；`protect` 仅对当前 revision 明确自动生效的 active 规则拦截高风险短词命中，人工规则保持原输出并在 `warnings` 报告风险。插件只在后台校验/记录这些字段的计数，不会弹出额外任务窗口、不会自动确认建议。
 
 `enhance`：可选逗号列表，插件在 `correct` 命令中追加 `--enhance <LIST>`；默认空字符串不传该参数（基线建议）。正式构建支持 `unicode,pinyin,spelling`（NFC/受控全半角规范化、拼音同音/声调/受限近音、ASCII 拼写相似），`index` 为未发布实验项。列表只允许这些选项且会校验格式；使用前用 `s2t-memory setup` 确认 `enhance_options` 包含对应选项，未编译选项会返回 `bad_arguments` 并由插件按故障降级回退原文。增强建议只读，不修改正文、`applied` 或数据库。
+
+`resources_dir`：可选外部词表目录，非空时作为全局 `--resources-dir <DIR>` 传给所有 CLI 调用；空字符串使用二进制内嵌词表（`S2T_MEMORY_RESOURCES_DIR` 环境变量仍由 CLI 继承）。缺失/无效目录时 CLI 回退精确路径并返回 `enhancement:"unavailable"`，不影响转写体验。
+
+- `correct` 响应中的 `mode`、`enhancement`、`suggestions`、`warnings`、`interceptions` 以及 `learn` 响应中的 `mode`、`enhancement`、`enhanced_candidates` 都会由客户端校验（范围、原文切片、字段类型）；旧版 CLI 缺少这些字段时保持兼容。插件只把计数写入日志，不记录正文/词形，不把建议自动写入规则。
+- 若词表/增强配置失效使 CLI 返回 `bad_arguments`，`correct` 按既有故障降级回退原文，不阻塞转写；修复配置或换回不带 `--enhance` 的配置即可恢复。
 
 注意：用户批准的纠错文字可能随既有润色或投递流程发送；首次启用时需知悉。`active` 下会跳过内置 `terms.correct`，避免内置规则二次覆盖已批准术语。
 
@@ -92,6 +101,8 @@ Neovim：
 :S2TMemory list
 :S2TMemory approve ID [--confirm-conflict] [--expected-revision N]
 :S2TMemory approve-batch ID@revision ... [--confirm-conflict]
+:S2TMemory confirm add --db-generation G --source S --target T [--state active|pending] [--confirm-conflict] [--related ID@REV] [--yes]
+:S2TMemory confirm approve --db-generation G --rule-id ID --expected-revision N --expected-source S --expected-target T [--confirm-conflict] [--related ID@REV] [--yes]
 :S2TMemory policy
 :S2TMemory policy --mode shadow
 :S2TMemory policy --mode auto --confirm-version dynamic-v2
@@ -104,6 +115,7 @@ Neovim：
 
 - `review --group-by-term` 按目标词分组显示别名、独立票数、出现次数、天数、反馈与风险原因（暂停/冲突/竞争目标），不会自动批准。
 - `approve-batch` 使用 `ID@revision` 形式（如 `r-1@2`）一次性提交所选规则；任何一项 revision 过期或冲突会整批回滚。
+- `confirm` 是原子建议确认（对应 CLI `memory confirm`）：携带 `--db-generation` 与可选 `--related ID@REV`，`add` 需要 `--source/--target`（默认 `--state active`），`approve` 需要 `--rule-id/--expected-revision/--expected-source/--expected-target`；未带 `--yes` 时先交互确认，任一校验失败（`stale_generation`/`stale_suggestion`/`suppressed`/`revision_mismatch`/`conflict`/`duplicate`）整笔拒绝零写入。它只用于用户明确发起的确认，正常语音流程不会自动调用。
 - `policy` 只读查看当前模式；切换 `shadow`/`legacy` 可关闭自动晋升，`auto` 必须带 `--confirm-version dynamic-v2` 且同版本已有合格类别。`observe` 展示模式不改正文，但 `auto` 仍会更新存储规则。
 - `stats` / `evaluate` / `observations list` / `explain` 为只读诊断命令，不创建或迁移数据库；`observations` 默认隐藏词形，需显式 `--show-words`。
 - `export-hotwords` 只导出已明确确认且 `active` 的目标词，一行一个，文件 `0600`；不包含错误写法、计数或历史。
@@ -141,10 +153,15 @@ sqlite3 -readonly "$DB" "SELECT event_id,utterance_id,committed_at FROM commits 
 
 ```bash
 MEM="$HOME/Library/Application Support/s2t-memory"
-printf '%s\n' '{"v":1,"text":"用牛维姆打开"}' |
+printf '%s\n' '{"v":1,"mode":"suggest","text":"用牛维姆打开"}' |
+  s2t-memory --data-dir "$MEM" correct --enhance unicode,pinyin,spelling
+printf '%s\n' '{"v":1,"mode":"protect","text":"用牛维姆打开"}' |
   s2t-memory --data-dir "$MEM" correct
-printf '%s\n' '{"v":1,"text":"用牛维姆打开","observe":true}' |
+printf '%s\n' '{"v":1,"mode":"suggest","text":"用牛维姆打开","observe":true}' |
   s2t-memory --data-dir "$MEM" correct
+# 显式原子确认（示例；db_generation 来自 memory init/correct）
+printf '%s\n' '{"v":1,"db_generation":"<G>","action":"add","source":"兰途","target":"BlueMap","state":"active"}' |
+  s2t-memory --data-dir "$MEM" memory confirm
 ```
 
 手动查看分析（不需要数据库）：
@@ -163,6 +180,8 @@ printf '%s\n' '{"v":1,"before":"用牛维姆。","after":"用Neovim。","applied
 - `conflict`：同一 `source` 已有另一条 active；在 `:S2TMemory review` 核对后用 `--confirm-conflict` 明确切换或先禁用旧规则。
 - `policy_not_evaluated` / `confirmation_required` / `policy_version_mismatch`：`auto` 策略需要同版本至少一个合格类别并显式 `--confirm-version dynamic-v2`；非法模式返回 `invalid_policy_mode`。
 - `revision_mismatch`：批量批准或带预期版本批准时规则 revision 已变化；整批未写入，重新读取审核列表后再确认。
+- `stale_generation`：`memory confirm` 携带的库代次已过期（例如 `memory clear` 之后）；`stale_suggestion`：关联规则或建议规则 revision/词形已变化；`suppressed`：词对处于 rejected/disabled/paused 抑制；`duplicate`：规则已存在。以上均零写入。
+- `bad_arguments`：`--enhance` 含未知/未编译项（或 CLI 参数非法）；插件按故障降级回退原文，不改库。
 - `learn` 响应中的 `conflicts` 为明确竞争提示数；`feedback` 为本次写入的保底反馈类别计数（`kept`/`reverted`/`competing`/`unknown`）。精确改回 active revision 会立即暂停规则并写 `reverted` 反馈，不创建反向规则。
 - 新规则首次只在 `pending`；单字素（如 `狗 → Go`）、保护原因、英译英、标识符子串（`Go` 不匹配 `Google`）、路径/命令/参数/URL/密钥片段不会自动替换。
 - 回滚：将 `memory.mode` 改回 `off` 并重启，保留原历史；需要恢复旧库时先保存当前目录，再按匹配版本备份恢复 `memory.sqlite3`，不要把高 schema 库交给旧二进制写入。

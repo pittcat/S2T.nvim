@@ -348,6 +348,9 @@ local function format_memory_result(action, argv, res)
     return lines
   end
   if res.rule then
+    if action == "confirm" then
+      return { "S2T memory 已确认 " .. format_rule_line(res.rule) }
+    end
     return { string.format("S2T memory: %s -> %s [%s] rev=%s",
       clean_value(res.rule.source), clean_value(res.rule.target),
       clean_value(res.rule.state), clean_value(res.rule.revision)) }
@@ -379,6 +382,137 @@ local function parse_approve_batch_args(argv)
   return { items = items, confirm_conflict = confirm_conflict }, nil
 end
 
+local function parse_confirm_args(argv)
+  local action = argv[2]
+  if action ~= "add" and action ~= "approve" then
+    return nil, nil, "confirm 需要 add 或 approve 动作"
+  end
+  local payload = { v = 1, action = action }
+  local related = {}
+  local yes = false
+  local confirm_conflict = false
+  local state = nil
+  local function need_value(index, flag)
+    local value = argv[index + 1]
+    if value == nil then
+      return nil, flag .. " 需要值"
+    end
+    return value, nil
+  end
+  local i = 3
+  while i <= #argv do
+    local token = argv[i]
+    if token == "--yes" then
+      yes = true
+    elseif token == "--confirm-conflict" then
+      confirm_conflict = true
+    elseif token == "--db-generation" or token == "--generation" then
+      local value, err = need_value(i, token)
+      if not value then return nil, nil, err end
+      payload.db_generation = value
+      i = i + 1
+    elseif token == "--source" then
+      local value, err = need_value(i, token)
+      if not value then return nil, nil, err end
+      payload.source = value
+      i = i + 1
+    elseif token == "--target" then
+      local value, err = need_value(i, token)
+      if not value then return nil, nil, err end
+      payload.target = value
+      i = i + 1
+    elseif token == "--state" then
+      local value, err = need_value(i, token)
+      if not value then return nil, nil, err end
+      state = value
+      i = i + 1
+    elseif token == "--rule-id" then
+      local value, err = need_value(i, token)
+      if not value then return nil, nil, err end
+      payload.rule_id = value
+      i = i + 1
+    elseif token == "--expected-revision" then
+      local value, err = need_value(i, token)
+      if not value then return nil, nil, err end
+      if not value:match("^%d+$") or tonumber(value) < 1 then
+        return nil, nil, "--expected-revision 需要正整数"
+      end
+      payload.expected_revision = tonumber(value)
+      i = i + 1
+    elseif token == "--expected-source" then
+      local value, err = need_value(i, token)
+      if not value then return nil, nil, err end
+      payload.expected_source = value
+      i = i + 1
+    elseif token == "--expected-target" then
+      local value, err = need_value(i, token)
+      if not value then return nil, nil, err end
+      payload.expected_target = value
+      i = i + 1
+    elseif token == "--related" then
+      local value, err = need_value(i, token)
+      if not value then return nil, nil, err end
+      local id, revision_text = value:match("^(.+)@(%d+)$")
+      if not id or id == "" or not revision_text or tonumber(revision_text) < 1 then
+        return nil, nil, "--related 需要 ID@revision"
+      end
+      related[#related + 1] = { id = id, revision = tonumber(revision_text) }
+      i = i + 1
+    else
+      return nil, nil, "不支持的参数：" .. token
+    end
+    i = i + 1
+  end
+  if type(payload.db_generation) ~= "string" or payload.db_generation == "" then
+    return nil, nil, "confirm 需要 --db-generation"
+  end
+  if confirm_conflict then
+    payload.confirm_conflict = true
+  end
+  if #related > 0 then
+    payload.related_rules = related
+  end
+  if action == "add" then
+    if type(payload.source) ~= "string" or payload.source == ""
+      or type(payload.target) ~= "string" or payload.target == "" then
+      return nil, nil, "confirm add 需要 --source 与 --target"
+    end
+    state = state or "active"
+    if state ~= "active" and state ~= "pending" then
+      return nil, nil, "confirm add 的 --state 只能是 active 或 pending"
+    end
+    payload.state = state
+    if payload.rule_id or payload.expected_revision or payload.expected_source or payload.expected_target then
+      return nil, nil, "confirm add 不接受 approve 专用参数"
+    end
+  else
+    if state ~= nil then
+      return nil, nil, "confirm approve 不接受 --state"
+    end
+    if type(payload.rule_id) ~= "string" or payload.rule_id == ""
+      or type(payload.expected_revision) ~= "number"
+      or type(payload.expected_source) ~= "string" or payload.expected_source == ""
+      or type(payload.expected_target) ~= "string" or payload.expected_target == "" then
+      return nil, nil, "confirm approve 需要 --rule-id、--expected-revision、--expected-source 与 --expected-target"
+    end
+    if payload.source or payload.target then
+      return nil, nil, "confirm approve 不接受 --source/--target"
+    end
+  end
+  local summary
+  if action == "add" then
+    summary = string.format("确认添加规则：%s -> %s（state=%s，代次=%s）？",
+      sanitize_line(payload.source), sanitize_line(payload.target),
+      payload.state, sanitize_line(payload.db_generation))
+  else
+    summary = string.format("确认批准规则 %s（expected revision=%d，代次=%s）？",
+      sanitize_line(payload.rule_id), payload.expected_revision,
+      sanitize_line(payload.db_generation))
+  end
+  summary = summary .. " 代次/revision 不匹配或冲突将整笔回滚且零写入。"
+  return payload, { yes = yes, summary = summary }, nil
+end
+
 local function run_memory_command(raw)
   local argv = split_command_args(raw or "")
   local action = argv[1]
@@ -389,6 +523,8 @@ local function run_memory_command(raw)
       "S2TMemory approve ID [--confirm-conflict] [--expected-revision N]",
       "S2TMemory approve-batch ID@revision ... [--confirm-conflict]",
       "S2TMemory reject ID|disable ID|delete ID|clear （交互确认）",
+      "S2TMemory confirm add --db-generation G --source S --target T [--state active|pending] [--confirm-conflict] [--related ID@REV] [--yes]",
+      "S2TMemory confirm approve --db-generation G --rule-id ID --expected-revision N --expected-source S --expected-target T [--confirm-conflict] [--related ID@REV] [--yes]",
       "S2TMemory add --source S --target T [--state pending|active]",
       "S2TMemory edit ID [--source S] [--target T]",
       "S2TMemory export --output PATH|export-hotwords --output PATH",
@@ -410,6 +546,33 @@ local function run_memory_command(raw)
         return
       end
       echo_visible(format_memory_result(action, argv, res))
+    end)
+    return
+  end
+  if action == "confirm" then
+    local payload, opts, err = parse_confirm_args(argv)
+    if not payload then
+      echo_visible("S2T memory 失败：invalid_request — " .. sanitize_line(err))
+      return
+    end
+    if not opts.yes then
+      if vim.fn.confirm(opts.summary, "&Yes\n&No", 2) ~= 1 then
+        echo_visible("S2T memory: 已取消")
+        return
+      end
+    end
+    local cfg = require("s2t.config").get()
+    local client = require("s2t.memory.client")
+    if type(client.confirm) ~= "function" then
+      echo_visible("S2T memory 失败：cli_unavailable")
+      return
+    end
+    client.confirm(cfg.memory or {}, payload, function(ok, confirm_err, res)
+      if not ok then
+        echo_visible("S2T memory 失败：" .. sanitize_line(confirm_err and confirm_err.code or "unknown_error"))
+        return
+      end
+      echo_visible(format_memory_result("confirm", argv, res))
     end)
     return
   end
@@ -461,9 +624,10 @@ end
 
 local function complete_memory(arg_lead)
   local items = {
-    "init", "list", "review", "policy", "approve", "approve-batch", "reject",
-    "disable", "delete", "clear", "add", "edit", "export", "export-hotwords",
-    "import", "cleanup", "stats", "evaluate", "observations", "explain",
+    "init", "list", "review", "policy", "approve", "approve-batch", "confirm",
+    "reject", "disable", "delete", "clear", "add", "edit", "export",
+    "export-hotwords", "import", "cleanup", "stats", "evaluate", "observations",
+    "explain",
   }
   local out = {}
   for _, item in ipairs(items) do

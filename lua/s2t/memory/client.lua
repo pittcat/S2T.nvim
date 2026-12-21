@@ -17,6 +17,16 @@ local function expand_path(path)
   return path
 end
 
+local function cli_mode_option(cfg)
+  if type(cfg) == "table" then
+    local mode = cfg.cli_mode
+    if mode == "off" or mode == "suggest" or mode == "protect" then
+      return mode
+    end
+  end
+  return "suggest"
+end
+
 local function enhance_option(cfg)
   if type(cfg) ~= "table" then
     return nil
@@ -50,6 +60,11 @@ local function command_prefix(cfg, args)
   if data_dir then
     table.insert(command, "--data-dir")
     table.insert(command, data_dir)
+  end
+  local resources_dir = expand_path(type(cfg) == "table" and cfg.resources_dir or nil)
+  if resources_dir and resources_dir ~= "" then
+    table.insert(command, "--resources-dir")
+    table.insert(command, resources_dir)
   end
   for _, arg in ipairs(args or {}) do
     table.insert(command, tostring(arg))
@@ -125,6 +140,98 @@ local function valid_applied_ref(ref, text, raw_text)
   return true
 end
 
+local function valid_mode_value(value)
+  return value == "off" or value == "suggest" or value == "protect"
+end
+
+local function valid_enhancement_value(value)
+  return value == "off" or value == "available" or value == "unavailable"
+end
+
+local function validate_suggestion(item, text)
+  if type(item) ~= "table" then
+    return false
+  end
+  local start_pos, end_pos = item.start, item["end"]
+  if type(start_pos) ~= "number" or type(end_pos) ~= "number"
+    or start_pos < 0 or end_pos < start_pos or end_pos > #text
+    or start_pos ~= math.floor(start_pos) or end_pos ~= math.floor(end_pos) then
+    return false
+  end
+  if type(item.source) ~= "string" or text:sub(start_pos + 1, end_pos) ~= item.source then
+    return false
+  end
+  for _, key in ipairs({ "target", "matched_form", "matched_kind", "support" }) do
+    if type(item[key]) ~= "string" or item[key] == "" then
+      return false
+    end
+  end
+  if type(item.score) ~= "number" then
+    return false
+  end
+  if type(item.reasons) ~= "table" then
+    return false
+  end
+  for _, reason in ipairs(item.reasons) do
+    if type(reason) ~= "string" then
+      return false
+    end
+  end
+  return true
+end
+
+local function validate_risk_item(item, text)
+  if type(item) ~= "table" then
+    return false
+  end
+  if type(item.rule_id) ~= "string" or item.rule_id == "" then
+    return false
+  end
+  if type(item.revision) ~= "number" or item.revision < 1 then
+    return false
+  end
+  if not valid_range(item.source_bytes) then
+    return false
+  end
+  if item.source_bytes[2] > #text then
+    return false
+  end
+  return type(item.reason) == "string" and item.reason ~= ""
+end
+
+local function validate_optional_correct_fields(parsed, request)
+  if parsed.mode ~= nil and not valid_mode_value(parsed.mode) then
+    return false
+  end
+  if parsed.enhancement ~= nil and not valid_enhancement_value(parsed.enhancement) then
+    return false
+  end
+  if parsed.suggestions ~= nil then
+    if type(parsed.suggestions) ~= "table" then
+      return false
+    end
+    for _, suggestion in ipairs(parsed.suggestions) do
+      if not validate_suggestion(suggestion, request.text) then
+        return false
+      end
+    end
+  end
+  for _, key in ipairs({ "warnings", "interceptions" }) do
+    local value = parsed[key]
+    if value ~= nil then
+      if type(value) ~= "table" then
+        return false
+      end
+      for _, item in ipairs(value) do
+        if not validate_risk_item(item, request.text) then
+          return false
+        end
+      end
+    end
+  end
+  return true
+end
+
 local function validate_correct(parsed, request)
   if type(parsed.text) ~= "string" then
     return false, { code = "invalid_response" }
@@ -133,6 +240,9 @@ local function validate_correct(parsed, request)
     return false, { code = "invalid_response" }
   end
   if type(parsed.applied) ~= "table" then
+    return false, { code = "invalid_response" }
+  end
+  if not validate_optional_correct_fields(parsed, request) then
     return false, { code = "invalid_response" }
   end
   if request.observe and parsed.text ~= request.text then
@@ -159,6 +269,32 @@ local function validate_learn(parsed)
   for _, key in ipairs({ "duplicate", "stale_generation", "stale_event" }) do
     if type(parsed[key]) ~= "boolean" then
       return false, { code = "invalid_response" }
+    end
+  end
+  if parsed.mode ~= nil and not valid_mode_value(parsed.mode) then
+    return false, { code = "invalid_response" }
+  end
+  if parsed.enhancement ~= nil and not valid_enhancement_value(parsed.enhancement) then
+    return false, { code = "invalid_response" }
+  end
+  if parsed.enhanced_candidates ~= nil then
+    if type(parsed.enhanced_candidates) ~= "table" then
+      return false, { code = "invalid_response" }
+    end
+    for _, candidate in ipairs(parsed.enhanced_candidates) do
+      if type(candidate) ~= "table" then
+        return false, { code = "invalid_response" }
+      end
+      for _, key in ipairs({ "source", "target", "reason" }) do
+        if type(candidate[key]) ~= "string" or candidate[key] == "" then
+          return false, { code = "invalid_response" }
+        end
+      end
+      if type(candidate.occurrences) ~= "number"
+        or candidate.occurrences < 1
+        or candidate.occurrences ~= math.floor(candidate.occurrences) then
+        return false, { code = "invalid_response" }
+      end
     end
   end
   for _, key in ipairs({ "candidates", "paused" }) do
@@ -348,6 +484,7 @@ end
 function M.correct(cfg, payload, cb)
   local request = {
     v = M.PROTOCOL_VERSION,
+    mode = cli_mode_option(cfg),
     text = type(payload) == "table" and payload.text or "",
     observe = type(payload) == "table" and payload.observe == true,
   }
@@ -368,11 +505,17 @@ end
 
 function M.learn(cfg, payload, cb)
   local timeout = type(cfg) == "table" and cfg.learn_timeout_ms or 2000
-  return M.request(cfg, { "learn" }, payload, {
+  local request = payload
+  if type(payload) == "table" then
+    request = vim.deepcopy(payload)
+    request.mode = cli_mode_option(cfg)
+  end
+  return M.request(cfg, { "learn" }, request, {
     timeout_ms = timeout,
     validate = validate_learn,
   }, cb)
 end
+
 
 local function validate_memory_action(action, parsed)
   local ok, err = validate_memory(parsed)
@@ -390,7 +533,20 @@ local function validate_memory_action(action, parsed)
   if action == "policy" and type(parsed.policy) ~= "table" then
     return false, { code = "invalid_response" }
   end
+  if action == "confirm" and type(parsed.rule) ~= "table" then
+    return false, { code = "invalid_response" }
+  end
   return true
+end
+
+function M.confirm(cfg, payload, cb)
+  local timeout = type(cfg) == "table" and cfg.manage_timeout_ms or 5000
+  return M.request(cfg, { "memory", "confirm" }, payload, {
+    timeout_ms = timeout,
+    validate = function(parsed)
+      return validate_memory_action("confirm", parsed)
+    end,
+  }, cb)
 end
 
 ---Run one `memory` management subcommand. `payload` is optional stdin JSON

@@ -38,10 +38,22 @@ local function submit_memory_payload(payload)
   end
   local _, memory_cfg = memory_config()
   local ok = pcall(function()
-    require("s2t.memory.client").learn(memory_cfg, payload, function(learned, learn_err)
+    require("s2t.memory.client").learn(memory_cfg, payload, function(learned, learn_err, learned_res)
       if not learned then
         log.warn("Memory", "learn skipped", {
           code = learn_err and learn_err.code or "unknown_error",
+        })
+        return
+      end
+      if type(learned_res) == "table" then
+        -- Background-only accounting: never echo word forms or sentences to logs/UI.
+        local enhanced = type(learned_res.enhanced_candidates) == "table"
+          and #learned_res.enhanced_candidates or 0
+        log.info("Memory", "learn result", {
+          mode = learned_res.mode,
+          enhancement = learned_res.enhancement,
+          candidates = learned_res.candidates,
+          enhanced_candidates = enhanced,
         })
       end
     end)
@@ -1276,6 +1288,15 @@ function M.transcribe_wav(path, opts)
           local display_text = text
           if ok and response and response.not_ready ~= true then
             memory_session:on_correct_result(response, memory_mode)
+            if type(response.mode) == "string" or type(response.enhancement) == "string" then
+              log.info("Memory", "correct result", {
+                mode = response.mode,
+                enhancement = response.enhancement,
+                suggestions = type(response.suggestions) == "table" and #response.suggestions or 0,
+                warnings = type(response.warnings) == "table" and #response.warnings or 0,
+                interceptions = type(response.interceptions) == "table" and #response.interceptions or 0,
+              })
+            end
             if memory_mode == "active" and type(response.text) == "string" then
               display_text = response.text
             end
