@@ -33,6 +33,13 @@ COMMANDS                                                     *s2t-commands*
                                                         *:S2TLogs*
 :S2TLogs              View logs (fzf-lua).
 
+                                                        *:S2TMemory*
+:S2TMemory            Open the memory review panel (tabs: pending, active,
+                      learning, conflicts, stats). With arguments, run the
+                      existing memory subcommands unchanged; `:S2TMemory help`
+                      shows subcommand help. The panel does not initialize the
+                      database by itself.
+
                                                         *:S2TConfig*
 :S2TConfig            Open credentials.json for editing.
 
@@ -111,6 +118,27 @@ Transcription result confirmation (after recording):
   y                 Copy to clipboard
   p                 Polish with DeepSeek
   q                 Cancel
+  gm                Enter replacement review: the list shows every applied
+                    hit (source → target) in text order and read-only
+                    suggestions marked not applied; body uses inline markers
+  gz                Toggle the per-window details list
+  r                 Restore one hit for this send only (cursor on hit), or
+                    undo a restore in the review list
+  gr                Preview hand-edit rule candidates (m mode, s save)
+  gs                Suggestions menu (accept once/always, reject)
+  gf / gu           Smart format preview / undo
+  In review: j/k select, Enter return keeping location, Esc return to the
+  previous cursor, e edit selected word, d confirm-disable its rule,
+  <C-s> does not fill; Enter/Esc never send.
+
+Memory review panel (`:S2TMemory` with no arguments):
+  1..5              Pending / Active / Learning / Conflicts / Stats tabs
+  space             Select pending rule for batch approval
+  Enter             Show evidence (or open preview for suggestions/ready obs)
+  a                 Approve selected batch or current rule (conflicts ask
+                    again and list rules that will be disabled)
+  r / d             Reject / disable current rule (single confirmation)
+  q                 Close
 
 Polish/rewrite result confirmation:
   <Enter> / <C-s>   Accept and paste

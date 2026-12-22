@@ -207,6 +207,24 @@ local function main()
       reply({ v = 1, status = "ok", text = "wrong", edits = {
         { start = 5, ["end"] = 1, replacement = " " },
       } })
+    elseif mode == "analyze_ok" then
+      reply({
+        v = 1,
+        raw_changes = {
+          { before_bytes = { 3, 12 }, after_bytes = { 3, 6 }, from = "牛维姆", to = "Vim" },
+        },
+        decisions = {
+          { change_ids = { 0 }, kind = "candidate", from = "牛维姆", to = "Vim",
+            reason = "term_like", before_bytes = { 3, 12 }, after_bytes = { 3, 6 } },
+          { change_ids = {}, kind = "skip", from = "x", to = "y", reason = "single_grapheme" },
+        },
+      })
+    elseif mode == "analyze_bad" then
+      reply({
+        v = 1,
+        raw_changes = { { before_bytes = { 0, 99 }, after_bytes = { 0, 1 }, from = "a", to = "b" } },
+        decisions = { { change_ids = { 5 }, kind = "candidate", from = "a", to = "b", reason = "term_like" } },
+      })
     end
     return { kill = function() end }
   end
@@ -308,7 +326,98 @@ local function main()
   support.eq(ok, false, "invalid format edits rejected")
   support.eq(err.code, "invalid_response", "bad format error code")
 
+  mode = "analyze_ok"
+  ok, err, res = await(function(cb)
+    client.analyze(fake_cfg, { before = "用牛维姆打开", after = "用Vim打开", applied = {} }, cb)
+  end)
+  support.truthy(ok, "analyze response accepted")
+  support.eq(res.decisions[1].kind, "candidate", "analyze candidate surfaced")
+  support.eq(command_seen[4], "analyze", "analyze subcommand argv")
+  local sent_analyze = vim.json.decode(stdin_seen)
+  support.eq(sent_analyze.before, "用牛维姆打开", "analyze before sent")
+  support.eq(sent_analyze.after, "用Vim打开", "analyze after sent")
+  support.eq(#sent_analyze.applied, 0, "analyze applied sent")
+
+  mode = "analyze_bad"
+  ok, err = await(function(cb)
+    client.analyze(fake_cfg, { before = "用牛维姆打开", after = "用Vim打开", applied = {} }, cb)
+  end)
+  support.eq(ok, false, "out-of-range analyze change rejected")
+  support.eq(err.code, "invalid_response", "bad analyze error code")
+
   vim.system = original_system
+
+  -- Session: unchanged applied hits still produce a kept-feedback payload.
+  local sr = session_mod.new({ utterance_id = "u-keep", event_id = "e-keep" })
+  local display = "用Neovim和Neovim看"
+  local refs = {
+    { occurrence_id = "occ-1", rule_id = "r-1", revision = 2, from = "牛维姆", to = "Neovim",
+      source_bytes = { 3, 12 }, display_bytes = { 3, 9 } },
+    { occurrence_id = "occ-2", rule_id = "r-1", revision = 2, from = "牛维姆", to = "Neovim",
+      source_bytes = { 15, 24 }, display_bytes = { 12, 18 } },
+  }
+  sr:on_correct_result({ v = 1, text = display, applied = refs, db_generation = "g-1", not_ready = false }, "active")
+  sr:set_before(display)
+  local keep_payload = sr:finalize_payload(display)
+  support.truthy(keep_payload ~= nil, "unchanged hits submit kept feedback")
+  support.eq(keep_payload.segments[1].before, display, "kept before")
+  support.eq(keep_payload.segments[1].after, display, "kept after")
+  support.eq(#keep_payload.segments[1].applied, 2, "both applied refs submitted")
+
+  -- Restoring one occurrence transforms before and drops only that ref.
+  local sr2 = session_mod.new({ utterance_id = "u-r", event_id = "e-r" })
+  sr2:on_correct_result({ v = 1, text = display, applied = refs, db_generation = "g-1", not_ready = false }, "active")
+  sr2:set_before(display)
+  support.eq(sr2:restore_once(refs[2]), true, "restore second occurrence")
+  local restore_payload = sr2:finalize_payload("用Neovim和牛维姆看")
+  support.eq(restore_payload.segments[1].before, "用Neovim和牛维姆看", "restored before excludes correction")
+  support.eq(restore_payload.segments[1].after, "用Neovim和牛维姆看", "restored after")
+  support.eq(#restore_payload.segments[1].applied, 1, "restored ref removed")
+  support.eq(restore_payload.segments[1].applied[1].occurrence_id, "occ-1", "other ref kept")
+
+  -- Undoing a restore brings the exclusion list back before finalize.
+  local sr3 = session_mod.new({ utterance_id = "u-u", event_id = "e-u" })
+  sr3:on_correct_result({ v = 1, text = display, applied = refs, db_generation = "g-1", not_ready = false }, "active")
+  sr3:set_before(display)
+  sr3:restore_once(refs[1])
+  support.eq(sr3:undo_restore("occ-1"), true, "undo restore")
+  local undo_payload = sr3:finalize_payload(display)
+  support.eq(#undo_payload.segments[1].applied, 2, "undo restore restores both refs")
+
+  -- Explicit saved hand edits are excluded; explicit failure keeps them;
+  -- unknown result skips the affected stage with a warning.
+  local function saved_session(final_text)
+    local s = session_mod.new({ utterance_id = "u-s", event_id = "e-s" })
+    s:on_correct_result({ v = 1, text = "用Neovim打开", applied = {}, db_generation = "g-1", not_ready = false }, "active")
+    s:set_before("用Neovim打开")
+    local id = s:begin_pending_save({
+      source = "Neovim", target = "Vim", stage = "asr",
+      edit = { start_pos = 3, end_pos = 6, replacement = "Neovim", original = "Vim",
+        after_text = "用Vim打开", stage = "asr" },
+    })
+    return s, id
+  end
+  local s_save, id_save = saved_session()
+  s_save:resolve_pending_save(id_save, "success", {})
+  support.eq(s_save:finalize_payload("用Vim打开"), nil, "saved-only hand edit not resubmitted")
+  local s_fail, id_fail = saved_session()
+  s_fail:resolve_pending_save(id_fail, "failure", {})
+  local fail_payload = s_fail:finalize_payload("用Vim打开")
+  support.eq(fail_payload.segments[1].after, "用Vim打开", "explicit failure learns hand edit")
+  local s_unknown, id_unknown = saved_session()
+  s_unknown:resolve_pending_save(id_unknown, "unknown", {})
+  support.eq(s_unknown:finalize_payload("用Vim打开"), nil, "unknown save skips stage")
+  local warnings = s_unknown:take_warnings()
+  support.eq(warnings[1].code, "save_result_unknown", "unknown save warning recorded")
+
+  -- Analysis snapshot is non-mutating and reports lossless failures.
+  local s_an = session_mod.new({ utterance_id = "u-a", event_id = "e-a" })
+  s_an:on_correct_result({ v = 1, text = "用Neovim打开", applied = {}, db_generation = "g-1", not_ready = false }, "active")
+  s_an:set_before("用Neovim打开")
+  local snap = s_an:analysis_snapshot("用Vim打开")
+  support.eq(snap.before, "用Neovim打开", "analysis snapshot before")
+  support.eq(snap.after, "用Vim打开", "analysis snapshot after")
+  support.eq(s_an:finalize_payload("用Neovim打开"), nil, "unchanged no-hit session submits nothing")
 
   print("ok tests/unit/memory_experience.lua")
 end

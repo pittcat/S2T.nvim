@@ -2,6 +2,8 @@ local Popup = require("nui.popup")
 local event = require("nui.utils.autocmd").event
 
 local notify = require("s2t.ui.notify")
+local memory_hits = require("s2t.ui.nui.memory_hits")
+local memory_details = require("s2t.ui.nui.memory_details")
 local uv = vim.uv or vim.loop
 
 local M = {}
@@ -128,6 +130,238 @@ local function target_identity_key(target)
   }, "|")
 end
 
+local function active_memory_config()
+  local ok, config = pcall(require, "s2t.config")
+  if not ok or type(config) ~= "table" or type(config.get) ~= "function" then
+    return {}
+  end
+  local cfg = config.get()
+  return type(cfg) == "table" and type(cfg.memory) == "table" and cfg.memory or {}
+end
+
+---Attach shared replacement/list/review features to a mounted confirm buffer.
+---Returns { controller, details, cleanup } so both local and remote confirms
+---bind the exact same behavior and teardown.
+local function attach_memory_features(params)
+  local opts = params.opts or {}
+  local bufnr = params.bufnr
+  local winid = params.winid
+  local memory_cfg = params.memory_cfg or active_memory_config()
+  local controller = memory_hits.new({
+    bufnr = bufnr,
+    winid = winid,
+    opts = {
+      replacements = opts.replacements,
+      suggestions = opts.suggestions,
+      suggestions_enabled = opts.suggestions_enabled ~= false
+        and memory_cfg.suggestions ~= false,
+      on_preview_request = opts.on_preview_request,
+    },
+    get_text = function()
+      if bufnr and vim.api.nvim_buf_is_valid(bufnr) then
+        return get_buf_text(bufnr)
+      end
+      return ""
+    end,
+    memory_cfg = memory_cfg,
+    show_highlight = (opts.show_highlight ~= false) and memory_cfg.highlight ~= false,
+    edit_debounce_ms = opts.edit_debounce_ms,
+    can_edit = function()
+      if type(params.can_edit) == "function" then
+        return params.can_edit() == true
+      end
+      return true
+    end,
+    on_excluded_edits = function(list, invalid)
+      if type(opts.on_excluded_edits) == "function" then
+        pcall(opts.on_excluded_edits, list, invalid)
+      end
+    end,
+    on_restore_once = function(hit, restore, invalid)
+      if type(opts.on_restore_once) == "function" then
+        local ok, ret = pcall(opts.on_restore_once, hit, restore, invalid)
+        if ok then
+          return ret
+        end
+      end
+      return true
+    end,
+    on_edit_settled = function(text, version)
+      if type(opts.on_edit_settled) == "function" then
+        pcall(opts.on_edit_settled, text, version)
+      end
+    end,
+  })
+
+  local parent_popup = params.parent_popup
+  local function default_parent_size()
+    return math.min(120, math.floor(vim.o.columns * 0.9)),
+      math.min(30, math.floor(vim.o.lines * 0.8))
+  end
+  local details = memory_details.new({
+    parent_win = winid,
+    resize_parent = function(width, height)
+      if parent_popup and type(parent_popup.update_layout) == "function" then
+        pcall(parent_popup.update_layout, parent_popup, {
+          size = { width = width, height = height },
+        })
+      elseif winid and vim.api.nvim_win_is_valid(winid) then
+        pcall(vim.api.nvim_win_set_config, winid, { width = width, height = height })
+      end
+    end,
+    restore_parent_size = function()
+      local width, height = default_parent_size()
+      if parent_popup and type(parent_popup.update_layout) == "function" then
+        pcall(parent_popup.update_layout, parent_popup, {
+          size = { width = width, height = height },
+        })
+      elseif winid and vim.api.nvim_win_is_valid(winid) then
+        pcall(vim.api.nvim_win_set_config, winid, { width = width, height = height })
+      end
+    end,
+    get_hits = function() return controller:get_hits() end,
+    get_candidates = function() return controller:get_candidates() end,
+    get_analysis_reason = function() return controller:get_analysis_reason() end,
+    on_select = function(hit)
+      controller:set_selected_hit(hit)
+      controller:update_selected_cursor(hit)
+      if type(params.on_selection_changed) == "function" then
+        pcall(params.on_selection_changed, hit)
+      end
+    end,
+    on_enter_review = function(hit)
+      controller:set_selected_hit(hit)
+      if type(params.on_review_changed) == "function" then
+        pcall(params.on_review_changed, true)
+      end
+    end,
+    on_leave_review = function(mode, selected, pre_cursor)
+      controller:set_selected_hit(selected)
+      if type(params.on_review_changed) == "function" then
+        pcall(params.on_review_changed, false)
+      end
+      if winid and vim.api.nvim_win_is_valid(winid) then
+        if mode == "restore" and pre_cursor then
+          pcall(vim.api.nvim_win_set_cursor, winid, pre_cursor)
+        elseif selected then
+          controller:update_selected_cursor(selected)
+        end
+      end
+      if type(params.on_selection_changed) == "function" then
+        pcall(params.on_selection_changed, selected)
+      end
+    end,
+    on_restore = function(hit)
+      controller:_restore_hit(hit)
+    end,
+    on_edit = function(hit)
+      controller:edit_selected()
+    end,
+    on_disable = function(hit)
+      controller:offer_disable(hit)
+    end,
+    on_toggle = function()
+      details:toggle()
+    end,
+    on_help = function()
+      controller:_help_echo()
+    end,
+    on_blocked_action = function()
+      notify.info("核对列表中不能填入；请按 Enter/Esc 回正文")
+    end,
+  })
+  controller:attach_details(details)
+
+  local augroup = vim.api.nvim_create_augroup("S2TConfirmMemory_" .. tostring(bufnr), { clear = true })
+  vim.api.nvim_create_autocmd("CursorMoved", {
+    group = augroup,
+    buffer = bufnr,
+    callback = function()
+      vim.schedule(function()
+        if controller.closed then
+          return
+        end
+        local cur = vim.api.nvim_get_current_win()
+        if cur ~= winid then
+          return
+        end
+        local hit = controller:hit_at_cursor()
+        if hit and controller.selected_hit_id ~= hit.id then
+          controller:set_selected_hit(hit)
+          if details.selected_id ~= hit.id then
+            details.selected_id = hit.id
+            details:refresh()
+          end
+        end
+      end)
+    end,
+  })
+  vim.api.nvim_create_autocmd("VimResized", {
+    group = augroup,
+    callback = function()
+      vim.schedule(function()
+        if not controller.closed then
+          controller:refresh()
+          details:update_layout()
+        end
+      end)
+    end,
+  })
+  vim.api.nvim_create_autocmd("WinClosed", {
+    group = augroup,
+    pattern = tostring(winid),
+    callback = function()
+      vim.schedule(function()
+        if not controller.closed then
+          controller:close()
+        end
+        if not details.closed then
+          details:close()
+        end
+      end)
+    end,
+  })
+  if type(params.on_external_leave) == "function" then
+    vim.api.nvim_create_autocmd("WinLeave", {
+      group = augroup,
+      callback = function()
+        local leaving = vim.api.nvim_get_current_win()
+        local left_owned = leaving == winid
+          or (details.winid and leaving == details.winid)
+        if left_owned then
+          params.on_external_leave()
+        end
+      end,
+    })
+  end
+  controller:reanchor()
+  controller:refresh()
+  details:show()
+
+  local function cleanup()
+    controller:close()
+    details:close()
+    pcall(vim.api.nvim_del_augroup_by_id, augroup)
+  end
+
+  -- Syncing adapter-excluded positions before the window closes guarantees
+  -- the session sees the final offsets, including after native undo/redo.
+  local function sync_before_exit()
+    controller:_resolve_marks()
+    controller:sync_excluded()
+  end
+
+  if params.arbitrary_owned then
+    params.arbitrary_owned(controller, details, cleanup, sync_before_exit)
+  end
+  return {
+    controller = controller,
+    details = details,
+    cleanup = cleanup,
+    sync_before_exit = sync_before_exit,
+  }
+end
+
 ---@param opts table
 function M.open(opts)
   opts = opts or {}
@@ -137,7 +371,7 @@ function M.open(opts)
     return M._open_remote(opts, remote)
   end
 
-  -- Local mode: preserve the original behavior and keymaps exactly.
+  -- Local mode.
   local title = opts.title or " Result "
   local initial = opts.text or ""
 
@@ -150,7 +384,12 @@ function M.open(opts)
     size = { width = width, height = height },
     border = {
       style = "rounded",
-      text = { top = " " .. title .. " ", top_align = "center" },
+      text = {
+        top = " " .. title .. " ",
+        top_align = "center",
+        bottom = " Enter 确认 | C-s 填入 | gm 核对 | gz 列表 | gr 手改 | ? 帮助 ",
+        bottom_align = "center",
+      },
     },
     enter = opts.enter == true,
     focusable = true,
@@ -167,12 +406,20 @@ function M.open(opts)
   set_buf_text(popup.bufnr, initial)
 
   local closed = false
+  local mem_features = nil
+  local format_stack = {}
+  local format_seq = 0
+  local formatting = false
 
   local function close(reason)
     if closed then
       return
     end
     closed = true
+    if mem_features and mem_features.cleanup then
+      mem_features.cleanup()
+    end
+    mem_features = nil
     if popup and popup.winid and vim.api.nvim_win_is_valid(popup.winid) then
       popup:unmount()
     end
@@ -181,8 +428,21 @@ function M.open(opts)
     end
   end
 
+  local function controller()
+    return mem_features and mem_features.controller or nil
+  end
+
   local function accept()
+    if closed then
+      return
+    end
     local text = get_buf_text(popup.bufnr)
+    if mem_features and mem_features.sync_before_exit then
+      mem_features.sync_before_exit()
+    end
+    if type(opts.on_before_accept) == "function" then
+      pcall(opts.on_before_accept, text)
+    end
     close("accept")
     vim.schedule(function()
       if opts.on_accept then
@@ -192,6 +452,9 @@ function M.open(opts)
   end
 
   local function cancel()
+    if closed then
+      return
+    end
     close("cancel")
     vim.schedule(function()
       if opts.on_cancel then
@@ -206,7 +469,13 @@ function M.open(opts)
   end
 
   local function polish()
+    if closed then
+      return
+    end
     local text = get_buf_text(popup.bufnr)
+    if mem_features and mem_features.sync_before_exit then
+      mem_features.sync_before_exit()
+    end
     close("polish")
     vim.schedule(function()
       if opts.on_polish then
@@ -215,125 +484,15 @@ function M.open(opts)
     end)
   end
 
-  -- Read-only memory suggestions (adapter-mapped display offsets) and the
-  -- optional smart-format preview. Suggestions never change text on their
-  -- own; the user picks an action explicitly via `gs`.
-  local suggestions = {}
-  if type(opts.suggestions) == "table" then
-    for index, item in ipairs(opts.suggestions) do
-      if type(item) == "table" and type(item.start) == "number" and type(item["end"]) == "number"
-        and type(item.source) == "string" and type(item.target) == "string" then
-        local copy = vim.tbl_extend("force", { index = index }, item)
-        suggestions[#suggestions + 1] = copy
-      end
-    end
-  end
-  local format_stack = {}
-  local formatting = false
-
-  local function offset_to_row_col(text, offset)
-    local row = 0
-    local line_start = 1
-    while line_start <= offset do
-      local nl = text:find("\n", line_start, true)
-      if not nl or nl > offset then
-        return row, offset - (line_start - 1)
-      end
-      row = row + 1
-      line_start = nl + 1
-    end
-    return row, 0
-  end
-
-  local function render_suggestions()
-    if closed or not popup.bufnr or not vim.api.nvim_buf_is_valid(popup.bufnr) then
-      return
-    end
-    pcall(vim.api.nvim_set_hl, 0, "S2TSuggestion", { link = "Underlined", default = true })
-    vim.api.nvim_buf_clear_namespace(popup.bufnr, suggestion_ns, 0, -1)
-    local text = get_buf_text(popup.bufnr)
-    for position, suggestion in ipairs(suggestions) do
-      if not suggestion.applied and not suggestion.stale then
-        if suggestion["end"] <= #text
-          and text:sub(suggestion.start + 1, suggestion["end"]) == suggestion.source then
-          local srow, scol = offset_to_row_col(text, suggestion.start)
-          local erow, ecol = offset_to_row_col(text, suggestion["end"])
-          if srow == erow then
-            pcall(vim.api.nvim_buf_set_extmark, popup.bufnr, suggestion_ns, srow, scol, {
-              end_row = erow,
-              end_col = ecol,
-              hl_group = "S2TSuggestion",
-              virt_text = {
-                { string.format(" ⇐ 建议: %s（gs 处理 #%d）", suggestion.target, position), "Comment" },
-              },
-              virt_text_pos = "eol",
-            })
-          end
-        else
-          suggestion.stale = true
-        end
-      end
-    end
-  end
-
-  local function shift_suggestions(from_offset, delta)
-    if delta == 0 then
-      return
-    end
-    for _, suggestion in ipairs(suggestions) do
-      if not suggestion.applied then
-        if suggestion.start >= from_offset then
-          suggestion.start = math.max(0, suggestion.start + delta)
-          suggestion["end"] = math.max(suggestion.start, suggestion["end"] + delta)
-        elseif suggestion["end"] > from_offset then
-          suggestion.stale = true
-        end
-      end
-    end
-  end
-
-  local function apply_replacement(start_pos, end_pos, replacement)
-    local text = get_buf_text(popup.bufnr)
-    local original = text:sub(start_pos + 1, end_pos)
-    text = text:sub(1, start_pos) .. replacement .. text:sub(end_pos + 1)
-    set_buf_text(popup.bufnr, text)
-    shift_suggestions(end_pos, #replacement - (end_pos - start_pos))
-    return original
-  end
-
-  local function apply_suggestion(suggestion, action)
-    if closed or suggestion.applied then
-      return
-    end
-    local text = get_buf_text(popup.bufnr)
-    if suggestion["end"] > #text
-      or text:sub(suggestion.start + 1, suggestion["end"]) ~= suggestion.source then
-      notify.warn("建议已失效（正文已变化），已忽略")
-      suggestion.stale = true
-      render_suggestions()
-      return
-    end
-    local original = apply_replacement(suggestion.start, suggestion["end"], suggestion.target)
-    suggestion.applied = true
-    render_suggestions()
-    if opts.on_excluded_edit then
-      pcall(opts.on_excluded_edit, suggestion.start, suggestion["end"], suggestion.target, original)
-    end
-    if opts.on_suggestion then
-      pcall(opts.on_suggestion, suggestion, action)
-    end
-  end
-
   local function suggestion_menu()
+    local ctrl = controller()
+    if not ctrl then
+      notify.info("没有可用建议")
+      return
+    end
     local candidates = {}
-    for position, suggestion in ipairs(suggestions) do
-      if not suggestion.applied and not suggestion.stale then
-        table.insert(candidates, {
-          position = position,
-          suggestion = suggestion,
-          label = string.format("#%d  %s → %s", position, suggestion.source, suggestion.target),
-        })
-      end
+    for _, hit in ipairs(ctrl:active_suggestions()) do
+      candidates[#candidates + 1] = hit
     end
     if #candidates == 0 then
       notify.info("没有可用建议")
@@ -341,29 +500,45 @@ function M.open(opts)
     end
     vim.ui.select(candidates, {
       prompt = "选择建议",
-      format_item = function(item)
-        return item.label
+      format_item = function(hit)
+        return string.format("#%d  %s → %s", hit.ordinal, hit.source, hit.target)
       end,
-    }, function(choice)
-      if not choice then
+    }, function(hit)
+      if not hit or closed then
         return
       end
-      local suggestion = choice.suggestion
       vim.ui.select({ "总是采纳（写入记忆规则）", "仅本次采纳", "拒绝该建议" }, {
-        prompt = string.format("%s → %s", suggestion.source, suggestion.target),
+        prompt = string.format("%s → %s", hit.source, hit.target),
       }, function(action_choice)
-        if not action_choice then
+        if not action_choice or closed then
           return
         end
         if action_choice:find("总是") then
-          apply_suggestion(suggestion, "accept_always")
-        elseif action_choice:find("仅本次") then
-          apply_suggestion(suggestion, "accept_once")
-        else
-          suggestion.applied = true
-          render_suggestions()
+          local ok, original, orig_start, orig_end = ctrl:apply_suggestion(hit, hit.target)
+          if not ok then
+            return
+          end
+          if opts.on_excluded_edit then
+            pcall(opts.on_excluded_edit, orig_start, orig_end, hit.target, original)
+          end
           if opts.on_suggestion then
-            pcall(opts.on_suggestion, suggestion, "reject")
+            pcall(opts.on_suggestion, hit.suggestion or hit, "accept_always")
+          end
+        elseif action_choice:find("仅本次") then
+          local ok, original, orig_start, orig_end = ctrl:apply_suggestion(hit, hit.target)
+          if not ok then
+            return
+          end
+          if opts.on_excluded_edit then
+            pcall(opts.on_excluded_edit, orig_start, orig_end, hit.target, original)
+          end
+          if opts.on_suggestion then
+            pcall(opts.on_suggestion, hit.suggestion or hit, "accept_once")
+          end
+        else
+          ctrl:reject_suggestion(hit)
+          if opts.on_suggestion then
+            pcall(opts.on_suggestion, hit.suggestion or hit, "reject")
           end
         end
       end)
@@ -375,6 +550,11 @@ function M.open(opts)
       return
     end
     if type(opts.format_fn) ~= "function" then
+      notify.info("智能排版不可用")
+      return
+    end
+    local ctrl = controller()
+    if not ctrl then
       notify.info("智能排版不可用")
       return
     end
@@ -398,45 +578,60 @@ function M.open(opts)
         notify.warn("正文已变化，未应用排版")
         return
       end
-      local applied = {}
-      for i = #response.edits, 1, -1 do
-        local edit = response.edits[i]
-        local original = current:sub(edit.start + 1, edit["end"])
-        current = current:sub(1, edit.start) .. edit.replacement .. current:sub(edit["end"] + 1)
-        table.insert(applied, 1, {
+      local sorted = {}
+      for _, edit in ipairs(response.edits) do
+        if type(edit) == "table" and type(edit.start) == "number"
+          and type(edit["end"]) == "number" and type(edit.replacement) == "string"
+          and edit.start >= 0 and edit["end"] >= edit.start and edit["end"] <= #current then
+          sorted[#sorted + 1] = edit
+        end
+      end
+      table.sort(sorted, function(a, b)
+        if a.start ~= b.start then
+          return a.start < b.start
+        end
+        return a["end"] < b["end"]
+      end)
+      local saved = {}
+      local delta = 0
+      for _, edit in ipairs(sorted) do
+        local ns = edit.start + delta
+        local ne = ns + #edit.replacement
+        saved[#saved + 1] = {
           start = edit.start,
           ["end"] = edit["end"],
           replacement = edit.replacement,
-          original = original,
+          original = current:sub(edit.start + 1, edit["end"]),
+          new_start = ns,
+          new_end = ne,
+        }
+        delta = delta + (#edit.replacement - (edit["end"] - edit.start))
+      end
+      -- Apply descending so earlier offsets stay valid.
+      for i = #sorted, 1, -1 do
+        local edit = sorted[i]
+        local ok_apply = ctrl:replace_range(edit.start, edit["end"], edit.replacement)
+        if not ok_apply then
+          notify.warn("智能排版应用失败")
+          return
+        end
+      end
+      ctrl:reanchor()
+      format_seq = format_seq + 1
+      local format_id = format_seq
+      for _, item in ipairs(saved) do
+        ctrl:add_excluded_edit(item.new_start, item.new_end, item.replacement, item.original, {
+          format_id = format_id,
         })
         if opts.on_excluded_edit then
-          pcall(opts.on_excluded_edit, edit.start, edit["end"], edit.replacement, original)
+          pcall(opts.on_excluded_edit, item.start, item["end"], item.replacement, item.original)
         end
       end
-      set_buf_text(popup.bufnr, current)
-      local shift_records = {}
-      for _, suggestion in ipairs(suggestions) do
-        if not suggestion.applied then
-          local delta = 0
-          local overlaps = false
-          for _, edit in ipairs(response.edits) do
-            if edit["end"] <= suggestion.start then
-              delta = delta + (#edit.replacement - (edit["end"] - edit.start))
-            elseif edit.start < suggestion["end"] then
-              overlaps = true
-            end
-          end
-          if overlaps then
-            suggestion.stale = true
-          elseif delta ~= 0 then
-            suggestion.start = suggestion.start + delta
-            suggestion["end"] = suggestion["end"] + delta
-            table.insert(shift_records, { suggestion = suggestion, delta = delta })
-          end
-        end
-      end
-      table.insert(format_stack, { applied = applied, shifts = shift_records })
-      render_suggestions()
+      table.insert(format_stack, {
+        id = format_id,
+        edits = saved,
+      })
+      ctrl:refresh()
       notify.info("已应用智能排版（gu 撤销）")
     end)
   end
@@ -450,30 +645,64 @@ function M.open(opts)
       notify.info("没有可撤销的排版")
       return
     end
-    local applied = entry.applied
-    local deltas = {}
-    local acc = 0
-    for i, edit in ipairs(applied) do
-      deltas[i] = acc
-      acc = acc + (#edit.replacement - (edit["end"] - edit.start))
+    local ctrl = controller()
+    if not ctrl then
+      return
     end
-    local text = get_buf_text(popup.bufnr)
-    for i = #applied, 1, -1 do
-      local edit = applied[i]
-      local pos0 = edit.start + deltas[i]
-      text = text:sub(1, pos0) .. edit.original .. text:sub(pos0 + #edit.replacement + 1)
+    if entry.id then
+      ctrl:remove_format_exclusions(entry.id)
     end
-    set_buf_text(popup.bufnr, text)
-    for _, record in ipairs(entry.shifts or {}) do
-      local suggestion = record.suggestion
-      if not suggestion.applied then
-        suggestion.start = math.max(0, suggestion.start - record.delta)
-        suggestion["end"] = math.max(suggestion.start, suggestion["end"] - record.delta)
-        suggestion.stale = false
+    -- Compute final positions for each forward edit, then revert descending.
+    local delta = 0
+    local positions = {}
+    for _, edit in ipairs(entry.edits) do
+      local final_start = edit.start + delta
+      positions[#positions + 1] = {
+        final_start = final_start,
+        final_end = final_start + #edit.replacement,
+        edit = edit,
+      }
+      delta = delta + (#edit.replacement - (edit["end"] - edit.start))
+    end
+    for i = #positions, 1, -1 do
+      local item = positions[i]
+      local ok_apply = ctrl:replace_range(item.final_start, item.final_end, item.edit.original)
+      if not ok_apply then
+        notify.warn("撤销排版失败")
+        return
       end
     end
-    render_suggestions()
+    ctrl:reanchor()
+    ctrl:refresh()
     notify.info("已撤销智能排版")
+  end
+
+  local function toggle_details()
+    if not mem_features then
+      return
+    end
+    mem_features.details:toggle()
+  end
+
+  local function enter_review()
+    local ctrl = controller()
+    if ctrl then
+      ctrl:enter_review()
+    end
+  end
+
+  local function restore_at_cursor()
+    local ctrl = controller()
+    if ctrl then
+      ctrl:restore_at_cursor()
+    end
+  end
+
+  local function request_preview()
+    local ctrl = controller()
+    if ctrl then
+      ctrl:request_preview()
+    end
   end
 
   vim.keymap.set("n", "q", cancel, { buffer = popup.bufnr, nowait = true, silent = true })
@@ -485,24 +714,77 @@ function M.open(opts)
   vim.keymap.set("n", "gs", suggestion_menu, { buffer = popup.bufnr, nowait = true, silent = true })
   vim.keymap.set("n", "gf", apply_format, { buffer = popup.bufnr, nowait = true, silent = true })
   vim.keymap.set("n", "gu", undo_format, { buffer = popup.bufnr, nowait = true, silent = true })
-
+  vim.keymap.set("n", "gr", request_preview, { buffer = popup.bufnr, nowait = true, silent = true })
   vim.keymap.set("n", "?", function()
-    vim.api.nvim_echo({ {
-      "Enter/Ctrl-s: paste, y: copy, p: polish, gs: 建议, gf: 智能排版, gu: 撤销排版, q: cancel",
-      "Normal",
-    } }, false, {})
+    local ctrl = controller()
+    if ctrl then
+      ctrl:_help_echo()
+    else
+      vim.api.nvim_echo({ {
+        "Enter/Ctrl-s: paste, y: copy, p: polish, gs: 建议, gf: 智能排版, gu: 撤销排版, q: cancel",
+        "Normal",
+      } }, false, {})
+    end
   end, { buffer = popup.bufnr, nowait = true, silent = true })
 
-  render_suggestions()
+  local function is_internal_window(win)
+    if not win or not vim.api.nvim_win_is_valid(win) then
+      return false
+    end
+    if mem_features and mem_features.details:is_own_window(win) then
+      return true
+    end
+    local ok, owned = pcall(function()
+      return vim.w[win].s2t_owned_child == true
+    end)
+    return ok and owned == true
+  end
+
+  local function update_local_border()
+    if not (popup and popup.border and mem_features) then
+      return
+    end
+    local reviewing = mem_features.details and mem_features.details.reviewing
+    local bottom
+    if reviewing then
+      bottom = " j/k 选择 | r 恢复/撤回 | e 手改 | d 停用 | Enter 回正文 | Esc 恢复位置 | C-s 不可填入 "
+    else
+      bottom = " Enter 确认 | C-s 填入 | gm 核对 | gz 列表 | gr 手改 | ? 帮助 "
+    end
+    pcall(popup.border.set_text, popup.border, "bottom", bottom, "center")
+  end
+
+  local check_external_focus_leave
+  mem_features = attach_memory_features({
+    bufnr = popup.bufnr,
+    winid = popup.winid,
+    parent_popup = popup,
+    opts = opts,
+    on_review_changed = function()
+      update_local_border()
+    end,
+    on_external_leave = function()
+      check_external_focus_leave()
+    end,
+  })
+  update_local_border()
+  if #mem_features.controller:get_hits() > 0 then
+    vim.keymap.set("n", "gm", enter_review, { buffer = popup.bufnr, nowait = true, silent = true })
+    vim.keymap.set("n", "gz", toggle_details, { buffer = popup.bufnr, nowait = true, silent = true })
+    vim.keymap.set("n", "r", restore_at_cursor, { buffer = popup.bufnr, nowait = true, silent = true })
+  end
 
   -- Record the tabpage where popup is located, to determine if it's a cross-tab switch
   local popup_tabpage = vim.api.nvim_win_get_tabpage(popup.winid)
 
-  popup:on(event.BufLeave, function()
-    -- Delay execution to ensure tabpage switch is complete
+  check_external_focus_leave = function()
     vim.schedule(function()
       -- Check if popup is still valid
       if closed or not popup.winid or not vim.api.nvim_win_is_valid(popup.winid) then
+        return
+      end
+      local current_win = vim.api.nvim_get_current_win()
+      if current_win == popup.winid or is_internal_window(current_win) then
         return
       end
       -- Only close popup when switching buffers within the same tabpage
@@ -512,7 +794,12 @@ function M.open(opts)
         close("bufleave")
       end
     end)
-  end)
+  end
+  popup:on(event.BufLeave, check_external_focus_leave)
+  pcall(vim.api.nvim_create_autocmd, "WinLeave", {
+    buffer = popup.bufnr,
+    callback = check_external_focus_leave,
+  })
 
   return {
     close = function()
@@ -528,6 +815,43 @@ function M.open(opts)
     is_alive = function()
       return not closed and popup ~= nil and popup.winid ~= nil and vim.api.nvim_win_is_valid(popup.winid)
     end,
+    get_controller = function()
+      return controller()
+    end,
+    get_details = function()
+      return mem_features and mem_features.details or nil
+    end,
+    get_details_winid = function()
+      local d = mem_features and mem_features.details or nil
+      return d and d.winid or nil
+    end,
+    get_excluded_edits = function()
+      local ctrl = controller()
+      return ctrl and ctrl:get_excluded_edits() or {}
+    end,
+    get_hits = function()
+      local ctrl = controller()
+      return ctrl and ctrl:get_hits() or {}
+    end,
+    get_candidates = function()
+      local ctrl = controller()
+      return ctrl and ctrl:get_candidates() or {}
+    end,
+    set_candidates = function(candidates, reason)
+      local ctrl = controller()
+      if ctrl then
+        ctrl:set_candidates(candidates, reason)
+      end
+    end,
+    enter_review = enter_review,
+    toggle_details = toggle_details,
+    focus_body = function()
+      if not closed and popup.winid and vim.api.nvim_win_is_valid(popup.winid) then
+        vim.api.nvim_set_current_win(popup.winid)
+      end
+    end,
+    _apply_format = apply_format,
+    _undo_format = undo_format,
   }
 end
 
@@ -567,6 +891,7 @@ function M._open_remote(opts, remote)
   local need_ack_unknown = false
   local blocked_previous = false
   local augroup = nil
+  local mem_features = nil
 
   local function label_for(target)
     if type(target) ~= "table" then
@@ -676,7 +1001,10 @@ function M._open_remote(opts, remote)
     local state_label = STATE_LABELS[state] or state
     border_top = string.format(" %s | %s%s ", state_label, target_summary(selected_target),
       marker_for(target_info))
-    if state == "pending" then
+    local reviewing = mem_features and mem_features.details and mem_features.details.reviewing
+    if reviewing then
+      border_bottom = " 核对: j/k 选择 | r 恢复/撤回 | e 手改 | d 停用 | Enter 回正文 | Esc 恢复位置 | C-s 不可填入 "
+    elseif state == "pending" then
       border_bottom = actions_bottom_hint(selected_target)
     elseif state == "sending" then
       border_bottom = " 正在发送，等待接收端回执；请勿重复确认或改投目标 "
@@ -712,6 +1040,10 @@ function M._open_remote(opts, remote)
   local function on_close_cleanup()
     stop_timer(preview_timer)
     preview_timer = nil
+    if mem_features then
+      pcall(mem_features.cleanup)
+      mem_features = nil
+    end
     if augroup then
       pcall(vim.api.nvim_del_augroup_by_id, augroup)
       augroup = nil
@@ -1007,6 +1339,12 @@ function M._open_remote(opts, remote)
       return
     end
 
+    if mem_features and mem_features.sync_before_exit then
+      mem_features.sync_before_exit()
+    end
+    if type(opts.on_before_accept) == "function" then
+      pcall(opts.on_before_accept, final_text)
+    end
     local snapshot_text = final_text
     local snapshot_target = vim.deepcopy(selected_target)
     state = "sending"
@@ -1251,6 +1589,23 @@ function M._open_remote(opts, remote)
 
   set_buf_text(popup.bufnr, initial)
 
+  local check_remote_focus_leave
+  mem_features = attach_memory_features({
+    bufnr = popup.bufnr,
+    winid = popup.winid,
+    parent_popup = popup,
+    opts = opts,
+    can_edit = function()
+      return state ~= "sending"
+    end,
+    on_review_changed = function()
+      update_border()
+    end,
+    on_external_leave = function()
+      check_remote_focus_leave()
+    end,
+  })
+
   augroup = vim.api.nvim_create_augroup("S2TConfirmRemote_" .. tostring(bufnr), { clear = true })
   vim.api.nvim_create_autocmd({ "TextChanged", "TextChangedI" }, {
     group = augroup,
@@ -1272,17 +1627,116 @@ function M._open_remote(opts, remote)
   vim.keymap.set("n", "f", reflash, { buffer = popup.bufnr, nowait = true, silent = true })
   vim.keymap.set("n", "y", copy, { buffer = popup.bufnr, nowait = true, silent = true })
   vim.keymap.set("n", "p", polish, { buffer = popup.bufnr, nowait = true, silent = true })
+  local function remote_controller()
+    return mem_features and mem_features.controller or nil
+  end
+
+  local function remote_suggestion_menu()
+    local ctrl = remote_controller()
+    if not ctrl then
+      notify.info("没有可用建议")
+      return
+    end
+    local candidates = ctrl:active_suggestions()
+    if #candidates == 0 then
+      notify.info("没有可用建议")
+      return
+    end
+    vim.ui.select(candidates, {
+      prompt = "选择建议",
+      format_item = function(hit)
+        return string.format("#%d  %s → %s", hit.ordinal, hit.source, hit.target)
+      end,
+    }, function(hit)
+      if not hit or closed then
+        return
+      end
+      vim.ui.select({ "总是采纳（写入记忆规则）", "仅本次采纳", "拒绝该建议" }, {
+        prompt = string.format("%s → %s", hit.source, hit.target),
+      }, function(action_choice)
+        if not action_choice or closed then
+          return
+        end
+        if action_choice:find("总是") or action_choice:find("仅本次") then
+          local ok, original, orig_start, orig_end = ctrl:apply_suggestion(hit, hit.target)
+          if not ok then
+            return
+          end
+          if opts.on_excluded_edit then
+            pcall(opts.on_excluded_edit, orig_start, orig_end, hit.target, original)
+          end
+          if opts.on_suggestion then
+            pcall(opts.on_suggestion, hit.suggestion or hit,
+              action_choice:find("总是") and "accept_always" or "accept_once")
+          end
+        else
+          ctrl:reject_suggestion(hit)
+          if opts.on_suggestion then
+            pcall(opts.on_suggestion, hit.suggestion or hit, "reject")
+          end
+        end
+      end)
+    end)
+  end
+
+  if mem_features and #mem_features.controller:get_hits() > 0 then
+    vim.keymap.set("n", "gm", function()
+      local ctrl = remote_controller()
+      if ctrl then
+        ctrl:enter_review()
+      end
+    end, { buffer = popup.bufnr, nowait = true, silent = true })
+    vim.keymap.set("n", "gz", function()
+      if mem_features then
+        mem_features.details:toggle()
+      end
+    end, { buffer = popup.bufnr, nowait = true, silent = true })
+    vim.keymap.set("n", "r", function()
+      local ctrl = remote_controller()
+      if ctrl then
+        ctrl:restore_at_cursor()
+      end
+    end, { buffer = popup.bufnr, nowait = true, silent = true })
+  end
+  vim.keymap.set("n", "gr", function()
+    local ctrl = remote_controller()
+    if ctrl then
+      ctrl:request_preview()
+    end
+  end, { buffer = popup.bufnr, nowait = true, silent = true })
+  vim.keymap.set("n", "gs", remote_suggestion_menu, { buffer = popup.bufnr, nowait = true, silent = true })
   vim.keymap.set("n", "?", function()
-    vim.api.nvim_echo({ {
-      "Enter: submit, Ctrl-s: fill, Tab: cycle target, f: flash, y: copy, p: polish, q: cancel",
-      "Normal",
-    } }, false, {})
+    local ctrl = remote_controller()
+    if ctrl then
+      vim.api.nvim_echo({ { ctrl:help_text() .. " | Tab: 切换目标 | f: 重闪", "Normal" } }, false, {})
+    else
+      vim.api.nvim_echo({ {
+        "Enter: submit, Ctrl-s: fill, Tab: cycle target, f: flash, y: copy, p: polish, q: cancel",
+        "Normal",
+      } }, false, {})
+    end
   end, { buffer = popup.bufnr, nowait = true, silent = true })
 
   local popup_tabpage = vim.api.nvim_win_get_tabpage(popup.winid)
-  popup:on(event.BufLeave, function()
+  local function is_internal_remote_window(win)
+    if not win or not vim.api.nvim_win_is_valid(win) then
+      return false
+    end
+    if mem_features and mem_features.details:is_own_window(win) then
+      return true
+    end
+    local ok, owned = pcall(function()
+      return vim.w[win].s2t_owned_child == true
+    end)
+    return ok and owned == true
+  end
+  check_remote_focus_leave = function()
     vim.schedule(function()
       if not is_alive() then
+        return
+      end
+      local current_win = vim.api.nvim_get_current_win()
+      if current_win == winid or is_internal_remote_window(current_win) then
         return
       end
       local current_tabpage = vim.api.nvim_get_current_tabpage()
@@ -1297,7 +1751,12 @@ function M._open_remote(opts, remote)
         end
       end
     end)
-  end)
+  end
+  popup:on(event.BufLeave, check_remote_focus_leave)
+  pcall(vim.api.nvim_create_autocmd, "WinLeave", {
+    buffer = popup.bufnr,
+    callback = check_remote_focus_leave,
+  })
 
   update_border()
   schedule_preview(0)
@@ -1339,6 +1798,39 @@ function M._open_remote(opts, remote)
       return failure_reason
     end,
     get_buf_text = read_text,
+    get_controller = function()
+      return mem_features and mem_features.controller or nil
+    end,
+    get_details = function()
+      return mem_features and mem_features.details or nil
+    end,
+    get_details_winid = function()
+      local d = mem_features and mem_features.details or nil
+      return d and d.winid or nil
+    end,
+    get_excluded_edits = function()
+      local ctrl = mem_features and mem_features.controller or nil
+      return ctrl and ctrl:get_excluded_edits() or {}
+    end,
+    get_hits = function()
+      local ctrl = mem_features and mem_features.controller or nil
+      return ctrl and ctrl:get_hits() or {}
+    end,
+    get_candidates = function()
+      local ctrl = mem_features and mem_features.controller or nil
+      return ctrl and ctrl:get_candidates() or {}
+    end,
+    set_candidates = function(candidates, reason)
+      local ctrl = mem_features and mem_features.controller or nil
+      if ctrl then
+        ctrl:set_candidates(candidates, reason)
+      end
+    end,
+    focus_body = function()
+      if is_alive() and winid and vim.api.nvim_win_is_valid(winid) then
+        vim.api.nvim_set_current_win(winid)
+      end
+    end,
   }
 end
 

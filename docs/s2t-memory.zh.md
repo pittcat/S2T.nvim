@@ -49,7 +49,7 @@ s2t-memory setup       # 查看已编译的 enhance_options
 
 `resources_dir`：可选外部词表目录，非空时作为全局 `--resources-dir <DIR>` 传给所有 CLI 调用；空字符串使用二进制内嵌词表（`S2T_MEMORY_RESOURCES_DIR` 环境变量仍由 CLI 继承）。缺失/无效目录时 CLI 回退精确路径并返回 `enhancement:"unavailable"`，不影响转写体验。
 
-- `correct` 响应中的 `mode`、`enhancement`、`suggestions`、`warnings`、`interceptions` 以及 `learn` 响应中的 `mode`、`enhancement`、`enhanced_candidates` 都会由客户端校验（范围、原文切片、字段类型）；旧版 CLI 缺少这些字段时保持兼容。插件只把计数写入日志，不记录正文/词形，不把建议自动写入规则。
+- `correct` 响应中的 `mode`、`enhancement`、`suggestions`、`warnings`、`interceptions` 以及 `learn` 响应中的 `mode`、`enhancement`、`enhanced_candidates` 都会由客户端校验（范围、原文切片、字段类型）；旧版 CLI 缺少这些字段时保持兼容。插件日志只写计数，不记录正文/词形；发送后的瞬时建议仅按项目保存在当前 Neovim 会话（不持久化），也不会自动写入规则。
 - 若词表/增强配置失效使 CLI 返回 `bad_arguments`，`correct` 按既有故障降级回退原文，不阻塞转写；修复配置或换回不带 `--enhance` 的配置即可恢复。
 
 注意：用户批准的纠错文字可能随既有润色或投递流程发送；首次启用时需知悉。`active` 下会跳过内置 `terms.correct`，避免内置规则二次覆盖已批准术语。
@@ -66,19 +66,67 @@ s2t-memory setup       # 查看已编译的 enhance_options
   - `:S2TMemory mode-preview --ids ID,... [--to-mode M] [--samples FILE.jsonl] [--details] [--output FILE]`：生成只读批量模式变更清单（`db_generation`、规则 ID、预期版本、原/新模式、冲突、令牌、跳过原因；可选 JSONL 样本回放汇总，需显式 `--details` 才含明细）。
   - `:S2TMemory mode-apply --manifest FILE`：仅处理清单 `selected=true` 条目，在单事务中校验代次、版本、旧模式、最新冲突与令牌；失败整笔回滚零写入，并返回 `reverse_manifest` 用于回滚。
 - 写入命令支持模式与令牌：`add --match-mode M`、`edit ID --match-mode M [--expected-revision N]`、`approve ID [--expected-revision N] --match-mode M [--preview-token T]`、`approve-batch ID@revision[@match_mode[@preview_token]] ... [--match-mode M] [--preview-token T]`、`confirm add|approve ... [--match-mode M] [--preview-token T]`。未传模式时新建默认 `exact`，编辑/审批继承当前模式；同值仅改模式重复提交不增加版本。
-- `:S2TMemory list` / `review --group-by-term` 展示当前模式、推荐模式/理由/风险、覆盖/不覆盖示例与冲突规则 ID/目标/状态。`learn` 返回的只读 `rule_suggestions` 与 `correct` 可选 `diagnostics` 由客户端校验；插件仅记录 `rule_suggestions` 计数（不记录词形/正文，不自动写入规则）。
+- `:S2TMemory list` / `review --group-by-term` 展示当前模式、推荐模式/理由/风险、覆盖/不覆盖示例与冲突规则 ID/目标/状态。`learn` 返回的只读 `rule_suggestions` 与 `correct` 可选 `diagnostics` 由客户端校验；日志只记录 `rule_suggestions` 计数，瞬时建议按项目保留在当前 Neovim 会话供 `:S2TMemory` 面板查看和预览（不持久化词形/正文，不自动写入规则）。
 - 撤销/反馈：如实际命中为 `OPEN-CODE`，编辑回退会整段校验并暂停原规则一次、归因原规则/revision，不创建大小写别名；非法来源、额外前后缀、错误目标或断开的 UTF-8 范围不会暂停规则。
 - 字典导入预览返回只读 `rule_suggestions`（标准词小写变体或显式别名），来源等于目标时不生成空操作规则；词典导入/应用不会写入或激活个人规则。
 
+## 确认窗替换对照（默认展开）
+
+确认窗会按正文顺序列出本轮所有有效命中：`active` 的自动替换标为 `已替换 N 处`，只读建议标为 `建议 M 条 · 未应用`；每条单列“原词 → 新词”、序号、来源（个人规则/项目词库/文档术语/会话词表等）。没有命中或建议时不创建列表窗口，把空间留给正文。
+
+正文用内联标记 `[1]`/`S1` 与列表对应（虚文本，不写入缓冲区内容，因此复制、历史和投递逐字节不变），不依赖颜色也能靠序号和文字辨认。列表是独立只读浮窗；`gm` 进入核对、`gz` 临时展开/收起（只影响当前确认窗）。列表选中时同步定位正文；正文移动到命中位置时标出对应行。
+
+| 位置 | 按键 | 行为 |
+|---|---|---|
+| 正文 | `gm` | 进入核对，优先选光标下的命中，否则第一项 |
+| 正文 | `r` | 光标位于命中时仅本次恢复该处（无需输入原词） |
+| 正文 | `gr` | 打开手改候选规则预览 |
+| 列表/核对 | `j` / `k` | 移动列表选择并定位正文 |
+| 列表/核对 | `r` / `u` | 仅本次恢复/撤回恢复；恢复只影响本次发送 |
+| 列表/核对 | `e` | 返回正文选中该词，按正常透明手改处理 |
+| 列表/核对 | `d` | 单独确认停用规则：显示规则、当前正文是否变化；默认取消；停用立即生效，不改当前正文 |
+| 列表/核对 | `Enter` / `Esc` | 回正文：保留当前定位 / 恢复进入前光标位置；均不发送 |
+| 列表/核对 | `<C-s>` | 不填入、不发送 |
+| 正文 | `gs` | 建议菜单（采纳一次/总是采纳/拒绝） |
+| 正文 | `?` | 列出全部动作 |
+
+“仅本次恢复”不会修改长期规则，也不会为该处产生保留票；撤回恢复会撤销这两项排除。若手改回原词或改为第三词，会作为真实手工编辑交给学习端判断（手改回原词可能暂停原规则）。命中在编辑、删除或无法定位后显示 `已编辑` 并禁用旧操作；原生 undo/redo 后重新核验位置。停用复用管理请求，因 CLI 的 `reject`/`disable` 只接受 ID，确认前后都会重新读取并核对版本，发现变化或结果不明时停止并提示复核，不自动重试。
+
+只覆盖 `s2t-memory` 提供的命中与建议；静态术语、ASR 内部修订与 AI 润色没有相同归因，不会伪造为个人规则。整句对照不持久化。
+
+## 手改候选与规则预览（gr）
+
+人工编辑后插件按约 300 ms 合并停顿，对 ASR 阶段剔除工具改动（采纳建议、智能排版、仅本次恢复）后的快照异步调用只读 `analyze`；旧响应晚到或窗口已关闭时丢弃。可识别的词对显示为 `手改候选 N 条 · 未保存`；无法识别时说明原因，不从整句改写猜测规则。普通发送不等待分析。
+
+`gr` 打开规则预览可核对并明确保存：
+
+- `j`/`k` 切换候选；`m` 在 `精确` / `忽略大小写` / `规范化` 间切换并重新预览（新规则默认 `exact`，已有待审规则继承当前模式）。
+- 显示 `会替换`/`未覆盖` 示例、冲突与风险、是否已绑定预览令牌；切换后等待期间禁用保存，旧令牌不能用于保存。
+- `s` 明确保存：已有同词对 pending 规则走原子 `memory confirm approve`（带规则 ID/预期版本/预期词形/模式/所需 token）；新词走 `memory confirm add`（`state=active`）。冲突会先刷新并列出将被替代/停用的规则，再次确认后才带冲突确认写入；重复/版本变化/代次变化均刷新后交用户决定，不自动重试。
+- `Esc` 返回确认窗；取消预览零写入。
+
+显式保存成功的手改不再作为人工证据重复提交（实际写入失败仍按原手改学习）。若保存进行中立即发送，投递不等待写入，仅延后该次学习；成功后只排除唯一可定位的已保存手改，写入结果未知时跳过受影响阶段并提示到 `:S2TMemory` 复核。保存成功后即使取消发送，已写入的规则仍然存在。
+
+发送后 `learn` 返回的瞬时建议（`rule_suggestions`/`enhanced_candidates`）只保留在当前 Neovim 会话、按项目隔离，界面只提示候选数量与面板入口，不持久化词形。
+
 ## 建议展示与交互采纳（确认窗）
 
-`correct` 返回的只读 `suggestions`（最多 3 条，来源可为个人/项目/文档/会话/技术/词库）会在确认窗中以高亮 + 行尾提示展示，不改变正文。按 `gs` 打开选择菜单，对每条建议可：
+`correct` 返回的只读 `suggestions`（最多 3 条，来源可为个人/项目/文档/会话/技术/词库）会在确认窗列表中以 `建议 M 条 · 未应用` 与正文 `S1` 标记展示，不改变正文。按 `gs` 打开选择菜单，对每条建议可：
 
 - **总是采纳（写入记忆规则）**：替换正文，并调用原子 `memory confirm add` 写入长期规则（携带 `db_generation` 与建议的 `related_rules`；失败会提示且正文保留为“仅本次”效果）。
 - **仅本次采纳**：只替换正文，并刷新会话级临时词表（同一会话后续 `correct` 会带上该词对）。
 - **拒绝该建议**：调用 `memory reject-suggestion` 事务性拒绝对应词对。
 
 采纳（无论哪种）都会把该处改动从 `learn` 的人工编辑快照中排除，避免把已接受建议误学为人工纠正；正文已变化导致建议失效时会提示并忽略。可用 `memory.suggestions = false` 关闭展示。
+
+## 记忆审核面板（无参 `:S2TMemory`）
+
+无参执行 `:S2TMemory` 打开管理面板；`:S2TMemory help`、`--help` 仍显示原帮助，所有已有子命令保持原样。面板不自动初始化数据库：
+
+- 按 `1`–`5` 切换 `待审核` / `已生效` / `学习中` / `冲突` / `统计`；`j`/`k` 移动；`q` 退出，`Esc` 先关闭证据区。
+- 待审核页 `空格` 选择低风险 pending 项，`a` 展示批准清单并确认后走 `approve-batch`（逐项带预期版本，整批原子）；无选择时 `a` 批准当前项（`approve --expected-revision`）。同源不同目标不能混入批量。冲突/暂停项仅允许单独处理，批准前列出将停用/替代的相关规则并再次确认。
+- `Enter` 查看只读证据（`explain --source`）；学习中的 ready 观察与当前会话瞬时建议 `Enter` 打开上面的规则预览。`r` 拒绝、`d` 停用当前规则均单独确认；CLI 只接受 ID 的写操作会在确认前后各读取一次核对版本，变化或结果不明时停止刷新，不自动重试（仍存在外部并发写入的窄窗口）。
+- 空库显示“暂无数据”；未初始化提示需先 `:S2TMemory init`；查询失败显示错误码；都不自动建库。词形通过结构化参数传给 CLI，不拼接命令行，含空格和引号的词可直接查询。页面会提示审核会展示词形并可能按 CLI 规则停用冲突规则。
 
 ## 智能排版（确认窗）
 
@@ -128,7 +176,7 @@ s2t-memory setup       # 查看已编译的 enhance_options
 1. 确认 `command -v s2t-memory` 和 `s2t-memory --version` 正常。
 2. 先设 `"mode": "observe"`，重启 Neovim 或执行 `:S2TMemory init`。
 3. 按正常流程语音输入并人工修改后确认；打开 `:S2TMemory review` 查看待审候选。
-4. 用 `:S2TMemory approve <rule-id>` 批准后切 `"mode": "active"`，再次输入包含该术语的句子，确认显示被替换。`highlight = true` 时确认窗高亮命中范围并在行尾显示 `← 原别名`。
+4. 用 `:S2TMemory approve <rule-id>` 或在 `:S2TMemory` 面板中批准后切 `"mode": "active"`，再次输入包含该术语的句子，确认显示被替换；确认窗列表默认展开 `原词 → 新词`，`highlight = true` 时正文高亮并用 `[1]` 等序号对应列表。
 5. 只想验证不落地时，用独立临时 `--data-dir` 跑 `analyze`/`correct` 非敏感测试句，不使用真实个人样本目录。
 
 ## 查看与排查命令
@@ -136,6 +184,7 @@ s2t-memory setup       # 查看已编译的 enhance_options
 Neovim：
 
 ```vim
+:S2TMemory                         （无参：打开记忆审核面板）
 :S2TMemory init
 :S2TMemory review
 :S2TMemory review --group-by-term

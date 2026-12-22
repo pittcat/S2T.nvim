@@ -137,6 +137,23 @@ function M.project_for_dir(dir)
   return { id = entry.id, root = root }
 end
 
+---Read-only project lookup: resolves the root like project_for_dir but
+---never creates or persists a registry entry.
+---@param dir string|nil
+---@return table|nil { id: string, root: string }
+function M.lookup_project_for_dir(dir)
+  local root = M.find_root(dir)
+  if not root then
+    return nil
+  end
+  local registry = load_registry()
+  local entry = registry.projects[root]
+  if entry then
+    return { id = entry.id, root = root }
+  end
+  return nil
+end
+
 ---Resolve the project for an origin captured at recording time.
 ---@param origin table|nil
 ---@return table|nil

@@ -46,7 +46,7 @@ local function submit_memory_payload(payload)
         return
       end
       if type(learned_res) == "table" then
-        -- Background-only accounting: never echo word forms or sentences to logs/UI.
+        -- Background-only accounting: never echo word forms or sentences to logs.
         local enhanced = type(learned_res.enhanced_candidates) == "table"
           and #learned_res.enhanced_candidates or 0
         local rule_suggestions = type(learned_res.rule_suggestions) == "table"
@@ -58,6 +58,47 @@ local function submit_memory_payload(payload)
           enhanced_candidates = enhanced,
           rule_suggestions = rule_suggestions,
         })
+        -- Keep transient suggestions in the current Neovim session only,
+        -- isolated per project; never persist word forms.
+        local remembered = {}
+        for _, item in ipairs(type(learned_res.rule_suggestions) == "table"
+          and learned_res.rule_suggestions or {}) do
+          if type(item) == "table" then
+            remembered[#remembered + 1] = {
+              source = item.source,
+              target = item.target,
+              kind = "rule_suggestion",
+              reason = item.reason,
+              recommended_match_mode = item.recommended_match_mode,
+              occurrences = 1,
+            }
+          end
+        end
+        for _, item in ipairs(type(learned_res.enhanced_candidates) == "table"
+          and learned_res.enhanced_candidates or {}) do
+          if type(item) == "table" then
+            remembered[#remembered + 1] = {
+              source = item.source,
+              target = item.target,
+              kind = "suggestion",
+              reason = item.reason,
+              occurrences = item.occurrences,
+            }
+          end
+        end
+        if #remembered > 0 then
+          local ok_session, session_mod = pcall(require, "s2t.memory.session")
+          if ok_session and type(session_mod.remember_candidates) == "function" then
+            local added = session_mod.remember_candidates(
+              type(payload) == "table" and payload.project_id or nil, remembered)
+            if added > 0 then
+              pcall(function()
+                require("s2t.ui.notify").info(string.format(
+                  "记忆：发现 %d 条候选建议（:S2TMemory 查看）", added))
+              end)
+            end
+          end
+        end
       end
     end)
   end)
@@ -234,8 +275,56 @@ local function handle_suggestion_action(memory_cfg, mem, suggestion, action, pro
   end
 end
 
+local function report_memory_warnings(mem)
+  if not mem then
+    return
+  end
+  local warnings = {}
+  if type(mem.take_warnings) == "function" then
+    warnings = mem:take_warnings() or {}
+  end
+  for _, item in ipairs(warnings) do
+    local code = type(item) == "table" and item.code or tostring(item)
+    if code == "save_result_unknown" or code == "saved_edit_unlocatable"
+      or code == "saved_edit_stale" or code == "overlap_unavailable"
+      or code == "exclusion_unavailable" or code == "restore_overlap"
+      or code == "restore_stale" or code == "restore_ref_mismatch" then
+      pcall(function()
+        require("s2t.ui.notify").warn("记忆学习已跳过受影响阶段（" .. tostring(code)
+          .. "），请到 :S2TMemory 复核")
+      end)
+    end
+  end
+end
+
+local function complete_memory_finish(mem)
+  if not mem then
+    return
+  end
+  local pending = mem._pending_finish
+  if not pending or (type(mem.has_pending_saves) == "function" and mem:has_pending_saves()) then
+    return
+  end
+  mem._pending_finish = nil
+  local payload
+  if pending.recorded_only then
+    payload = mem:finalize_recorded_payload()
+  else
+    payload = mem:finalize_payload(pending.final_text)
+  end
+  report_memory_warnings(mem)
+  submit_memory_payload(payload)
+end
+
 local function finish_memory_session(mem, final_text, recorded_only)
   if not mem then
+    return
+  end
+  if type(mem.has_pending_saves) == "function" and mem:has_pending_saves() then
+    mem._pending_finish = {
+      final_text = final_text,
+      recorded_only = recorded_only,
+    }
     return
   end
   local payload
@@ -244,6 +333,7 @@ local function finish_memory_session(mem, final_text, recorded_only)
   else
     payload = mem:finalize_payload(final_text)
   end
+  report_memory_warnings(mem)
   submit_memory_payload(payload)
 end
 
@@ -1074,6 +1164,93 @@ function M.transcribe_last()
   M.transcribe_wav(state.last_audio_path, { origin = capture_origin() })
 end
 
+local function build_analyze_candidates(res, snapshot, memory_session)
+  local candidates = {}
+  local seen = {}
+  local raw = type(res.raw_changes) == "table" and res.raw_changes or {}
+  local function add_candidate(decision, edit)
+    local source = type(decision.from) == "string" and decision.from or nil
+    local target = type(decision.to) == "string" and decision.to or nil
+    if not source or not target or source == "" or target == "" or source == target then
+      return
+    end
+    local key = source .. "\0" .. target
+    if seen[key] then
+      return
+    end
+    seen[key] = true
+    candidates[#candidates + 1] = {
+      source = source,
+      target = target,
+      reason = decision.reason,
+      edit = edit,
+      analysis_before = snapshot.before,
+      analysis_after = snapshot.after,
+    }
+  end
+  local function edit_from_ranges(bstart, bend, astart, aend)
+    if type(bstart) ~= "number" or type(bend) ~= "number"
+      or type(astart) ~= "number" or type(aend) ~= "number" then
+      return nil
+    end
+    if bstart < 0 or bend > #snapshot.before or astart < 0 or aend > #snapshot.after
+      or bend < bstart or aend < astart then
+      return nil
+    end
+    return {
+      start_pos = astart,
+      end_pos = aend,
+      replacement = snapshot.before:sub(bstart + 1, bend),
+      original = snapshot.after:sub(astart + 1, aend),
+      after_text = snapshot.after,
+      stage = memory_session and memory_session.current_stage or "asr",
+    }
+  end
+  for _, decision in ipairs(type(res.decisions) == "table" and res.decisions or {}) do
+    if type(decision) == "table" and decision.kind == "candidate" then
+      local astart, aend, bstart, bend = math.huge, -1, math.huge, -1
+      local have_change = false
+      for _, id in ipairs(type(decision.change_ids) == "table" and decision.change_ids or {}) do
+        local change = raw[(tonumber(id) or -1) + 1]
+        if type(change) == "table" and type(change.after_bytes) == "table"
+          and type(change.before_bytes) == "table" then
+          have_change = true
+          astart = math.min(astart, change.after_bytes[1])
+          aend = math.max(aend, change.after_bytes[2])
+          bstart = math.min(bstart, change.before_bytes[1])
+          bend = math.max(bend, change.before_bytes[2])
+        end
+      end
+      if not have_change and type(decision.after_bytes) == "table"
+        and type(decision.before_bytes) == "table" then
+        astart, aend = decision.after_bytes[1], decision.after_bytes[2]
+        bstart, bend = decision.before_bytes[1], decision.before_bytes[2]
+        have_change = true
+      end
+      if have_change then
+        add_candidate(decision, edit_from_ranges(bstart, bend, astart, aend))
+      end
+    end
+  end
+  -- Optional read-only rule suggestions from analyze (case/format
+  -- normalization hints) are also presented as explainable candidates.
+  for _, item in ipairs(type(res.rule_suggestions) == "table" and res.rule_suggestions or {}) do
+    if type(item) == "table" and type(item.source) == "string" then
+      local edit = nil
+      if type(item.before_bytes) == "table" and type(item.after_bytes) == "table" then
+        edit = edit_from_ranges(item.before_bytes[1], item.before_bytes[2],
+          item.after_bytes[1], item.after_bytes[2])
+      end
+      add_candidate({
+        from = item.source,
+        to = item.target,
+        reason = item.reason or "rule_suggestion",
+      }, edit)
+    end
+  end
+  return candidates
+end
+
 local function do_open_confirm(ctx, text, opts)
   opts = opts or {}
   local origin = ctx.origin
@@ -1096,24 +1273,259 @@ local function do_open_confirm(ctx, text, opts)
     enter = true
   end
 
+  local memory_mode, memory_cfg = memory_config()
+  local replacements = {}
+  if ctx.memory then
+    -- Capture the actual displayed text before the confirm window is built so
+    -- applied refs and the shared replacement list use the same snapshot.
+    ctx.memory:set_before(text)
+    replacements = ctx.memory:get_current_applied()
+  end
+  local suggestions = type(ctx.suggestions) == "table" and ctx.suggestions or {}
+
+  local confirm_ui = nil
+  local analysis_token = 0
+  local last_candidate_sig = nil
+
+  local function has_live_confirm()
+    if not confirm_ui then
+      return false
+    end
+    if type(confirm_ui.is_alive) == "function" then
+      return confirm_ui.is_alive()
+    end
+    if type(confirm_ui.is_alive) == "function" then
+      return confirm_ui.is_alive()
+    end
+    return true
+  end
+
+  local function open_preview(payload)
+    if not ctx.memory or not payload or type(payload.candidates) ~= "table"
+      or #payload.candidates == 0 then
+      return
+    end
+    if ctx.memory:is_discarded() or ctx.memory:is_submitted() then
+      return
+    end
+    if ctx.preview_handle and type(ctx.preview_handle.is_alive) == "function"
+      and ctx.preview_handle:is_alive() then
+      return
+    end
+    local preview_mod = require("s2t.ui.nui.memory_preview")
+    local mem = ctx.memory
+    local first = payload.candidates[1]
+    local sample_text = type(first) == "table" and first.analysis_before or mem.before or payload.text
+    local handle
+    handle = preview_mod.open({
+      cfg = memory_cfg,
+      db_generation = mem.db_generation,
+      candidates = payload.candidates,
+      sample_text = sample_text,
+      save_fn = function(candidate, request, cb)
+        local pid = nil
+        local stage = mem.current_stage or "asr"
+        if mem and not mem:is_discarded() and not mem:is_submitted() then
+          local edit = nil
+          if type(candidate.edit) == "table" then
+            local source_edit = candidate.edit
+            edit = {
+              start_pos = source_edit.start_pos,
+              end_pos = source_edit.end_pos,
+              replacement = source_edit.replacement,
+              original = source_edit.original,
+              after_text = source_edit.after_text,
+              stage = source_edit.stage or stage,
+              source = candidate.source,
+              target = candidate.target,
+            }
+          end
+          pid = mem:begin_pending_save({
+            source = candidate.source,
+            target = candidate.target,
+            stage = stage,
+            edit = edit,
+          })
+        end
+        local client = require("s2t.memory.client")
+        local ok_call = pcall(function()
+          client.confirm(memory_cfg, request, function(ok, err, res)
+            local outcome = preview_mod.classify(ok, err, res)
+            local mapped = outcome.status == "success" and "success"
+              or (outcome.status == "unknown" and "unknown" or "failure")
+            if pid then
+              mem:resolve_pending_save(pid, mapped, { stage = stage })
+              complete_memory_finish(mem)
+            end
+            if type(cb) == "function" then
+              pcall(cb, outcome)
+            end
+          end)
+        end)
+        if not ok_call then
+          if pid then
+            mem:resolve_pending_save(pid, "unknown", { stage = stage })
+            complete_memory_finish(mem)
+          end
+          if type(cb) == "function" then
+            pcall(cb, { status = "unknown", code = "cli_unavailable" })
+          end
+        end
+      end,
+      on_close = function()
+        if ctx.preview_handle == handle then
+          ctx.preview_handle = nil
+        end
+      end,
+    })
+    ctx.preview_handle = handle
+  end
+
+  local function run_analyze(current_text, version)
+    if not ctx.memory or memory_mode == "off" or not confirm_ui then
+      return
+    end
+    local mem = ctx.memory
+    if mem:is_discarded() or mem:is_submitted() then
+      return
+    end
+    if mem.current_stage ~= "asr" then
+      return
+    end
+    if not has_live_confirm() then
+      return
+    end
+    analysis_token = analysis_token + 1
+    local token = analysis_token
+    local snapshot, err = mem:analysis_snapshot(current_text)
+    if not snapshot then
+      if type(confirm_ui.set_candidates) == "function" then
+        confirm_ui.set_candidates({}, err)
+      end
+      return
+    end
+    if snapshot.before == snapshot.after then
+      if type(confirm_ui.set_candidates) == "function" then
+        confirm_ui.set_candidates({}, nil)
+      end
+      last_candidate_sig = nil
+      return
+    end
+    local okc, client = pcall(require, "s2t.memory.client")
+    if not okc or type(client.analyze) ~= "function" then
+      if type(confirm_ui.set_candidates) == "function" then
+        confirm_ui.set_candidates({}, "cli_unavailable")
+      end
+      return
+    end
+    client.analyze(memory_cfg, snapshot, function(ok, analyze_err, res)
+      if token ~= analysis_token or not has_live_confirm() then
+        return
+      end
+      if not ok or type(res) ~= "table" then
+        if type(confirm_ui.set_candidates) == "function" then
+          confirm_ui.set_candidates({}, "analyze_" .. tostring(analyze_err and analyze_err.code or "failed"))
+        end
+        return
+      end
+      local candidates = build_analyze_candidates(res, snapshot, mem)
+      if #candidates > 0 then
+        if type(confirm_ui.set_candidates) == "function" then
+          confirm_ui.set_candidates(candidates, nil)
+        end
+        local sig = tostring(#candidates) .. ":" .. candidates[1].source .. ":" .. candidates[1].target
+        if last_candidate_sig ~= sig then
+          last_candidate_sig = sig
+          require("s2t.ui.notify").info(string.format(
+            "发现 %d 条可保存的手改候选（gr 预览，明确保存后才写入）", #candidates))
+        end
+      else
+        local reason = "no_candidate"
+        for _, decision in ipairs(type(res.decisions) == "table" and res.decisions or {}) do
+          if type(decision) == "table" and decision.kind ~= "candidate"
+            and type(decision.reason) == "string" and decision.reason ~= "" then
+            reason = decision.reason
+            break
+          end
+        end
+        if type(confirm_ui.set_candidates) == "function" then
+          confirm_ui.set_candidates({}, reason)
+        end
+        last_candidate_sig = nil
+      end
+    end)
+  end
+
+  local function close_preview()
+    if ctx.preview_handle then
+      local preview = ctx.preview_handle
+      ctx.preview_handle = nil
+      if type(preview.close) == "function" then
+        pcall(preview.close, preview)
+      end
+    end
+  end
+
+  local shared_opts = {
+    replacements = replacements,
+    suggestions = suggestions,
+    suggestions_enabled = memory_cfg.suggestions ~= false,
+    show_highlight = memory_cfg.highlight ~= false,
+    format_fn = ctx.memory_format_fn,
+    on_restore_once = function(hit, restore, invalid)
+      if not ctx.memory then
+        return true
+      end
+      if restore then
+        return ctx.memory:restore_once(hit.ref)
+      end
+      if hit and hit.ref then
+        ctx.memory:undo_restore(hit.ref.occurrence_id)
+      end
+      return true
+    end,
+    on_excluded_edits = function(list, invalid)
+      if ctx.memory then
+        ctx.memory:set_excluded_edits(list)
+        if type(ctx.memory.set_stage_skip) == "function" then
+          ctx.memory:set_stage_skip(invalid and "exclusion_unavailable" or nil)
+        end
+      end
+    end,
+    -- Excluded edits are synchronized as a revalidated list (positions follow
+    -- extmarks through user edits/undo), so no per-edit append is needed.
+    on_excluded_edit = nil,
+    on_suggestion = function(suggestion, action)
+      local _, suggestion_memory_cfg = memory_config()
+      handle_suggestion_action(suggestion_memory_cfg, ctx.memory, suggestion, action, ctx.project_id)
+    end,
+    on_edit_settled = run_analyze,
+    on_preview_request = open_preview,
+    on_before_accept = function()
+      if ctx.memory and confirm_ui and type(confirm_ui.get_excluded_edits) == "function" then
+        ctx.memory:set_excluded_edits(confirm_ui:get_excluded_edits())
+      end
+    end,
+  }
+
   if not is_remote then
-    local confirm_ui
     confirm_ui = confirm_mod.open({
       title = opts.title or string.format(" Trans (Enter paste | y copy | p polish | q cancel) %s ",
         opts.model_info or ""),
       text = text,
       enter = enter,
-      suggestions = ctx.suggestions,
-      format_fn = ctx.memory_format_fn,
-      on_excluded_edit = function(start_pos, end_pos, replacement, original)
-        if ctx.memory then
-          ctx.memory:record_excluded_edit(start_pos, end_pos, replacement, original)
-        end
-      end,
-      on_suggestion = function(suggestion, action)
-        local _, suggestion_memory_cfg = memory_config()
-        handle_suggestion_action(suggestion_memory_cfg, ctx.memory, suggestion, action, ctx.project_id)
-      end,
+      suggestions = shared_opts.suggestions,
+      replacements = shared_opts.replacements,
+      suggestions_enabled = shared_opts.suggestions_enabled,
+      show_highlight = shared_opts.show_highlight,
+      format_fn = shared_opts.format_fn,
+      on_restore_once = shared_opts.on_restore_once,
+      on_excluded_edits = shared_opts.on_excluded_edits,
+      on_excluded_edit = shared_opts.on_excluded_edit,
+      on_suggestion = shared_opts.on_suggestion,
+      on_edit_settled = shared_opts.on_edit_settled,
+      on_preview_request = shared_opts.on_preview_request,
+      on_before_accept = shared_opts.on_before_accept,
       on_accept = function(final_text)
         debug_log("confirm", "accept", {
           text_len = #final_text,
@@ -1144,6 +1556,7 @@ local function do_open_confirm(ctx, text, opts)
         if ctx.memory then
           ctx.memory:on_polish(final_text)
         end
+        ctx.suggestions = nil
         M._polish_vibe(final_text, { type = "cursor" }, {
           origin = origin,
           source_history_id = ctx.source_history_id,
@@ -1161,10 +1574,10 @@ local function do_open_confirm(ctx, text, opts)
         require("s2t.ui.notify").info("Canceled")
       end,
       on_close = function(reason)
+        close_preview()
         maybe_discard_memory(ctx.memory, reason)
       end,
     })
-    capture_memory_display(ctx, confirm_ui)
     return confirm_ui
   end
 
@@ -1205,6 +1618,7 @@ local function do_open_confirm(ctx, text, opts)
       if ctx.memory then
         ctx.memory:on_polish(final_text)
       end
+      ctx.suggestions = nil
       M._polish_vibe(final_text, { type = "cursor" }, {
         origin = origin,
         source_history_id = ctx.source_history_id,
@@ -1213,18 +1627,30 @@ local function do_open_confirm(ctx, text, opts)
       })
     end,
     on_close = function(reason)
+      close_preview()
       maybe_discard_memory(ctx.memory, reason)
     end,
   }
 
-  local confirm_ui = confirm_mod.open({
+  confirm_ui = confirm_mod.open({
     title = opts.title,
     text = text,
     enter = enter,
     remote = remote_opts,
     deps = ctx.deps,
+    suggestions = shared_opts.suggestions,
+    replacements = shared_opts.replacements,
+    suggestions_enabled = shared_opts.suggestions_enabled,
+    show_highlight = shared_opts.show_highlight,
+    format_fn = shared_opts.format_fn,
+    on_restore_once = shared_opts.on_restore_once,
+    on_excluded_edits = shared_opts.on_excluded_edits,
+    on_excluded_edit = shared_opts.on_excluded_edit,
+    on_suggestion = shared_opts.on_suggestion,
+    on_edit_settled = shared_opts.on_edit_settled,
+    on_preview_request = shared_opts.on_preview_request,
+    on_before_accept = shared_opts.on_before_accept,
   })
-  capture_memory_display(ctx, confirm_ui)
   return confirm_ui
 end
 

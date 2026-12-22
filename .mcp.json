@@ -1,7 +1,7 @@
 {
   "mcpServers": {
     "nvim": {
-      "command": "/Users/pittcat/.local/bin/nvim-mcp",
+      "command": "nvim-mcp",
       "args": ["--connect", "auto"],
       "env": {}
     }

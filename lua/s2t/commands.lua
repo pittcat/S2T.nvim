@@ -1028,7 +1028,23 @@ end
 local function run_memory_command(raw)
   local argv = split_command_args(raw or "")
   local action = argv[1]
-  if not action or action == "help" or action == "--help" then
+  if not action then
+    local cfg_memory = require("s2t.config").get().memory or {}
+    local ok_mod, review = pcall(require, "s2t.ui.nui.memory_review")
+    if ok_mod and type(review) == "table" and type(review.open) == "function" then
+      local ok_open, handle = pcall(review.open, {
+        cfg = cfg_memory,
+        project_id = nil,
+      })
+      if ok_open and handle then
+        return
+      end
+    end
+    echo_visible({ "S2T memory 面板不可用（需要 nui.nvim）；继续使用子命令。" })
+    argv = { "help" }
+    action = "help"
+  end
+  if action == "help" or action == "--help" then
     echo_visible({
       "S2TMemory init|list [--state S]|review [--group-by-term]",
       "S2TMemory policy [--mode legacy|shadow|auto] [--confirm-version V]",

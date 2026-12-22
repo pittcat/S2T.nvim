@@ -14,6 +14,7 @@ local suites = {
   "tests/integration/ssh.lua",
   "tests/integration/confirm.lua",
   "tests/integration/memory.lua",
+  "tests/integration/memory_ui.lua",
   "tests/integration/codex_adapter.lua",
   "tests/integration/agent_extensions.lua",
   "tests/e2e/cmux.lua",

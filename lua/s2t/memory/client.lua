@@ -1009,6 +1009,112 @@ function M.learn(cfg, payload, cb)
   }, cb)
 end
 
+local ANALYZE_KINDS = {
+  candidate = true,
+  skip = true,
+  reverted = true,
+  uncertain = true,
+  ambiguous = true,
+}
+
+local function validate_analyze(parsed, request)
+  if type(parsed.raw_changes) ~= "table" or type(parsed.decisions) ~= "table" then
+    return false, { code = "invalid_response" }
+  end
+  for _, change in ipairs(parsed.raw_changes) do
+    if type(change) ~= "table" or type(change.from) ~= "string"
+      or type(change.to) ~= "string"
+      or not valid_range(change.before_bytes)
+      or not valid_range(change.after_bytes) then
+      return false, { code = "invalid_response" }
+    end
+    if change.before_bytes[2] > #request.before or change.after_bytes[2] > #request.after then
+      return false, { code = "invalid_response" }
+    end
+  end
+  for _, decision in ipairs(parsed.decisions) do
+    if type(decision) ~= "table" or type(decision.kind) ~= "string"
+      or not ANALYZE_KINDS[decision.kind] then
+      return false, { code = "invalid_response" }
+    end
+    if type(decision.change_ids) ~= "table" then
+      return false, { code = "invalid_response" }
+    end
+    for _, id in ipairs(decision.change_ids) do
+      if type(id) ~= "number" or id < 0 or id ~= math.floor(id)
+        or id >= #parsed.raw_changes then
+        return false, { code = "invalid_response" }
+      end
+    end
+    if type(decision.from) ~= "string" or type(decision.to) ~= "string" then
+      return false, { code = "invalid_response" }
+    end
+    if type(decision.reason) ~= "string" or decision.reason == "" then
+      return false, { code = "invalid_response" }
+    end
+    if decision.before_bytes ~= nil then
+      if not valid_range(decision.before_bytes) or decision.before_bytes[2] > #request.before then
+        return false, { code = "invalid_response" }
+      end
+    end
+    if decision.after_bytes ~= nil then
+      if not valid_range(decision.after_bytes) or decision.after_bytes[2] > #request.after then
+        return false, { code = "invalid_response" }
+      end
+    end
+    if decision.rule_id ~= nil and (type(decision.rule_id) ~= "string" or decision.rule_id == "") then
+      return false, { code = "invalid_response" }
+    end
+    if decision.revision ~= nil and not valid_positive_integer(decision.revision) then
+      return false, { code = "invalid_response" }
+    end
+  end
+  if parsed.rule_suggestions ~= nil and not null_value(parsed.rule_suggestions) then
+    if type(parsed.rule_suggestions) ~= "table" then
+      return false, { code = "invalid_response" }
+    end
+    for _, item in ipairs(parsed.rule_suggestions) do
+      if not valid_rule_suggestion(item, false) then
+        return false, { code = "invalid_response" }
+      end
+    end
+  end
+  if parsed.mode ~= nil and not valid_mode_value(parsed.mode) then
+    return false, { code = "invalid_response" }
+  end
+  if parsed.enhancement ~= nil and not valid_enhancement_value(parsed.enhancement) then
+    return false, { code = "invalid_response" }
+  end
+  return true
+end
+
+---Read-only hand-edit analysis. Never opens a database on the CLI side.
+---@param cfg table|nil
+---@param payload table { before=string, after=string, applied=table[] }
+---@param cb function
+function M.analyze(cfg, payload, cb)
+  local request = {
+    v = M.PROTOCOL_VERSION,
+    before = type(payload) == "table" and type(payload.before) == "string" and payload.before or "",
+    after = type(payload) == "table" and type(payload.after) == "string" and payload.after or "",
+    applied = type(payload) == "table" and type(payload.applied) == "table" and payload.applied or {},
+    mode = cli_mode_option(cfg),
+  }
+  local timeout = type(cfg) == "table" and cfg.timeout_ms or 100
+  local ok_exp, build = pcall(function()
+    return build_experience(payload)
+  end)
+  if ok_exp and build then
+    request.experience = build
+  end
+  return M.request(cfg, { "analyze" }, request, {
+    timeout_ms = timeout,
+    validate = function(parsed)
+      return validate_analyze(parsed, request)
+    end,
+  }, cb)
+end
+
 local function validate_format(parsed, request)
   if type(parsed.status) ~= "string"
     or (parsed.status ~= "ok" and parsed.status ~= "unavailable") then

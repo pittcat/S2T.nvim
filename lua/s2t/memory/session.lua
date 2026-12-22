@@ -66,6 +66,12 @@ function M.new(opts)
     current_applied = {},
     pending_applied = {},
     excluded_edits = {},
+    restorations = {},
+    saved_edits = {},
+    pending_saves = {},
+    pending_save_seq = 0,
+    skip_stages = {},
+    warnings = {},
     submitted = false,
     discarded = false,
   }, Session)
@@ -161,6 +167,490 @@ function Session:record_excluded_edit(start_pos, end_pos, replacement, original)
   })
 end
 
+---Replace the adapter-excluded edit list with positions revalidated by the
+---confirm window (positions tracked through user edits). Existing direct-call
+---tests keep using record_excluded_edit above.
+function Session:set_excluded_edits(edits)
+  if self.discarded or self.submitted then
+    return
+  end
+  local out = {}
+  if type(edits) == "table" then
+    for _, edit in ipairs(edits) do
+      if type(edit) == "table" and type(edit.start_pos) == "number"
+        and type(edit.end_pos) == "number" and edit.start_pos >= 0
+        and edit.end_pos >= edit.start_pos
+        and type(edit.replacement) == "string"
+        and type(edit.original) == "string" then
+        table.insert(out, {
+          start_pos = edit.start_pos,
+          end_pos = edit.end_pos,
+          replacement = edit.replacement,
+          original = edit.original,
+        })
+      end
+    end
+  end
+  self.excluded_edits = out
+end
+
+function Session:get_excluded_edits()
+  return deepcopy(self.excluded_edits or {})
+end
+
+local function find_restoration(self, occurrence_id)
+  for i, item in ipairs(self.restorations or {}) do
+    if item.occurrence_id == occurrence_id then
+      return i, item
+    end
+  end
+  return nil, nil
+end
+
+---Mark one applied hit as restored for this send only. The displayed text
+---is changed back to `from` by the confirm window; learning reverses the
+---correction in its copy of `before` and drops the applied reference so this
+---occurrence produces neither kept nor reverted feedback.
+function Session:restore_once(ref)
+  if self.discarded or self.submitted or self.before == nil then
+    return false, "not_ready"
+  end
+  if type(ref) ~= "table" or type(ref.occurrence_id) ~= "string"
+    or type(ref.display_bytes) ~= "table" or not valid_range(ref.display_bytes)
+    or type(ref.from) ~= "string" or type(ref.to) ~= "string" then
+    return false, "invalid_ref"
+  end
+  if self.current_stage ~= "asr" then
+    return false, "not_asr"
+  end
+  local start_pos, end_pos = ref.display_bytes[1], ref.display_bytes[2]
+  if end_pos > #self.before or self.before:sub(start_pos + 1, end_pos) ~= ref.to then
+    return false, "stale"
+  end
+  local existing_index = find_restoration(self, ref.occurrence_id)
+  if existing_index then
+    return true
+  end
+  local found = false
+  for _, applied in ipairs(self.current_applied or {}) do
+    if applied.occurrence_id == ref.occurrence_id and applied.rule_id == ref.rule_id
+      and applied.revision == ref.revision
+      and applied.display_bytes[1] == start_pos and applied.display_bytes[2] == end_pos then
+      found = true
+      break
+    end
+  end
+  if not found then
+    return false, "stale_applied"
+  end
+  for _, item in ipairs(self.restorations) do
+    local s2, e2 = item.display_bytes[1], item.display_bytes[2]
+    if start_pos < e2 and s2 < end_pos then
+      return false, "overlap"
+    end
+  end
+  table.insert(self.restorations, {
+    occurrence_id = ref.occurrence_id,
+    rule_id = ref.rule_id,
+    revision = ref.revision,
+    from = ref.from,
+    to = ref.to,
+    source_bytes = deepcopy(ref.source_bytes),
+    display_bytes = { start_pos, end_pos },
+  })
+  return true
+end
+
+function Session:undo_restore(occurrence_id)
+  if self.discarded or self.submitted then
+    return false
+  end
+  local index = find_restoration(self, occurrence_id)
+  if not index then
+    return false
+  end
+  table.remove(self.restorations, index)
+  return true
+end
+
+function Session:get_restorations()
+  return deepcopy(self.restorations or {})
+end
+
+function Session:is_restored(occurrence_id)
+  local index = find_restoration(self, occurrence_id)
+  return index ~= nil
+end
+
+---Defer learning while an explicit rule save is in flight. `info` carries
+---the manual edit identification used to exclude it on success.
+function Session:begin_pending_save(info)
+  if self.discarded or self.submitted then
+    return nil
+  end
+  self.pending_save_seq = (self.pending_save_seq or 0) + 1
+  local id = self.pending_save_seq
+  self.pending_saves[id] = {
+    id = id,
+    info = deepcopy(info or {}),
+    status = "pending",
+  }
+  return id
+end
+
+---Resolve a pending explicit save. `outcome` is "success", "failure" or
+---"unknown". Returns true when no pending saves remain.
+function Session:resolve_pending_save(id, outcome, info)
+  local entry = self.pending_saves and self.pending_saves[id]
+  if not entry then
+    return self:pending_save_count() == 0
+  end
+  entry.status = outcome
+  entry.result = deepcopy(info or {})
+  if outcome == "success" then
+    local edit = entry.result.edit or entry.info.edit
+    local source = entry.result.source or entry.info.source
+    local target = entry.result.target or entry.info.target
+    if type(edit) == "table" then
+      table.insert(self.saved_edits, {
+        start_pos = edit.start_pos,
+        end_pos = edit.end_pos,
+        replacement = edit.replacement,
+        original = edit.original,
+        after_text = edit.after_text,
+        stage = edit.stage or "asr",
+        source = edit.source or source,
+        target = edit.target or target,
+      })
+    elseif type(entry.info) == "table" then
+      table.insert(self.saved_edits, {
+        ambiguous = true,
+        stage = entry.info.stage or "asr",
+        source = source,
+        target = target,
+      })
+    end
+  elseif outcome == "unknown" then
+    local stage = entry.result.stage or entry.info.stage or "asr"
+    self.skip_stages[stage] = entry.result.reason or "save_result_unknown"
+  end
+  self.pending_saves[id] = nil
+  return self:pending_save_count() == 0
+end
+
+function Session:pending_save_count()
+  local count = 0
+  for _, entry in pairs(self.pending_saves or {}) do
+    if entry.status == "pending" then
+      count = count + 1
+    end
+  end
+  return count
+end
+
+function Session:has_pending_saves()
+  return self:pending_save_count() > 0
+end
+
+---Mark (or clear) the current stage as unlearnable because a lossless
+---snapshot cannot be produced (e.g. overlapping tool edits).
+function Session:set_stage_skip(reason)
+  if self.discarded or self.submitted or self.before == nil then
+    return
+  end
+  if type(reason) == "string" and reason ~= "" then
+    self.skip_stages[self.current_stage] = reason
+  else
+    self.skip_stages[self.current_stage] = nil
+  end
+end
+
+function Session:add_warning(code)
+  table.insert(self.warnings, { stage = self.current_stage, code = code })
+end
+
+function Session:take_warnings()
+  local out = deepcopy(self.warnings or {})
+  self.warnings = {}
+  return out
+end
+
+---Compute the learning-stage before/applied pair after removing one-shot
+---restorations. Returns nil + reason when the transformation cannot be done
+---losslessly; callers skip the affected stage rather than learning wrong data.
+local function transform_before(self)
+  local before = self.before
+  local applied = deepcopy(self.current_applied or {})
+  local restorations = self.restorations or {}
+  if #restorations == 0 then
+    return before, applied, nil
+  end
+  local removed = {}
+  for _, restoration in ipairs(restorations) do
+    local ref = nil
+    for _, item in ipairs(applied) do
+      if item.occurrence_id == restoration.occurrence_id then
+        ref = item
+        break
+      end
+    end
+    if not ref then
+      return nil, nil, "restore_ref_missing"
+    end
+    local start_pos, end_pos = restoration.display_bytes[1], restoration.display_bytes[2]
+    if ref.display_bytes[1] ~= start_pos or ref.display_bytes[2] ~= end_pos
+      or ref.from ~= restoration.from or ref.to ~= restoration.to then
+      return nil, nil, "restore_ref_mismatch"
+    end
+    if start_pos < 0 or end_pos > #before or before:sub(start_pos + 1, end_pos) ~= ref.to then
+      return nil, nil, "restore_stale"
+    end
+    removed[restoration.occurrence_id] = true
+  end
+  local ordered = {}
+  for _, restoration in ipairs(restorations) do
+    ordered[#ordered + 1] = restoration
+  end
+  table.sort(ordered, function(a, b)
+    return a.display_bytes[1] < b.display_bytes[1]
+  end)
+  for i = 2, #ordered do
+    if ordered[i].display_bytes[1] < ordered[i - 1].display_bytes[2] then
+      return nil, nil, "restore_overlap"
+    end
+  end
+  local transformed = before
+  for i = #ordered, 1, -1 do
+    local restoration = ordered[i]
+    local start_pos, end_pos = restoration.display_bytes[1], restoration.display_bytes[2]
+    transformed = transformed:sub(1, start_pos) .. restoration.from .. transformed:sub(end_pos + 1)
+  end
+  local filtered = {}
+  for _, ref in ipairs(applied) do
+    if not removed[ref.occurrence_id] then
+      local delta = 0
+      local overlap = false
+      for _, restoration in ipairs(ordered) do
+        local rs, re = restoration.display_bytes[1], restoration.display_bytes[2]
+        if re <= ref.display_bytes[1] then
+          delta = delta + (#restoration.from - #restoration.to)
+        elseif rs < ref.display_bytes[2] then
+          overlap = true
+          break
+        end
+      end
+      if overlap then
+        return nil, nil, "restore_overlap"
+      end
+      local copy = deepcopy(ref)
+      copy.display_bytes = {
+        ref.display_bytes[1] + delta,
+        ref.display_bytes[2] + delta,
+      }
+      local ds, de = copy.display_bytes[1], copy.display_bytes[2]
+      if ds < 0 or de > #transformed or transformed:sub(ds + 1, de) ~= copy.to then
+        return nil, nil, "restore_stale"
+      end
+      filtered[#filtered + 1] = copy
+    end
+  end
+  return transformed, filtered, nil
+end
+
+local function count_plain(haystack, needle)
+  if type(needle) ~= "string" or needle == "" then
+    return 0, {}
+  end
+  local positions = {}
+  local init = 1
+  while true do
+    local pos = haystack:find(needle, init, true)
+    if not pos then
+      break
+    end
+    positions[#positions + 1] = pos - 1
+    init = pos + 1
+  end
+  return #positions, positions
+end
+
+---Build the revert list for the current stage: adapter-excluded edits plus
+---explicitly saved manual edits. Saved edits that cannot be located uniquely
+---or overlap other reverts cause the stage to be skipped.
+local function collect_reverts(self, text)
+  local reverts = {}
+  for _, edit in ipairs(self.excluded_edits or {}) do
+    reverts[#reverts + 1] = {
+      start_pos = edit.start_pos,
+      end_pos = edit.end_pos,
+      replacement = edit.replacement,
+      original = edit.original,
+      kind = "excluded",
+    }
+  end
+  local skip_reason = nil
+  if self.current_stage == "asr" then
+    for _, saved in ipairs(self.saved_edits or {}) do
+      if saved.ambiguous then
+        skip_reason = skip_reason or "saved_edit_unlocatable"
+      else
+        local start_pos, end_pos = saved.start_pos, saved.end_pos
+        local located = false
+        if type(saved.after_text) == "string" and saved.after_text == text
+          and type(start_pos) == "number" and type(end_pos) == "number"
+          and start_pos >= 0 and end_pos <= #text
+          and text:sub(start_pos + 1, end_pos) == saved.original then
+          located = true
+        else
+          local count, positions = count_plain(text, saved.original or "")
+          if count == 1 then
+            start_pos = positions[1]
+            end_pos = start_pos + #saved.original
+            located = true
+          end
+        end
+        if not located then
+          skip_reason = skip_reason or "saved_edit_unlocatable"
+        else
+          -- Apply-reverts semantics: current text slice is `replacement`,
+          -- restored text is `original` (swap vs the saved before/after view).
+          reverts[#reverts + 1] = {
+            start_pos = start_pos,
+            end_pos = end_pos,
+            replacement = saved.original,
+            original = saved.replacement,
+            kind = "saved",
+          }
+        end
+      end
+    end
+  end
+  return reverts, skip_reason
+end
+
+local function has_duplicate_or_overlap(reverts)
+  local valid = {}
+  for _, edit in ipairs(reverts) do
+    if type(edit.start_pos) == "number" and type(edit.end_pos) == "number"
+      and edit.start_pos >= 0 and edit.end_pos >= edit.start_pos then
+      valid[#valid + 1] = {
+        edit = edit,
+        start_pos = edit.start_pos,
+        end_pos = edit.start_pos + #(type(edit.replacement) == "string" and edit.replacement or ""),
+        kind = edit.kind,
+      }
+    end
+  end
+  table.sort(valid, function(a, b)
+    if a.start_pos ~= b.start_pos then
+      return a.start_pos < b.start_pos
+    end
+    return a.end_pos < b.end_pos
+  end)
+  for i = 2, #valid do
+    if valid[i].start_pos < valid[i - 1].end_pos then
+      for _, edit in ipairs(valid) do
+        if edit.kind == "saved" then
+          return true
+        end
+      end
+      -- Overlapping tool edits are not losslessly revertible either.
+      return true
+    end
+  end
+  return false
+end
+
+local function apply_reverts(text, reverts)
+  if type(text) ~= "string" or type(reverts) ~= "table" or #reverts == 0 then
+    return text
+  end
+  local ordered = {}
+  for _, edit in ipairs(reverts) do
+    ordered[#ordered + 1] = edit
+  end
+  table.sort(ordered, function(a, b)
+    return a.start_pos > b.start_pos
+  end)
+  local out = text
+  for _, edit in ipairs(ordered) do
+    if type(edit.start_pos) == "number" and type(edit.replacement) == "string"
+      and type(edit.original) == "string" then
+      local from = edit.start_pos + 1
+      local to = edit.start_pos + #edit.replacement
+      if to <= #out and out:sub(from, to) == edit.replacement then
+        out = out:sub(1, edit.start_pos) .. edit.original .. out:sub(to + 1)
+      end
+    end
+  end
+  return out
+end
+
+---Build a non-mutating analysis/learning snapshot for the current text.
+---Returns nil, reason when the current stage cannot be represented
+---losslessly (callers skip learning and inform the user).
+function Session:build_snapshot(current_text, dry_run)
+  if self.before == nil or self.discarded or self.submitted then
+    return nil, "not_ready"
+  end
+  local current_stage = self.current_stage
+  if self.skip_stages[current_stage] then
+    return nil, self.skip_stages[current_stage]
+  end
+  local before, applied, err = transform_before(self)
+  if not before then
+    return nil, err
+  end
+  local text = type(current_text) == "string" and current_text or before
+  local reverts, skip_reason = collect_reverts(self, text)
+  if skip_reason then
+    if not dry_run then
+      self.skip_stages[current_stage] = skip_reason
+    end
+    return nil, skip_reason
+  end
+  if has_duplicate_or_overlap(reverts) then
+    if not dry_run then
+      self.skip_stages[current_stage] = "overlap_unavailable"
+    end
+    return nil, "overlap_unavailable"
+  end
+  -- Validate non-excluded reverts strictly; excluded edits keep legacy
+  -- stale-edit-skip semantics.
+  for _, edit in ipairs(reverts) do
+    if edit.kind == "saved" then
+      local from = edit.start_pos + 1
+      local to = edit.start_pos + #edit.replacement
+      if to > #text or text:sub(from, to) ~= edit.replacement then
+        if not dry_run then
+          self.skip_stages[current_stage] = "saved_edit_stale"
+        end
+        return nil, "saved_edit_stale"
+      end
+    end
+  end
+  local after = apply_reverts(text, reverts)
+  return {
+    stage = current_stage,
+    before = before,
+    after = after,
+    applied = applied,
+  }
+end
+
+---Non-mutating pair used by `analyze` (returns nil + reason on skip).
+function Session:analysis_snapshot(current_text)
+  local snapshot, err = self:build_snapshot(current_text, true)
+  if not snapshot then
+    return nil, err
+  end
+  return {
+    before = snapshot.before,
+    after = snapshot.after,
+    applied = snapshot.applied,
+  }
+end
+
 local function append_current(self, after)
   if self.before == nil then
     return
@@ -169,16 +659,22 @@ local function append_current(self, after)
   if type(after) ~= "string" then
     after = before
   end
-  after = revert_excluded(after, self.excluded_edits)
-  self.excluded_edits = {}
-  self.segments[#self.segments + 1] = {
-    stage = self.current_stage,
-    before = before,
-    after = after,
-    applied = deepcopy(self.current_applied or {}),
-  }
+  local snapshot, err = self:build_snapshot(after)
+  if not snapshot then
+    table.insert(self.warnings, { stage = self.current_stage, code = err or "stage_skipped" })
+    self.before = nil
+    self.current_applied = {}
+    self.excluded_edits = {}
+    self.restorations = {}
+    self.saved_edits = {}
+    return
+  end
+  self.segments[#self.segments + 1] = snapshot
   self.before = nil
   self.current_applied = {}
+  self.excluded_edits = {}
+  self.restorations = {}
+  self.saved_edits = {}
 end
 
 local function advance_stage(self)
@@ -208,6 +704,9 @@ local function has_changes(segments)
     if segment.before ~= segment.after then
       return true
     end
+    if type(segment.applied) == "table" and #segment.applied > 0 then
+      return true
+    end
   end
   return false
 end
@@ -233,6 +732,9 @@ function Session:clear_sensitive()
   self.current_applied = {}
   self.pending_applied = {}
   self.excluded_edits = {}
+  self.restorations = {}
+  self.saved_edits = {}
+  self.skip_stages = {}
 end
 
 function Session:discard()
@@ -270,6 +772,9 @@ function Session:finalize_recorded_payload()
   self.before = nil
   self.current_applied = {}
   self.pending_applied = {}
+  self.excluded_edits = {}
+  self.restorations = {}
+  self.saved_edits = {}
   if not has_changes(self.segments) then
     self:discard()
     return nil
@@ -278,6 +783,61 @@ function Session:finalize_recorded_payload()
   local payload = build_payload(self, deepcopy(self.segments))
   self:clear_sensitive()
   return payload
+end
+
+-- Module-level, in-memory transient suggestion store (per project, current
+-- Neovim session only). Used to surface post-send learn candidates in the
+-- management panel without persisting any word forms.
+local transient_candidates = {}
+
+function M.remember_candidates(project_id, items)
+  if type(items) ~= "table" or #items == 0 then
+    return 0
+  end
+  local key = type(project_id) == "string" and project_id or ""
+  local list = transient_candidates[key]
+  if not list then
+    list = {}
+    transient_candidates[key] = list
+  end
+  local seen = {}
+  for _, item in ipairs(list) do
+    seen[item.source .. "\0" .. item.target] = true
+  end
+  local added = 0
+  for _, item in ipairs(items) do
+    if type(item) == "table" and type(item.source) == "string" and item.source ~= ""
+      and type(item.target) == "string" and item.target ~= "" then
+      local dedupe = item.source .. "\0" .. item.target
+      if not seen[dedupe] then
+        seen[dedupe] = true
+        list[#list + 1] = {
+          source = item.source,
+          target = item.target,
+          kind = item.kind or "suggestion",
+          reason = item.reason,
+          recommended_match_mode = item.recommended_match_mode,
+          occurrences = item.occurrences,
+          project_id = project_id,
+        }
+        added = added + 1
+      end
+    end
+  end
+  return added
+end
+
+function M.session_candidates(project_id)
+  local key = type(project_id) == "string" and project_id or ""
+  return deepcopy(transient_candidates[key] or {})
+end
+
+function M.clear_session_candidates(project_id)
+  if project_id == nil then
+    transient_candidates = {}
+    return
+  end
+  transient_candidates[project_id] = nil
 end
 
 function Session:is_submitted()

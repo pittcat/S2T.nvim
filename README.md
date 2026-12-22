@@ -34,7 +34,7 @@ Neovim 内一键录音（SoX）→ 豆包 ASR 转写（Python bridge）→（可
 
 1. 运行 `:S2TConfig` 打开凭证文件 `stdpath('data')/s2t/credentials.json`（首次运行会自动创建模板并设为 `0600` 权限）。
 2. 运行 `:S2TRecord` 开始录音，再次运行 `:S2TRecord` 停止并转写。
-3. 在弹窗中确认结果：`Enter` 贴入，`y` 复制，`q` 取消。
+3. 在弹窗中确认结果：`Enter` 贴入，`y` 复制，`q` 取消。 With `s2t-memory` enabled, the confirm window lists replacement pairs by default (`gm` review, `r` restore once, `gr` preview hand-edit rules); bare `:S2TMemory` opens the review panel (see `docs/s2t-memory.zh.md`).
 4. 运行 `:S2THistory` 查看可搜索的历史列表。
 5. 运行 `:S2TPolish` 对选区/当前行/最近转写结果进行 DeepSeek 处理。
 
