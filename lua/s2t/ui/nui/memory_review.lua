@@ -191,6 +191,12 @@ function Panel:_install_keymaps()
   vim.keymap.set("n", "d", function()
     self:disable_current()
   end, { buffer = buf, nowait = true, silent = true })
+  vim.keymap.set("n", "x", function()
+    self:expand_split_current()
+  end, { buffer = buf, nowait = true, silent = true })
+  vim.keymap.set("n", "u", function()
+    self:restore_split_current()
+  end, { buffer = buf, nowait = true, silent = true })
   vim.keymap.set("n", "q", function()
     self:close()
   end, { buffer = buf, nowait = true, silent = true })
@@ -205,7 +211,7 @@ function Panel:_install_keymaps()
   end, { buffer = buf, nowait = true, silent = true })
   vim.keymap.set("n", "?", function()
     vim.api.nvim_echo({ {
-      "j/k 移动  空格 选择  Enter 证据/预览  a 批准所选或当前项  r 拒绝  d 停用  1-5 切页  q 退出",
+      "j/k 移动  空格 选择  Enter 证据/预览  a 批准  r 拒绝  d 停用  x 拆分扩展(已生效)  u 恢复拆分  1-5 切页  q 退出",
       "Normal",
     } }, false, {})
   end, { buffer = buf, nowait = true, silent = true })
@@ -426,9 +432,20 @@ function Panel:load_tab(index)
       local ok_session, session_mod = pcall(require, "s2t.memory.session")
       if ok_session and type(session_mod.session_candidates) == "function" then
         for _, item in ipairs(session_mod.session_candidates(project_id)) do
-          local key = tostring(item.source) .. "\0" .. tostring(item.target)
+          local is_split = type(item.split) == "table"
+          local key
+          if is_split then
+            key = "split:" .. tostring(item.split.rule_id or "") .. ":"
+              .. tostring(item.source) .. "\0" .. tostring(item.target)
+          else
+            key = tostring(item.source) .. "\0" .. tostring(item.target)
+          end
           if not seen[key] then
             seen[key] = true
+            local label = "瞬时建议"
+            if is_split then
+              label = item.split.applicable and "拆分扩展建议" or "拆分受阻/待选"
+            end
             items[#items + 1] = {
               id = "suggest:" .. key,
               kind = "session_candidate",
@@ -438,8 +455,9 @@ function Panel:load_tab(index)
               reason = item.reason,
               recommended_match_mode = item.recommended_match_mode,
               occurrences = item.occurrences,
+              split = vim.deepcopy(item.split),
               selectable = false,
-              label = "瞬时建议",
+              label = label,
             }
           end
         end
@@ -554,6 +572,9 @@ function Panel:_row_lines(inner)
         tostring(item.days or 0), safe_text(item.category, ""))
     elseif item.kind == "session_candidate" then
       extra = string.format("  %s %s", safe_text(item.label, ""), safe_text(item.reason, ""))
+      if type(item.split) == "table" and safe_text(item.split.proposed_source, "") ~= "" then
+        extra = extra .. "  规则来源改为=" .. safe_text(item.split.proposed_source)
+      end
     end
     local prefix = string.format("%s%s", arrow, check)
     lines[#lines + 1] = truncate_display(prefix .. source .. " → " .. target .. extra, inner)
@@ -578,8 +599,9 @@ function Panel:_render()
     end
   end
   local footer = tab_id == "pending" and "空格 选择 Enter 证据 a 审核所选 r 拒绝 d 停用 q 退出"
-    or (tab_id == "learning" and "Enter 预览/证据 1-5 切页 j/k 移动 q 退出"
-      or "Enter 证据 a 批准 r 拒绝 d 停用 1-5 切页 j/k 移动 q 退出")
+    or (tab_id == "learning" and "Enter 预览/证据 x 对规则扩展拆分 1-5 切页 j/k 移动 q 退出"
+      or (tab_id == "active" and "Enter 证据 x 首字母拆分扩展 u 恢复最近拆分 1-5 切页 q 退出"
+        or "Enter 证据 a 批准 r 拒绝 d 停用 1-5 切页 j/k 移动 q 退出"))
   lines[#lines + 1] = truncate_display(footer, inner)
   row_map[#row_map + 1] = false
   vim.api.nvim_set_option_value("modifiable", true, { buf = self.bufnr })
@@ -976,6 +998,92 @@ function Panel:show_evidence(item)
   end)
 end
 
+function Panel:_open_split_preview(opts)
+  local ok_mod, split_mod = pcall(require, "s2t.ui.nui.memory_split_preview")
+  if not ok_mod or type(split_mod.open) ~= "function" then
+    notify.warn("拆分预览窗口不可用")
+    return
+  end
+  local self_ref = self
+  local open_opts = vim.tbl_extend("force", {
+    cfg = self.cfg,
+    client = self.client,
+    on_close = function()
+      if not self_ref.closed then
+        self_ref:load_tab(self_ref.tab)
+      end
+    end,
+  }, opts or {})
+  split_mod.open(open_opts)
+end
+
+function Panel:expand_split_for_rule(rule_id)
+  if type(rule_id) ~= "string" or rule_id == "" then
+    notify.warn("缺少规则 ID，无法预览拆分扩展")
+    return
+  end
+  self:_open_split_preview({ rule_id = rule_id })
+end
+
+function Panel:_open_split_candidate(item)
+  local split = item.split
+  if type(split) ~= "table" then
+    return
+  end
+  if type(split.rule_id) == "string" and split.rule_id ~= "" then
+    self:expand_split_for_rule(split.rule_id)
+    return
+  end
+  local ids = type(split.candidate_rule_ids) == "table" and split.candidate_rule_ids or {}
+  if #ids == 0 then
+    self:show_detail_for(item, {
+      "拆分建议不可直接预览（原因: " .. safe_text(item.reason, "unknown") .. "）",
+      "观察来源: " .. safe_text(item.source) .. "，目标: " .. safe_text(item.target),
+    })
+    return
+  end
+  local choices = vim.deepcopy(ids)
+  choices[#choices + 1] = "取消"
+  vim.ui.select(choices, {
+    prompt = string.format("候选规则存在歧义（%s），请选择要只读预览的规则 ID：", tostring(item.reason)),
+  }, function(choice)
+    if choice and choice ~= "取消" then
+      self:expand_split_for_rule(choice)
+    end
+  end)
+end
+
+function Panel:expand_split_current()
+  local item = self:_current_item()
+  local tab_id = self:_tab().id
+  if tab_id == "learning" and item and type(item.split) == "table" then
+    self:_open_split_candidate(item)
+    return
+  end
+  if tab_id ~= "active" or not item or item.kind ~= "rule" then
+    notify.info("请在「已生效」页选中一条 active 规则后预览首字母拆分扩展")
+    return
+  end
+  self:expand_split_for_rule(item.id)
+end
+
+function Panel:restore_split_current()
+  local item = self:_current_item()
+  local tab_id = self:_tab().id
+  if tab_id ~= "active" or not item or item.kind ~= "rule" then
+    notify.info("请在「已生效」页选中规则后按 u 恢复本会话记录的拆分变更")
+    return
+  end
+  local ok_session, session_mod = pcall(require, "s2t.memory.session")
+  local descriptor = ok_session and type(session_mod.split_reverse_for_rule) == "function"
+    and session_mod.split_reverse_for_rule(item.id) or nil
+  if not descriptor then
+    notify.info("本会话暂无该规则的拆分反向描述；可用手动保存的 JSON 执行 :S2TMemory split-restore --restore '<JSON>'")
+    return
+  end
+  self:_open_split_preview({ restore = descriptor })
+end
+
 function Panel:activate_current()
   local item = self:_current_item()
   if not item then
@@ -984,6 +1092,10 @@ function Panel:activate_current()
   end
   local tab_id = self:_tab().id
   if tab_id == "learning" then
+    if type(item.split) == "table" then
+      self:_open_split_candidate(item)
+      return
+    end
     if item.kind == "session_candidate"
       or (item.kind == "observation" and (item.state == "ready" or item.state == "conflict")) then
       local preview_mod = require("s2t.ui.nui.memory_preview")

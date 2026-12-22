@@ -273,6 +273,165 @@ local function valid_rule_suggestion(item, require_segment)
   return true
 end
 
+local function valid_analyze_split_suggestion(item)
+  if type(item) ~= "table" then
+    return false
+  end
+  for _, key in ipairs({ "source", "target", "joined_source", "proposed_source", "reason" }) do
+    if type(item[key]) ~= "string" or item[key] == "" then
+      return false
+    end
+  end
+  if type(item.decision_index) ~= "number" or item.decision_index < 0
+    or item.decision_index ~= math.floor(item.decision_index) then
+    return false
+  end
+  return valid_range(item.before_bytes) and valid_range(item.after_bytes)
+end
+
+local function valid_learn_split_suggestion(item)
+  if type(item) ~= "table" then
+    return false
+  end
+  for _, key in ipairs({ "source", "target", "reason" }) do
+    if type(item[key]) ~= "string" or item[key] == "" then
+      return false
+    end
+  end
+  if type(item.proposed_source) ~= "string" or type(item.rule_source) ~= "string" then
+    return false
+  end
+  if not null_value(item.rule_id) and (type(item.rule_id) ~= "string" or item.rule_id == "") then
+    return false
+  end
+  if not null_value(item.expected_revision) and not valid_positive_integer(item.expected_revision) then
+    return false
+  end
+  if type(item.candidate_rule_ids) ~= "table" or not valid_string_list(item.candidate_rule_ids) then
+    return false
+  end
+  if not valid_match_mode_value(item.old_match_mode)
+    or not valid_match_mode_value(item.proposed_match_mode) then
+    return false
+  end
+  if type(item.applicable) ~= "boolean" then
+    return false
+  end
+  if item.applicable and (type(item.rule_id) ~= "string" or item.rule_id == ""
+    or not valid_positive_integer(item.expected_revision) or item.proposed_source == "") then
+    return false
+  end
+  if type(item.segment) ~= "number" or item.segment < 0
+    or item.segment ~= math.floor(item.segment) then
+    return false
+  end
+  return valid_range(item.before_bytes) and valid_range(item.after_bytes)
+end
+
+local valid_preview_side
+
+local function valid_split_rule_side(side)
+  if type(side) ~= "table" then
+    return false
+  end
+  if type(side.source) ~= "string" or side.source == ""
+    or type(side.target) ~= "string" or side.target == "" then
+    return false
+  end
+  return valid_match_mode_value(side.match_mode)
+end
+
+local function valid_split_descriptor(descriptor)
+  if type(descriptor) ~= "table" then
+    return false
+  end
+  if type(descriptor.rule_id) ~= "string" or descriptor.rule_id == ""
+    or type(descriptor.source) ~= "string" or descriptor.source == ""
+    or type(descriptor.target) ~= "string" or descriptor.target == "" then
+    return false
+  end
+  return valid_positive_integer(descriptor.expected_revision)
+    and valid_match_mode_value(descriptor.match_mode)
+end
+
+local function valid_split_preview(parsed)
+  local preview = type(parsed) == "table" and parsed.preview or nil
+  if type(preview) ~= "table" then
+    return false
+  end
+  if type(preview.rule_id) ~= "string" or preview.rule_id == "" then
+    return false
+  end
+  if preview.operation ~= "expand" and preview.operation ~= "restore" then
+    return false
+  end
+  if type(preview.db_generation) ~= "string" or preview.db_generation == ""
+    or not valid_positive_integer(preview.expected_revision) then
+    return false
+  end
+  if not valid_split_rule_side(preview.baseline_rule)
+    or not valid_split_rule_side(preview.proposed_rule) then
+    return false
+  end
+  if not valid_string_list(preview.coverage_examples)
+    or not valid_string_list(preview.not_covered_examples) then
+    return false
+  end
+  if type(preview.simulated) ~= "boolean" or type(preview.old_form_preserved) ~= "boolean"
+    or type(preview.sample_text) ~= "string" then
+    return false
+  end
+  if not valid_preview_side(preview.baseline) or not valid_preview_side(preview.proposed) then
+    return false
+  end
+  if type(preview.conflicts) ~= "table" then
+    return false
+  end
+  for _, item in ipairs(preview.conflicts) do
+    if not valid_conflict_item(item) then
+      return false
+    end
+  end
+  if type(preview.blockers) ~= "table" then
+    return false
+  end
+  for _, item in ipairs(preview.blockers) do
+    if type(item) ~= "table" or type(item.code) ~= "string" or item.code == "" then
+      return false
+    end
+    if not optional_string(item.rule_id) or not optional_string(item.existing_target) then
+      return false
+    end
+  end
+  if type(preview.applicable) ~= "boolean" or type(preview.preview_required) ~= "boolean" then
+    return false
+  end
+  if not optional_string(preview.preview_token) then
+    return false
+  end
+  if preview.applicable then
+    if #preview.blockers > 0 or type(preview.preview_token) ~= "string"
+      or preview.preview_token == "" or not preview.preview_required then
+      return false
+    end
+  end
+  return true
+end
+
+local function valid_split_apply(parsed)
+  if type(parsed.rule) ~= "table" or type(parsed.rule.id) ~= "string"
+    or parsed.rule.id == "" or not valid_rule_extra_fields(parsed.rule) then
+    return false
+  end
+  if type(parsed.previous_source) ~= "string" or parsed.previous_source == ""
+    or not valid_match_mode_value(parsed.previous_match_mode)
+    or not valid_positive_integer(parsed.previous_revision)
+    or type(parsed.db_generation) ~= "string" or parsed.db_generation == "" then
+    return false
+  end
+  return valid_split_descriptor(parsed.reverse)
+end
+
 local function valid_diagnostic_item(item, text)
   if type(item) ~= "table" then
     return false
@@ -310,7 +469,7 @@ local function valid_diagnostic_item(item, text)
   return true
 end
 
-local function valid_preview_side(side)
+valid_preview_side = function(side)
   if type(side) ~= "table" then
     return false
   end
@@ -671,6 +830,16 @@ local function validate_learn(parsed)
       end
     end
   end
+  if not null_value(parsed.split_suggestions) then
+    if type(parsed.split_suggestions) ~= "table" then
+      return false, { code = "invalid_response" }
+    end
+    for _, item in ipairs(parsed.split_suggestions) do
+      if not valid_learn_split_suggestion(item) then
+        return false, { code = "invalid_response" }
+      end
+    end
+  end
   for _, key in ipairs({ "candidates", "paused" }) do
     if type(parsed[key]) ~= "number" or parsed[key] < 0 then
       return false, { code = "invalid_response" }
@@ -807,9 +976,9 @@ function M.request(cfg, args, payload, opts, cb)
       return
     end
     if opts.validate then
-      local valid, err = opts.validate(parsed)
-      if not valid then
-        finish(false, err or { code = "invalid_response" })
+      local ok_val, valid, err = pcall(opts.validate, parsed)
+      if not ok_val or not valid then
+        finish(false, (ok_val and err) or { code = "invalid_response" })
         return
       end
     end
@@ -1079,6 +1248,16 @@ local function validate_analyze(parsed, request)
       end
     end
   end
+  if parsed.split_suggestions ~= nil and not null_value(parsed.split_suggestions) then
+    if type(parsed.split_suggestions) ~= "table" then
+      return false, { code = "invalid_response" }
+    end
+    for _, item in ipairs(parsed.split_suggestions) do
+      if not valid_analyze_split_suggestion(item) then
+        return false, { code = "invalid_response" }
+      end
+    end
+  end
   if parsed.mode ~= nil and not valid_mode_value(parsed.mode) then
     return false, { code = "invalid_response" }
   end
@@ -1229,6 +1408,14 @@ local function validate_memory_action(action, parsed, argv)
     if not valid_manifest(parsed.manifest) then
       return false, { code = "invalid_response" }
     end
+  elseif action == "split-preview" then
+    if not valid_split_preview(parsed) then
+      return false, { code = "invalid_response" }
+    end
+  elseif action == "split-apply" then
+    if not valid_split_apply(parsed) then
+      return false, { code = "invalid_response" }
+    end
   elseif action == "mode-apply" then
     if type(parsed.applied) ~= "table" then
       return false, { code = "invalid_response" }
@@ -1323,5 +1510,7 @@ function M.command(cfg, argv, cb)
     validate = validate_memory,
   }, cb)
 end
+
+M.valid_split_descriptor = valid_split_descriptor
 
 return M

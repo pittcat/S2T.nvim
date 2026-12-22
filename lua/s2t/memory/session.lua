@@ -789,6 +789,39 @@ end
 -- Neovim session only). Used to surface post-send learn candidates in the
 -- management panel without persisting any word forms.
 local transient_candidates = {}
+local split_reverses = {}
+local split_reverse_order = {}
+
+local function clean_split_meta(split)
+  if type(split) ~= "table" then
+    return nil
+  end
+  local ids = {}
+  for _, id in ipairs(type(split.candidate_rule_ids) == "table" and split.candidate_rule_ids or {}) do
+    if type(id) == "string" and id ~= "" and #ids < 32 then
+      ids[#ids + 1] = id
+    end
+  end
+  return {
+    rule_id = type(split.rule_id) == "string" and split.rule_id or nil,
+    expected_revision = type(split.expected_revision) == "number" and split.expected_revision or nil,
+    candidate_rule_ids = ids,
+    proposed_source = type(split.proposed_source) == "string" and split.proposed_source or "",
+    rule_source = type(split.rule_source) == "string" and split.rule_source or "",
+    joined_source = type(split.joined_source) == "string" and split.joined_source or nil,
+    old_match_mode = type(split.old_match_mode) == "string" and split.old_match_mode or nil,
+    proposed_match_mode = type(split.proposed_match_mode) == "string" and split.proposed_match_mode or nil,
+    applicable = split.applicable == true,
+  }
+end
+
+local function candidate_dedupe_key(item)
+  if type(item.split) == "table" then
+    return "split\0" .. tostring(item.split.rule_id or "") .. "\0"
+      .. item.source .. "\0" .. item.target
+  end
+  return item.source .. "\0" .. item.target
+end
 
 function M.remember_candidates(project_id, items)
   if type(items) ~= "table" or #items == 0 then
@@ -802,13 +835,13 @@ function M.remember_candidates(project_id, items)
   end
   local seen = {}
   for _, item in ipairs(list) do
-    seen[item.source .. "\0" .. item.target] = true
+    seen[candidate_dedupe_key(item)] = true
   end
   local added = 0
   for _, item in ipairs(items) do
     if type(item) == "table" and type(item.source) == "string" and item.source ~= ""
       and type(item.target) == "string" and item.target ~= "" then
-      local dedupe = item.source .. "\0" .. item.target
+      local dedupe = candidate_dedupe_key(item)
       if not seen[dedupe] then
         seen[dedupe] = true
         list[#list + 1] = {
@@ -819,6 +852,7 @@ function M.remember_candidates(project_id, items)
           recommended_match_mode = item.recommended_match_mode,
           occurrences = item.occurrences,
           project_id = project_id,
+          split = clean_split_meta(item.split),
         }
         added = added + 1
       end
@@ -832,12 +866,80 @@ function M.session_candidates(project_id)
   return deepcopy(transient_candidates[key] or {})
 end
 
+function M.remove_split_candidates_for_rule(rule_id)
+  if type(rule_id) ~= "string" or rule_id == "" then
+    return 0
+  end
+  local removed = 0
+  for key, list in pairs(transient_candidates) do
+    local kept = {}
+    for _, item in ipairs(list) do
+      if type(item.split) == "table"
+        and (item.split.rule_id == rule_id or vim.tbl_contains(item.split.candidate_rule_ids or {}, rule_id)) then
+        removed = removed + 1
+      else
+        kept[#kept + 1] = item
+      end
+    end
+    transient_candidates[key] = kept
+  end
+  return removed
+end
+
 function M.clear_session_candidates(project_id)
   if project_id == nil then
     transient_candidates = {}
+    split_reverses = {}
+    split_reverse_order = {}
     return
   end
   transient_candidates[project_id] = nil
+end
+
+-- Reverse descriptors contain rule word forms: keep them strictly in memory for
+-- the current Neovim session, never persisted or logged.
+function M.remember_split_reverse(descriptor)
+  if type(descriptor) ~= "table" or type(descriptor.rule_id) ~= "string"
+    or descriptor.rule_id == "" then
+    return false
+  end
+  local clean = {
+    rule_id = descriptor.rule_id,
+    expected_revision = descriptor.expected_revision,
+    source = descriptor.source,
+    match_mode = descriptor.match_mode,
+    target = descriptor.target,
+  }
+  split_reverses[descriptor.rule_id] = clean
+  for i = #split_reverse_order, 1, -1 do
+    if split_reverse_order[i] == descriptor.rule_id then
+      table.remove(split_reverse_order, i)
+    end
+  end
+  table.insert(split_reverse_order, descriptor.rule_id)
+  while #split_reverse_order > 32 do
+    local oldest = table.remove(split_reverse_order, 1)
+    split_reverses[oldest] = nil
+  end
+  return true
+end
+
+function M.split_reverse_for_rule(rule_id)
+  if type(rule_id) ~= "string" then
+    return nil
+  end
+  return deepcopy(split_reverses[rule_id])
+end
+
+function M.list_split_reverses()
+  local out = {}
+  for i = #split_reverse_order, 1, -1 do
+    local id = split_reverse_order[i]
+    if split_reverses[id] then
+      out[#out + 1] = deepcopy(split_reverses[id])
+    end
+  end
+  return out
 end
 
 function Session:is_submitted()

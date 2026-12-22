@@ -293,8 +293,9 @@ function Details:_build_lines(width)
     row_map[#row_map + 1] = false
     for index, candidate in ipairs(candidates) do
       local reason = candidate.reason and ("  " .. tostring(candidate.reason)) or ""
+      local tag = candidate.kind == "split_analyze" and "[拆分] " or ""
       lines[#lines + 1] = truncate_display(string.format(
-        "  C%d  %s → %s%s", index, tostring(candidate.source), tostring(candidate.target), reason), width)
+        "  C%d  %s%s → %s%s", index, tag, tostring(candidate.source), tostring(candidate.target), reason), width)
       row_map[#row_map + 1] = false
     end
   elseif type(analysis_reason) == "string" and analysis_reason ~= "" then

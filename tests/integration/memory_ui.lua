@@ -326,6 +326,241 @@ local function test_review_panel()
   panel:close()
 end
 
+local function split_preview_fixture(opts)
+  opts = opts or {}
+  local applicable = opts.applicable ~= false
+  return {
+    v = 1, ok = true,
+    preview = {
+      rule_id = opts.rule_id or "r-split",
+      operation = opts.operation or "expand",
+      db_generation = "g-1",
+      expected_revision = opts.expected_revision or 3,
+      baseline_rule = opts.baseline_rule or { source = "Cmax", target = "DemoTerm", match_mode = "exact" },
+      proposed_rule = opts.proposed_rule or { source = "C max", target = "DemoTerm", match_mode = "normalized" },
+      coverage_examples = { "C max", "c-max" },
+      not_covered_examples = { "C maximum" },
+      simulated = true,
+      sample_text = opts.sample_text or "用 C max",
+      baseline = { text = "用 C max", applied = {}, diagnostics = {} },
+      proposed = { text = "用 DemoTerm", applied = {}, diagnostics = {} },
+      old_form_preserved = true,
+      conflicts = {},
+      blockers = applicable and {} or { { code = "duplicate_rule", rule_id = "r-dup" } },
+      applicable = applicable,
+      preview_required = true,
+      preview_token = applicable and (opts.token or "tok-split-3") or nil,
+    },
+  }
+end
+
+local function test_split_preview_flow()
+  local split_mod = require("s2t.ui.nui.memory_split_preview")
+  local session_mod = require("s2t.memory.session")
+  session_mod.clear_session_candidates(nil)
+  local calls = { preview = {}, apply = {} }
+  local current_rev = 3
+  local blocked = false
+  local fail_next_apply = nil
+  local fake = {}
+  function fake.memory(_, argv, cb)
+    if argv[1] == "split-preview" then
+      table.insert(calls.preview, vim.deepcopy(argv))
+      vim.schedule(function()
+        if blocked then
+          cb(true, nil, split_preview_fixture({ applicable = false }))
+        else
+          cb(true, nil, split_preview_fixture({
+            operation = argv[2] == "--restore" and "restore" or "expand",
+            expected_revision = current_rev,
+            token = "tok-split-" .. tostring(current_rev),
+            sample_text = vim.tbl_contains(argv, "--text") and "用 C max" or "",
+          }))
+        end
+      end)
+      return { cancel = function() end }
+    elseif argv[1] == "split-apply" then
+      table.insert(calls.apply, vim.deepcopy(argv))
+      vim.schedule(function()
+        if fail_next_apply then
+          local code = fail_next_apply
+          fail_next_apply = nil
+          current_rev = 4
+          cb(false, { code = code })
+          return
+        end
+        cb(true, nil, {
+          v = 1, ok = true,
+          rule = { id = "r-split", source = "C max", target = "DemoTerm", state = "active",
+            revision = current_rev, match_mode = "normalized" },
+          previous_source = "Cmax", previous_match_mode = "exact",
+          previous_revision = 2, db_generation = "g-1",
+          reverse = {
+            rule_id = "r-split", expected_revision = current_rev, source = "Cmax",
+            match_mode = "exact", target = "DemoTerm",
+          },
+        })
+      end)
+      return { cancel = function() end }
+    end
+    error("unexpected fake memory argv: " .. tostring(argv[1]))
+  end
+
+  session_mod.remember_candidates("prj-split-ui", {
+    { source = "C max", target = "DemoTerm", kind = "split_learn", reason = "confirmed_rule_split_match",
+      split = { rule_id = "r-split", applicable = true } },
+  })
+  local saved = nil
+  local handle = split_mod.open({
+    client = fake, cfg = {}, rule_id = "r-split", sample_text = "用 C max", db_generation = "g-1",
+    on_saved = function(_, res) saved = res end,
+  })
+  support.truthy(handle and handle:is_alive(), "split preview window opens")
+  handle:save()
+  support.eq(#calls.apply, 0, "save blocked while split preview loads")
+  support.wait(function() return not handle:get_state().loading end, 1000)
+  local text = table.concat(handle:get_lines(), "\n")
+  support.truthy(text:find("Cmax", 1, true) ~= nil and text:find("C max", 1, true) ~= nil,
+    "split preview shows before/after rule source")
+  support.truthy(text:find("normalized", 1, true) ~= nil, "split preview shows fixed normalized mode")
+  handle:save()
+  handle:save()
+  support.wait(function() return not handle:is_alive() end, 1000)
+  support.eq(#calls.apply, 1, "double save submits split-apply once")
+  support.eq(calls.apply[1], {
+    "split-apply", "--id", "r-split", "--expected-revision", "3",
+    "--preview-token", "tok-split-3", "--db-generation", "g-1",
+  }, "split-apply argv binds preview id/revision/token/generation without conflict override")
+  support.truthy(saved and saved.reverse and saved.reverse.rule_id == "r-split", "on_saved carries reverse descriptor")
+  support.truthy(session_mod.split_reverse_for_rule("r-split") ~= nil, "reverse descriptor recorded in session")
+  support.eq(#session_mod.session_candidates("prj-split-ui"), 0, "applied rule session split candidates cleared")
+
+  -- Restore preview via reverse descriptor and apply restore.
+  local restore_handle = split_mod.open({
+    client = fake, cfg = {}, restore = session_mod.split_reverse_for_rule("r-split"),
+  })
+  support.wait(function() return not restore_handle:get_state().loading end, 1000)
+  support.truthy(table.concat(restore_handle:get_lines(), "\n"):find("拆分恢复", 1, true) ~= nil,
+    "restore preview renders restore label")
+  restore_handle:save()
+  support.wait(function() return not restore_handle:is_alive() end, 1000)
+  support.eq(calls.apply[2][1], "split-apply", "restore uses split-apply")
+  support.truthy(vim.tbl_contains(calls.apply[2], "--restore"), "restore passes --restore")
+  support.truthy(not vim.tbl_contains(calls.apply[2], "--id"), "restore omits explicit --id from descriptor")
+
+  -- Blocked preview (applicable=false) refuses to save.
+  blocked = true
+  local apply_before = #calls.apply
+  local blocked_handle = split_mod.open({ client = fake, cfg = {}, rule_id = "r-split" })
+  support.wait(function() return not blocked_handle:get_state().loading end, 1000)
+  blocked_handle:save()
+  settle(40)
+  support.eq(#calls.apply, apply_before, "blocked split preview never submits")
+  local blocked_text = table.concat(blocked_handle:get_lines(), "\n")
+  support.truthy(blocked_text:find("duplicate_rule", 1, true) ~= nil, "blocker code displayed")
+  support.truthy(blocked_text:find("不可提交", 1, true) ~= nil, "not-submittable hint displayed")
+  blocked_handle:close()
+  blocked = false
+
+  -- Stale revision refreshes preview without auto-retrying the write.
+  fail_next_apply = "revision_mismatch"
+  local stale_handle = split_mod.open({ client = fake, cfg = {}, rule_id = "r-split" })
+  support.wait(function() return not stale_handle:get_state().loading end, 1000)
+  stale_handle:save()
+  support.wait(function()
+    local st = stale_handle:get_state()
+    return not st.saving and not st.loading and st.preview and st.preview.preview_token == "tok-split-4"
+  end, 1000)
+  settle(40)
+  support.eq(#calls.apply, apply_before + 1, "stale apply is not auto-retried")
+  support.truthy(stale_handle:is_alive(), "stale apply keeps refreshed window open")
+  stale_handle:close()
+
+  -- Review panel integration: learning Enter, active x and active u.
+  session_mod.clear_session_candidates(nil)
+  session_mod.remember_candidates("prj-split-panel", {
+    { source = "C max", target = "DemoTerm", kind = "split_learn", reason = "confirmed_rule_split_match",
+      split = { rule_id = "r-split", applicable = true, proposed_source = "C max",
+        candidate_rule_ids = { "r-split" } } },
+  })
+  local review_mod = require("s2t.ui.nui.memory_review")
+  local panel_fake = {}
+  function panel_fake.command(_, argv, cb)
+    vim.schedule(function()
+      cb(true, nil, { v = 1, ok = true, observations = {} })
+    end)
+    return { cancel = function() end }
+  end
+  function panel_fake.memory(_, argv, cb)
+    vim.schedule(function()
+      if argv[1] == "list" then
+        cb(true, nil, { v = 1, ok = true, rules = {
+          { id = "r-split", source = "Cmax", target = "DemoTerm", state = "active",
+            revision = 5, match_mode = "exact" },
+        } })
+      elseif argv[1] == "split-preview" then
+        cb(true, nil, split_preview_fixture({
+          expected_revision = 5,
+          operation = argv[2] == "--restore" and "restore" or "expand",
+        }))
+      else
+        cb(true, nil, { v = 1, ok = true, rules = {} })
+      end
+    end)
+    return { cancel = function() end }
+  end
+  local opened_splits = {}
+  local orig_split_open = split_mod.open
+  split_mod.open = function(opts)
+    local h = orig_split_open(opts)
+    opened_splits[#opened_splits + 1] = h
+    return h
+  end
+  local panel = review_mod.open({ cfg = {}, client = panel_fake, project_id = "prj-split-panel" })
+  panel:load_tab(3)
+  support.wait(function() return not panel:get_state().loading end, 1000)
+  local split_item = nil
+  for _, item in ipairs(panel:get_state().items) do
+    if item.split then split_item = item end
+  end
+  support.truthy(split_item ~= nil, "learning tab lists session split candidate")
+  panel:select_id(split_item.id)
+  panel:activate_current()
+  support.eq(#opened_splits, 1, "Enter on split candidate opens split preview")
+  support.wait(function()
+    local st = opened_splits[1]:get_state()
+    return not st.loading and st.preview ~= nil
+  end, 1000)
+  support.eq(opened_splits[1]:get_state().preview.rule_id, "r-split", "panel split preview targets linked rule")
+  opened_splits[1]:close()
+  support.wait(function() return not panel:get_state().loading end, 1000)
+
+  panel:load_tab(2)
+  support.wait(function() return not panel:get_state().loading end, 1000)
+  panel:select_id("r-split")
+  panel:expand_split_current()
+  support.eq(#opened_splits, 2, "x action opens split expansion preview on active rule")
+  opened_splits[2]:close()
+  support.wait(function() return not panel:get_state().loading end, 1000)
+
+  -- Seed a known reverse descriptor for active-tab u action.
+  session_mod.remember_split_reverse({
+    rule_id = "r-split", expected_revision = 6, source = "Cmax",
+    match_mode = "exact", target = "DemoTerm",
+  })
+  panel:restore_split_current()
+  support.eq(#opened_splits, 3, "u action opens restore preview on active rule")
+  support.wait(function()
+    local st = opened_splits[3]:get_state()
+    return not st.loading and st.preview ~= nil
+  end, 1000)
+  support.eq(opened_splits[3]:get_state().preview.operation, "restore", "u preview is restore operation")
+  opened_splits[3]:close()
+  split_mod.open = orig_split_open
+  panel:close()
+  session_mod.clear_session_candidates(nil)
+end
+
 local ok, err = xpcall(function()
   close_floats()
   test_confirm_review()
@@ -333,6 +568,8 @@ local ok, err = xpcall(function()
   test_preview_flow()
   close_floats()
   test_review_panel()
+  close_floats()
+  test_split_preview_flow()
   close_floats()
 end, debug.traceback)
 support.configure({ memory = { mode = "off" } })

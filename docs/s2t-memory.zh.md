@@ -70,6 +70,28 @@ s2t-memory setup       # 查看已编译的 enhance_options
 - 撤销/反馈：如实际命中为 `OPEN-CODE`，编辑回退会整段校验并暂停原规则一次、归因原规则/revision，不创建大小写别名；非法来源、额外前后缀、错误目标或断开的 UTF-8 范围不会暂停规则。
 - 字典导入预览返回只读 `rule_suggestions`（标准词小写变体或显式别名），来源等于目标时不生成空操作规则；词典导入/应用不会写入或激活个人规则。
 
+## 首字母拆分扩展（逐条确认）
+
+需要支持 `memory split-preview` / `memory split-apply` 的 `s2t-memory`（协议仍为 v1、schema 仍为 6，`--version` 不变；可用 `s2t-memory memory split-preview --help` 确认二进制已包含该功能）。未升级旧二进制时插件不会收到 `split_suggestions`，也不主动发送 `split-preview`/`split-apply`，既有流程不受影响。
+
+典型场景：已有**人工确认过的非自动晋升 `active` 个人规则** `Cmax -> DemoTerm`，ASR 输出 `C max`，用户手改为 `DemoTerm`。确认前 CLI 不会替用户扩展规则；确认后规则来源变为 `C max`（`match_mode=normalized`），覆盖大小写、全角、0–4 个横向空白和短横线变体，原连写是否继续覆盖以预览字段 `old_form_preserved` 及 `coverage_examples`/`not_covered_examples` 为准（`old_form_preserved` 为真且来源变化时，预览窗显示“原连写仍保留”）。
+
+- **发现与学习行为**：开启 `cli_mode` 非 `off` 且 `learning_guard` 开启时，`analyze`/`learn` 返回只读 `split_suggestions`。CLI 在 `learn` 中会把已关联（以及歧义关联到多条候选规则）的拆分编辑从普通候选、正票观察和自动晋升中排除（`skipped.split_linked_existing_rule` 计数）。插件把 `learn` 的 `split_suggestions` 暂存为**仅当前 Neovim 会话、按项目隔离**的拆分候选（包括 `applicable=false` 的受阻/歧义项，日志只记数量，不落盘词形），在 `:S2TMemory` →「学习中」页展示原因与拟改来源；保存或拆分成功后自动清除对应规则的陈旧拆分候选。
+- **确认窗手改即时预览**：`analyze` 的 `split_suggestions` 也进入手改候选并在列表中带 `[拆分]` 标记。按 `gr` 时插件不会走 `confirm add` 新建规则，而是按 `joined_source` + `target` 查找已有 `active` 规则：唯一匹配直接关联；匹配多条时弹出列表由用户显式选择（含“跳过”）；无匹配时提示跳过。若同一次手改同时有普通候选与拆分候选，`gr` 会先让用户选择预览哪一类。
+- **拆分确认窗口**（`memory_split_preview`）：
+  - 展示 `当前规则` 与 `拟改为`（扩展固定 `normalized`，恢复为原模式）、会替换/未覆盖示例、阻碍项 `blockers`、冲突与样本前后命中数；界面不明文展示令牌，令牌仅绑定在提交参数中。
+  - 仅当 `applicable=true`、`blockers` 为空且存在非空 `preview_token` 时允许按 `s` 提交；加载预览期间和提交期间禁用重复保存。提交使用预览返回的最新 `expected_revision`、`preview_token` 和 `db_generation` 调用 `split-apply`，**永不携带冲突强制覆盖**。
+  - 版本/代次/令牌过期或新冲突（`stale_generation`/`revision_mismatch`/`stale_suggestion`/`preview_required`/`conflict`/`duplicate`/`suppressed` 等）整笔回滚零写入，插件只刷新预览交用户重新确认，绝不自动重试写入；超时/进程不可用/响应异常标为结果未知，提示到管理面板复核，不自动重试。
+  - `q` / `Esc` 取消零写入。`j`/`k` 在多条拆分候选间切换并重新预览。
+- **反向恢复**：每次 `split-apply` 返回的 `reverse` 描述符只保存在当前会话内存中（按规则保留最近一次，最多 32 条规则，不写日志、不落盘）。可按 `u`（「已生效」页选中规则）或 `:S2TMemory split-restore` 选择并走同一套只读 `split-preview --restore` → 按 `s` → `split-apply --restore` 确认流程恢复；恢复以更高 `revision` 写回原 `source`/`match_mode`，不回退版本号、不复活已暂停规则。跨会话恢复可从 `:S2TMemory split-apply` 输出保存的反向描述 JSON 手动传入 `--restore`（或手动 `memory edit`）。
+- **管理面板按键**：「已生效」页 `x` 打开当前规则的拆分扩展预览，`u` 反向恢复本会话记录的最近拆分；「学习中」页选中拆分候选按 `Enter`（或 `x`）打开只读预览（受阻项同样可预览查看 blockers 但不能提交；歧义无单一 `rule_id` 时列出 `candidate_rule_ids` 供用户显式选择）。
+
+拆分相关子命令：
+
+- `:S2TMemory split-preview (--id ID|--restore JSON) [--text TEXT]`：只读预览并格式化显示规则前后来源/模式、覆盖示例、阻碍与冲突、样本命中数及可用令牌；`applicable=false` 时明确提示不可提交。
+- `:S2TMemory split-apply (--id ID --expected-revision N|--restore JSON) --preview-token T [--db-generation G] [--yes]`：先在本地校验必填令牌、版本与 `--restore` JSON 结构，未带 `--yes` 时弹出交互确认，提交成功后展示规则变化并输出反向描述 JSON（同时暂存到本会话恢复列表）。`--id` 与 `--restore` 互斥，拒绝多余或未知参数。
+- `:S2TMemory split-restore [--restore JSON]`：Nvim 侧交互便利入口（非 CLI 原生参数）。带 `--restore` 时直接打开该描述符的拆分恢复预览窗；不带时列出本会话暂存的反向描述供选择，确认后才写入。
+
 ## 确认窗替换对照（默认展开）
 
 确认窗会按正文顺序列出本轮所有有效命中：`active` 的自动替换标为 `已替换 N 处`，只读建议标为 `建议 M 条 · 未应用`；每条单列“原词 → 新词”、序号、来源（个人规则/项目词库/文档术语/会话词表等）。没有命中或建议时不创建列表窗口，把空间留给正文。
@@ -107,7 +129,7 @@ s2t-memory setup       # 查看已编译的 enhance_options
 
 显式保存成功的手改不再作为人工证据重复提交（实际写入失败仍按原手改学习）。若保存进行中立即发送，投递不等待写入，仅延后该次学习；成功后只排除唯一可定位的已保存手改，写入结果未知时跳过受影响阶段并提示到 `:S2TMemory` 复核。保存成功后即使取消发送，已写入的规则仍然存在。
 
-发送后 `learn` 返回的瞬时建议（`rule_suggestions`/`enhanced_candidates`）只保留在当前 Neovim 会话、按项目隔离，界面只提示候选数量与面板入口，不持久化词形。
+发送后 `learn` 返回的瞬时建议（`rule_suggestions`/`enhanced_candidates`/`split_suggestions`）只保留在当前 Neovim 会话、按项目隔离，界面只提示候选数量与面板入口，不持久化词形；其中拆分候选在「学习中」页打开专用拆分预览，不走普通 `confirm add`。
 
 ## 建议展示与交互采纳（确认窗）
 
@@ -209,6 +231,9 @@ Neovim：
 :S2TMemory dictionary rollback --name N --scope S --expected-revision R [--to-version V] [--project-id ID]
 :S2TMemory dictionary delete --name N --scope S --expected-revision R [--project-id ID] （交互确认）
 :S2TMemory dictionary allow-export|revoke-export --name N --scope S --expected-revision R --target T [--project-id ID] [--version N]
+:S2TMemory split-preview --id ID [--text TEXT]  （或 --restore JSON）
+:S2TMemory split-apply --id ID --expected-revision N --preview-token T [--yes]
+:S2TMemory split-restore [--restore JSON]
 :S2TMemory stats
 :S2TMemory evaluate
 :S2TMemory observations list [--show-words]

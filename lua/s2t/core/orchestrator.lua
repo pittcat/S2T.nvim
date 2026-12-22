@@ -51,12 +51,15 @@ local function submit_memory_payload(payload)
           and #learned_res.enhanced_candidates or 0
         local rule_suggestions = type(learned_res.rule_suggestions) == "table"
           and #learned_res.rule_suggestions or 0
+        local split_suggestions = type(learned_res.split_suggestions) == "table"
+          and #learned_res.split_suggestions or 0
         log.info("Memory", "learn result", {
           mode = learned_res.mode,
           enhancement = learned_res.enhancement,
           candidates = learned_res.candidates,
           enhanced_candidates = enhanced,
           rule_suggestions = rule_suggestions,
+          split_suggestions = split_suggestions,
         })
         -- Keep transient suggestions in the current Neovim session only,
         -- isolated per project; never persist word forms.
@@ -86,6 +89,30 @@ local function submit_memory_payload(payload)
             }
           end
         end
+        local split_count = 0
+        for _, item in ipairs(type(learned_res.split_suggestions) == "table"
+          and learned_res.split_suggestions or {}) do
+          if type(item) == "table" and type(item.source) == "string" and item.source ~= ""
+            and type(item.target) == "string" and item.target ~= "" then
+            split_count = split_count + 1
+            remembered[#remembered + 1] = {
+              source = item.source,
+              target = item.target,
+              kind = "split_learn",
+              reason = item.reason,
+              split = {
+                rule_id = item.rule_id,
+                expected_revision = item.expected_revision,
+                candidate_rule_ids = item.candidate_rule_ids,
+                proposed_source = item.proposed_source,
+                rule_source = item.rule_source,
+                old_match_mode = item.old_match_mode,
+                proposed_match_mode = item.proposed_match_mode,
+                applicable = item.applicable,
+              },
+            }
+          end
+        end
         if #remembered > 0 then
           local ok_session, session_mod = pcall(require, "s2t.memory.session")
           if ok_session and type(session_mod.remember_candidates) == "function" then
@@ -93,8 +120,12 @@ local function submit_memory_payload(payload)
               type(payload) == "table" and payload.project_id or nil, remembered)
             if added > 0 then
               pcall(function()
-                require("s2t.ui.notify").info(string.format(
-                  "记忆：发现 %d 条候选建议（:S2TMemory 查看）", added))
+                local message = string.format("记忆：发现 %d 条候选建议（:S2TMemory 查看）", added)
+                if split_count > 0 then
+                  message = string.format(
+                    "记忆：发现 %d 条候选建议（含 %d 条首字母拆分项，:S2TMemory 查看）", added, split_count)
+                end
+                require("s2t.ui.notify").info(message)
               end)
             end
           end
@@ -1248,6 +1279,27 @@ local function build_analyze_candidates(res, snapshot, memory_session)
       }, edit)
     end
   end
+  -- Split-first-letter hints expand an existing confirmed rule; they carry no
+  -- database rule id in analyze and never save through confirm add.
+  for _, item in ipairs(type(res.split_suggestions) == "table" and res.split_suggestions or {}) do
+    if type(item) == "table" and type(item.source) == "string" and item.source ~= ""
+      and type(item.target) == "string" and item.target ~= "" then
+      local key = "split\0" .. item.source .. "\0" .. item.target
+      if not seen[key] then
+        seen[key] = true
+        candidates[#candidates + 1] = {
+          kind = "split_analyze",
+          source = item.source,
+          target = item.target,
+          reason = item.reason,
+          joined_source = item.joined_source,
+          proposed_source = item.proposed_source,
+          analysis_before = snapshot.before,
+          analysis_after = snapshot.after,
+        }
+      end
+    end
+  end
   return candidates
 end
 
@@ -1300,27 +1352,132 @@ local function do_open_confirm(ctx, text, opts)
     return true
   end
 
-  local function open_preview(payload)
-    if not ctx.memory or not payload or type(payload.candidates) ~= "table"
-      or #payload.candidates == 0 then
+  local function open_split_preview_window(split_candidates, sample_text, mem)
+    if #split_candidates == 0 then
       return
     end
-    if ctx.memory:is_discarded() or ctx.memory:is_submitted() then
+    local split_mod = require("s2t.ui.nui.memory_split_preview")
+    local handle
+    handle = split_mod.open({
+      cfg = memory_cfg,
+      db_generation = mem.db_generation,
+      candidates = split_candidates,
+      sample_text = sample_text,
+      on_close = function()
+        if ctx.preview_handle == handle then
+          ctx.preview_handle = nil
+        end
+      end,
+    })
+    ctx.preview_handle = handle
+  end
+
+  local function resolve_and_open_splits(raw_splits, sample_text, mem)
+    if #raw_splits == 0 then
       return
     end
-    if ctx.preview_handle and type(ctx.preview_handle.is_alive) == "function"
-      and ctx.preview_handle:is_alive() then
+    local needs_lookup = false
+    for _, item in ipairs(raw_splits) do
+      if not item.rule_id then
+        needs_lookup = true
+      end
+    end
+    local function finish(rules)
+      local resolved = {}
+      local function step(index)
+        if index > #raw_splits then
+          open_split_preview_window(resolved, sample_text, mem)
+          return
+        end
+        local item = raw_splits[index]
+        if type(item.rule_id) == "string" and item.rule_id ~= "" then
+          resolved[#resolved + 1] = {
+            rule_id = item.rule_id,
+            source = item.source,
+            target = item.target,
+            reason = item.reason,
+          }
+          step(index + 1)
+          return
+        end
+        local joined = type(item.joined_source) == "string" and item.joined_source:lower() or ""
+        local matched = {}
+        for _, rule in ipairs(rules or {}) do
+          if type(rule.source) == "string" and rule.source:lower() == joined
+            and rule.target == item.target and rule.state == "active" then
+            matched[#matched + 1] = rule
+          end
+        end
+        if #matched == 1 then
+          resolved[#resolved + 1] = {
+            rule_id = matched[1].id,
+            expected_revision = matched[1].revision,
+            source = item.source,
+            target = item.target,
+            reason = item.reason,
+          }
+          step(index + 1)
+        elseif #matched > 1 then
+          local choices = {}
+          for _, rule in ipairs(matched) do
+            choices[#choices + 1] = string.format("%s  %s (%s) rev=%s",
+              tostring(rule.id), tostring(rule.source), tostring(rule.match_mode), tostring(rule.revision))
+          end
+          choices[#choices + 1] = "跳过该条"
+          vim.ui.select(choices, {
+            prompt = string.format("拆分来源 %s 匹配到多条活动规则，请明确选择关联规则：", tostring(item.source)),
+          }, function(choice)
+            if type(choice) == "string" and choice ~= "跳过该条" then
+              local idx = nil
+              for i, label in ipairs(choices) do
+                if label == choice then idx = i break end
+              end
+              local picked = idx and matched[idx] or nil
+              if picked then
+                resolved[#resolved + 1] = {
+                  rule_id = picked.id,
+                  expected_revision = picked.revision,
+                  source = item.source,
+                  target = item.target,
+                  reason = item.reason,
+                }
+              end
+            end
+            step(index + 1)
+          end)
+        else
+          require("s2t.ui.notify").info(string.format(
+            "拆分建议 %s → %s 未匹配到活动规则，已跳过预览", tostring(item.joined_source), tostring(item.target)))
+          step(index + 1)
+        end
+      end
+      step(1)
+    end
+    if not needs_lookup then
+      finish(nil)
       return
     end
+    local client = require("s2t.memory.client")
+    client.memory(memory_cfg, { "list", "--state", "active" }, function(ok, err, res)
+      if not has_live_confirm() or ctx.memory:is_discarded() or ctx.memory:is_submitted() then
+        return
+      end
+      if not ok or type(res) ~= "table" then
+        require("s2t.ui.notify").warn("读取活动规则失败（"
+          .. tostring(err and err.code or "unknown_error") .. "），无法预览拆分建议")
+        return
+      end
+      finish(type(res.rules) == "table" and res.rules or {})
+    end)
+  end
+
+  local function open_regular_preview(regular_list, sample_text, mem)
     local preview_mod = require("s2t.ui.nui.memory_preview")
-    local mem = ctx.memory
-    local first = payload.candidates[1]
-    local sample_text = type(first) == "table" and first.analysis_before or mem.before or payload.text
     local handle
     handle = preview_mod.open({
       cfg = memory_cfg,
       db_generation = mem.db_generation,
-      candidates = payload.candidates,
+      candidates = regular_list,
       sample_text = sample_text,
       save_fn = function(candidate, request, cb)
         local pid = nil
@@ -1379,6 +1536,54 @@ local function do_open_confirm(ctx, text, opts)
       end,
     })
     ctx.preview_handle = handle
+  end
+
+  local function open_preview(payload)
+    if not ctx.memory or not payload or type(payload.candidates) ~= "table"
+      or #payload.candidates == 0 then
+      return
+    end
+    if ctx.memory:is_discarded() or ctx.memory:is_submitted() then
+      return
+    end
+    if ctx.preview_handle and type(ctx.preview_handle.is_alive) == "function"
+      and ctx.preview_handle:is_alive() then
+      return
+    end
+    local mem = ctx.memory
+    local split_list, regular_list = {}, {}
+    for _, item in ipairs(payload.candidates) do
+      if type(item) == "table" and item.kind == "split_analyze" then
+        split_list[#split_list + 1] = item
+      else
+        regular_list[#regular_list + 1] = item
+      end
+    end
+    local first = payload.candidates[1]
+    local sample_text = type(first) == "table" and first.analysis_before or mem.before or payload.text
+    if #split_list > 0 and #regular_list == 0 then
+      resolve_and_open_splits(split_list, sample_text, mem)
+      return
+    end
+    if #split_list > 0 and #regular_list > 0 then
+      vim.ui.select({
+        string.format("首字母拆分建议（%d 条，扩展已有规则）", #split_list),
+        string.format("普通手改规则（%d 条）", #regular_list),
+      }, { prompt = "选择要预览的候选类型：" }, function(choice)
+        if not has_live_confirm() then return end
+        if ctx.preview_handle and type(ctx.preview_handle.is_alive) == "function"
+          and ctx.preview_handle:is_alive() then
+          return
+        end
+        if type(choice) == "string" and choice:find("首字母拆分", 1, true) then
+          resolve_and_open_splits(split_list, sample_text, mem)
+        elseif type(choice) == "string" and choice:find("普通手改", 1, true) then
+          open_regular_preview(regular_list, sample_text, mem)
+        end
+      end)
+      return
+    end
+    open_regular_preview(regular_list, sample_text, mem)
   end
 
   local function run_analyze(current_text, version)

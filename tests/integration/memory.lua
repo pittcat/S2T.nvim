@@ -59,6 +59,11 @@ local function main_fake()
     fake.format_calls = {}
     fake.correct_cancelled = 0
     fake.correct_handler = nil
+    fake.learn_result = nil
+    fake.analyze_result = nil
+    fake.analyze_calls = {}
+    fake.split_rules = nil
+    fake.split_preview_applicable = true
   end
   function fake.init(cfg, cb)
     table.insert(fake.init_calls, vim.deepcopy(cfg))
@@ -104,6 +109,10 @@ local function main_fake()
     })
     if cb then
       vim.schedule(function()
+        if fake.learn_result then
+          cb(true, nil, vim.deepcopy(fake.learn_result))
+          return
+        end
         cb(true, nil, {
           v = 1,
           duplicate = false,
@@ -115,6 +124,19 @@ local function main_fake()
           feedback = { kept = 0, reverted = 0, competing = 0, unknown = 0 },
           skipped = {},
         })
+      end)
+    end
+    return { cancel = function() end }
+  end
+  function fake.analyze(cfg, payload, cb)
+    fake.analyze_calls = fake.analyze_calls or {}
+    table.insert(fake.analyze_calls, vim.deepcopy(payload))
+    if cb then
+      vim.schedule(function()
+        cb(true, nil, vim.deepcopy(fake.analyze_result or {
+          v = 1, mode = "suggest", enhancement = "available",
+          raw_changes = {}, decisions = {},
+        }))
       end)
     end
     return { cancel = function() end }
@@ -342,6 +364,52 @@ local function main_fake()
             ok = true,
             policy = { mode = "shadow", version = "dynamic-v2", updated_at = "2026-12-20T00:00:00Z" },
             demoted = 0,
+          })
+          return
+        elseif action == "list" and fake.split_rules and vim.tbl_contains(argv, "--state") then
+          cb(true, nil, { v = 1, ok = true, rules = vim.deepcopy(fake.split_rules) })
+          return
+        elseif action == "split-preview" then
+          local applicable = fake.split_preview_applicable ~= false
+          local is_restore = vim.tbl_contains(argv, "--restore")
+          cb(true, nil, {
+            v = 1, ok = true,
+            preview = {
+              rule_id = "r-split", operation = is_restore and "restore" or "expand",
+              db_generation = "g-test", expected_revision = 2,
+              baseline_rule = { source = "Cmax", target = "DemoTerm", match_mode = "exact" },
+              proposed_rule = { source = "C max", target = "DemoTerm", match_mode = "normalized" },
+              coverage_examples = { "C max", "c-max" },
+              not_covered_examples = { "C maximum" },
+              simulated = true, sample_text = "用 C max",
+              baseline = { text = "用 C max", applied = {}, diagnostics = {} },
+              proposed = { text = "用 DemoTerm", applied = {}, diagnostics = {} },
+              old_form_preserved = true, conflicts = {},
+              blockers = applicable and {} or { { code = "conflict", rule_id = "r-other" } },
+              applicable = applicable, preview_required = true,
+              preview_token = applicable and "stok-ui-3" or nil,
+            },
+          })
+          return
+        elseif action == "split-apply" then
+          local is_restore = vim.tbl_contains(argv, "--restore")
+          cb(true, nil, {
+            v = 1, ok = true,
+            rule = {
+              id = "r-split",
+              source = is_restore and "Cmax" or "C max",
+              target = "DemoTerm", state = "active", revision = 3,
+              match_mode = is_restore and "exact" or "normalized",
+            },
+            previous_source = is_restore and "C max" or "Cmax",
+            previous_match_mode = is_restore and "normalized" or "exact",
+            previous_revision = 2, db_generation = "g-test",
+            reverse = {
+              rule_id = "r-split", expected_revision = 3,
+              source = is_restore and "C max" or "Cmax",
+              match_mode = is_restore and "normalized" or "exact",
+              target = "DemoTerm",
+            },
           })
           return
         elseif action == "export-hotwords" then
@@ -1677,6 +1745,234 @@ local function main_fake()
     support.eq(#fake.memory_calls, 0, "project scope without project-id rejected locally")
     support.truthy(dict_err_output:find("project", 1, true) ~= nil, "project-id error explained")
 
+    -- Split-first-letter subcommands: local arg checks, formatting, restore JSON and apply confirm.
+    fake.reset()
+    fake.split_preview_applicable = true
+    reset_echo()
+    vim.cmd([[S2TMemory split-preview --id r-split --text "用 C max"]])
+    support.wait(function() return #fake.memory_calls == 1 end, 1000)
+    support.eq(fake.memory_calls[1].argv,
+      { "split-preview", "--id", "r-split", "--text", "用 C max" }, "split-preview argv forwarded")
+    local sp_out = wait_echo("stok-ui-3")
+    support.truthy(sp_out:find("C max", 1, true) ~= nil and sp_out:find("applicable=true", 1, true) ~= nil,
+      "split-preview output renders proposed source and applicability")
+
+    local restore_desc = {
+      rule_id = "r-split", expected_revision = 3, source = "Cmax",
+      match_mode = "exact", target = "Demo Term",
+    }
+    fake.memory_calls = {}
+    reset_echo()
+    vim.cmd("S2TMemory split-preview --restore '" .. vim.json.encode(restore_desc) .. "'")
+    support.wait(function() return #fake.memory_calls == 1 end, 1000)
+    support.eq(fake.memory_calls[1].argv[1], "split-preview", "restore preview action")
+    support.eq(fake.memory_calls[1].argv[2], "--restore", "restore flag forwarded")
+    support.eq(vim.json.decode(fake.memory_calls[1].argv[3]).target, "Demo Term",
+      "single-quoted --restore JSON with spaces survives split_command_args")
+
+    fake.memory_calls = {}
+    reset_echo()
+    vim.cmd("S2TMemory split-apply --id r-split --expected-revision 2")
+    support.eq(#fake.memory_calls, 0, "split-apply without --preview-token blocked locally")
+    support.truthy(wait_echo("--preview-token"):find("--preview-token", 1, true) ~= nil,
+      "missing preview-token explained")
+
+    reset_echo()
+    vim.cmd("S2TMemory split-apply --id r-split --expected-revision 2 --preview-token stok-ui-3")
+    support.eq(#fake.memory_calls, 0, "declined interactive split-apply confirmation writes nothing")
+    support.truthy(wait_echo("已取消"):find("已取消", 1, true) ~= nil, "cancel echoed")
+
+    fake.memory_calls = {}
+    reset_echo()
+    vim.cmd("S2TMemory split-apply --id r-split --expected-revision 2 --preview-token stok-ui-3 --db-generation g-test --yes")
+    support.wait(function() return #fake.memory_calls == 1 end, 1000)
+    support.truthy(not vim.tbl_contains(fake.memory_calls[1].argv, "--yes"), "--yes is local-only and stripped")
+    local sa_out = wait_echo("反向描述 JSON")
+    support.truthy(sa_out:find("拆分变更已提交", 1, true) ~= nil, "split-apply output renders applied transition")
+    local smod_for_cmd = require("s2t.memory.session")
+    support.truthy(smod_for_cmd.split_reverse_for_rule("r-split") ~= nil,
+      "CLI split-apply records reverse descriptor in session")
+
+    -- No-arg split-restore picks from session reverses; explicit --restore opens directly.
+    local split_mod_ui = require("s2t.ui.nui.memory_split_preview")
+    local orig_ui_open = split_mod_ui.open
+    local restore_opened = {}
+    split_mod_ui.open = function(opts)
+      local h = orig_ui_open(opts)
+      restore_opened[#restore_opened + 1] = h
+      return h
+    end
+    local saved_select = vim.ui.select
+    vim.ui.select = function(items, _, cb) cb(items[1]) end
+    reset_echo()
+    vim.cmd("S2TMemory split-restore")
+    vim.ui.select = saved_select
+    support.eq(#restore_opened, 1, "no-arg split-restore opens session reverse picker without arg error")
+    support.wait(function()
+      return restore_opened[1] and not restore_opened[1]:get_state().loading
+    end, 1000)
+    restore_opened[1]:close()
+
+    vim.cmd("S2TMemory split-restore --id r-split")
+    support.eq(#restore_opened, 1, "split-restore rejects --id locally")
+    smod_for_cmd.clear_session_candidates(nil)
+    reset_echo()
+    vim.cmd("S2TMemory split-restore")
+    support.truthy(wait_echo("本会话暂无暂存的拆分反向描述"):find("本会话暂无", 1, true) ~= nil,
+      "empty session reverse list explains manual --restore fallback")
+    split_mod_ui.open = orig_ui_open
+
+    -- Post-send learn split_suggestions are remembered as session split candidates
+    -- even though the CLI excludes those edits from ordinary learning votes.
+    support.configure({
+      memory = {
+        mode = "observe",
+        data_dir = support.root .. "/memory-split-learn",
+        timeout_ms = 800,
+        learn_timeout_ms = 800,
+      },
+      output = { cmux = { enabled = false, dispatch_timeout_ms = 300 } },
+    })
+    fake.reset()
+    fake.learn_result = {
+      v = 1, duplicate = false, stale_generation = false, stale_event = false,
+      candidates = 0, paused = 0, skipped = { split_linked_existing_rule = 2 },
+      split_suggestions = {
+        {
+          rule_id = "r-split", expected_revision = 2, candidate_rule_ids = { "r-split" },
+          source = "C max", proposed_source = "C max", rule_source = "Cmax", target = "DemoTerm",
+          old_match_mode = "exact", proposed_match_mode = "normalized",
+          reason = "confirmed_rule_split_match", applicable = true,
+          before_bytes = { 4, 9 }, after_bytes = { 4, 12 }, segment = 0,
+        },
+        {
+          candidate_rule_ids = { "r-a", "r-b" },
+          source = "C max", proposed_source = "", rule_source = "", target = "DemoTerm",
+          old_match_mode = "exact", proposed_match_mode = "normalized",
+          reason = "ambiguous_rule", applicable = false,
+          before_bytes = { 4, 9 }, after_bytes = { 4, 12 }, segment = 0,
+        },
+      },
+    }
+    local function switch_to_normal_window()
+      vim.cmd("tabnew")
+    end
+    local saved_split_snapshot = target_mod.snapshot
+    target_mod.snapshot = function() return nil end
+    switch_to_normal_window()
+    local smod = require("s2t.memory.session")
+    smod.clear_session_candidates(nil)
+    local _, split_learn_base = start_transcribe("用 C max")
+    support.wait(function() return #opened > split_learn_base end, 1500)
+    local learn_confirm = opened[#opened]
+    focus(learn_confirm.handle)
+    vim.api.nvim_buf_set_lines(learn_confirm.handle.bufnr, 0, -1, false, { "用 DemoTerm" })
+    keys("<CR>")
+    support.wait(function() return #fake.learn_calls == 1 end, 1500)
+    local learn_pid = fake.learn_calls[1].payload.project_id
+    support.wait(function()
+      local list = smod.session_candidates(learn_pid)
+      local count = 0
+      for _, item in ipairs(list) do
+        if item.kind == "split_learn" then count = count + 1 end
+      end
+      return count == 2
+    end, 1000)
+    local split_session_items = {}
+    for _, item in ipairs(smod.session_candidates(learn_pid)) do
+      if item.kind == "split_learn" then split_session_items[#split_session_items + 1] = item end
+    end
+    support.eq(#split_session_items, 2, "learn split_suggestions remembered in session store")
+    support.truthy(split_session_items[1].split.applicable == true
+      and split_session_items[1].split.rule_id == "r-split", "applicable split candidate keeps rule id")
+    support.truthy(split_session_items[2].split.applicable == false
+      and split_session_items[2].split.rule_id == nil
+      and #split_session_items[2].split.candidate_rule_ids == 2,
+      "ambiguous non-applicable split suggestion kept with candidate ids")
+    smod.clear_session_candidates(nil)
+    fake.learn_result = nil
+
+    -- In-confirm hand-edit analyze split_suggestions flow: gr routes to
+    -- split-preview/split-apply on the matched active rule, never confirm add.
+    support.configure({
+      memory = {
+        mode = "active",
+        data_dir = support.root .. "/memory-split-confirm",
+        timeout_ms = 800,
+        learn_timeout_ms = 800,
+      },
+      output = { cmux = { enabled = false, dispatch_timeout_ms = 300 } },
+    })
+    fake.reset()
+    fake.split_rules = {
+      { id = "r-split", source = "Cmax", target = "DemoTerm", state = "active",
+        revision = 2, match_mode = "exact" },
+    }
+    fake.analyze_result = {
+      v = 1, mode = "suggest", enhancement = "available",
+      raw_changes = { { from = "", to = " ", before_bytes = { 5, 5 }, after_bytes = { 5, 6 } } },
+      decisions = {
+        { kind = "skip", change_ids = { 0 }, from = "", to = " ", reason = "non_term_replacement" },
+      },
+      split_suggestions = {
+        {
+          source = "C max", target = "DemoTerm", joined_source = "Cmax",
+          proposed_source = "C max", reason = "split_first_letter",
+          before_bytes = { 4, 9 }, after_bytes = { 4, 12 }, decision_index = 0,
+        },
+      },
+    }
+    local split_mod = require("s2t.ui.nui.memory_split_preview")
+    local orig_split_open = split_mod.open
+    local confirm_split_handles = {}
+    split_mod.open = function(opts)
+      local h = orig_split_open(opts)
+      confirm_split_handles[#confirm_split_handles + 1] = h
+      return h
+    end
+    switch_to_normal_window()
+    local _, split_cf_base = start_transcribe("用 C max。")
+    support.wait(function() return #opened > split_cf_base end, 1500)
+    local cf_handle = opened[#opened].handle
+    focus(cf_handle)
+    vim.api.nvim_buf_set_lines(cf_handle.bufnr, 0, -1, false, { "用 DemoTerm。" })
+    support.wait(function()
+      local ctrl = cf_handle:get_controller()
+      for _, item in ipairs(ctrl:get_candidates()) do
+        if item.kind == "split_analyze" then return true end
+      end
+      return false
+    end, 2000)
+    local confirm_before_split = #fake.confirm_calls
+    cf_handle:get_controller():request_preview()
+    support.wait(function()
+      return #confirm_split_handles == 1 and confirm_split_handles[1] ~= nil
+        and not confirm_split_handles[1]:get_state().loading
+        and confirm_split_handles[1]:get_state().preview ~= nil
+    end, 1500)
+    local cf_split_preview = assert(confirm_split_handles[1], "split preview window opened from gr")
+    support.eq(cf_split_preview:get_state().preview.rule_id, "r-split",
+      "gr resolved joined_source to active rule id")
+    cf_split_preview:save()
+    support.wait(function()
+      for _, call in ipairs(fake.memory_calls) do
+        if call.argv[1] == "split-apply" then return true end
+      end
+      return false
+    end, 1500)
+    local split_apply_call = nil
+    for _, call in ipairs(fake.memory_calls) do
+      if call.argv[1] == "split-apply" then split_apply_call = call end
+    end
+    support.truthy(split_apply_call ~= nil and vim.tbl_contains(split_apply_call.argv, "r-split")
+      and vim.tbl_contains(split_apply_call.argv, "stok-ui-3"),
+      "gr split preview save submits split-apply with preview token")
+    support.eq(#fake.confirm_calls, confirm_before_split,
+      "split candidate never falls back to confirm add/approve")
+    smod.clear_session_candidates(nil)
+    split_mod.open = orig_split_open
+    target_mod.snapshot = saved_split_snapshot
+
     provider.select_provider_interactive = saved_provider.select_provider_interactive
     provider.get_default_provider = saved_provider.get_default_provider
     provider.set_default_provider = saved_provider.set_default_provider
@@ -2311,6 +2607,100 @@ local function main_real_cli()
   support.truthy(dict_rule_suggestion ~= nil, "real dictionary preview suggests alias rule")
   support.truthy(type(dict_rule_suggestion.recommended_match_mode) == "string",
     "real dictionary rule suggestion carries mode")
+
+  -- ASR first-letter split expansion / confirmation / restore roundtrip on real CLI.
+  local ok_cadd, err_cadd, cadd = await(function(cb)
+    client.memory(cfg, {
+      "add", "--source", "Cmax", "--target", "DemoTerm", "--state", "active",
+    }, cb)
+  end)
+  support.truthy(ok_cadd, "real add Cmax rule succeeded: " .. tostring(err_cadd and err_cadd.code))
+  local split_rule_id = cadd.rule.id
+
+  local ok_sa, err_sa, sa = await(function(cb)
+    client.analyze(cfg, {
+      before = "用 C max。", after = "用 DemoTerm。", applied = {},
+    }, cb)
+  end)
+  support.truthy(ok_sa, "real split analyze succeeded: " .. tostring(err_sa and err_sa.code))
+  support.truthy(type(sa.split_suggestions) == "table" and #sa.split_suggestions >= 1,
+    "real analyze returns split_suggestions for C max -> DemoTerm")
+  support.eq(sa.split_suggestions[1].joined_source, "Cmax", "real analyze joined_source")
+
+  local now_rfc = os.date("!%Y-%m-%dT%H:%M:%SZ")
+  local ok_sl, err_sl, sl = await(function(cb)
+    client.learn(cfg, {
+      v = 1, event_id = "evt-split-real-1", utterance_id = "utt-split-real-1",
+      created_at = now_rfc, db_generation = generation,
+      segments = { { stage = "asr", before = "用 C max。", after = "用 DemoTerm。", applied = {} } },
+    }, cb)
+  end)
+  support.truthy(ok_sl, "real split learn succeeded: " .. tostring(err_sl and err_sl.code))
+  support.truthy(type(sl.split_suggestions) == "table", "real learn returns split_suggestions")
+  local linked_learn_split = nil
+  for _, item in ipairs(sl.split_suggestions or {}) do
+    if item.rule_id == split_rule_id then linked_learn_split = item end
+  end
+  support.truthy(linked_learn_split and linked_learn_split.applicable == true
+    and type(linked_learn_split.expected_revision) == "number",
+    "learn links confirmed Cmax rule with expected_revision and applicable=true")
+
+  local ok_sp, err_sp, sp = await(function(cb)
+    client.memory(cfg, { "split-preview", "--id", split_rule_id, "--text", "用 C max" }, cb)
+  end)
+  support.truthy(ok_sp, "real split-preview succeeded: " .. tostring(err_sp and err_sp.code))
+  support.eq(sp.preview.applicable, true, "real split-preview applicable")
+  support.eq(sp.preview.proposed_rule.source, "C max", "real split-preview proposed source")
+  support.eq(sp.preview.proposed_rule.match_mode, "normalized", "real split-preview proposed mode")
+
+  local ok_no_tok, err_no_tok = await(function(cb)
+    client.memory(cfg, {
+      "split-apply", "--id", split_rule_id,
+      "--expected-revision", tostring(sp.preview.expected_revision),
+    }, cb)
+  end)
+  support.eq(ok_no_tok, false, "real split-apply without token rejected")
+  support.eq(err_no_tok and err_no_tok.code, "preview_required", "real missing token error code")
+
+  local ok_apply, err_apply, applied_split = await(function(cb)
+    client.memory(cfg, {
+      "split-apply", "--id", split_rule_id,
+      "--expected-revision", tostring(sp.preview.expected_revision),
+      "--preview-token", sp.preview.preview_token,
+      "--db-generation", sp.preview.db_generation,
+    }, cb)
+  end)
+  support.truthy(ok_apply, "real split-apply succeeded: " .. tostring(err_apply and err_apply.code))
+  support.eq(applied_split.rule.source, "C max", "split-apply expands rule source")
+  support.eq(applied_split.rule.match_mode, "normalized", "split-apply switches rule to normalized")
+  support.truthy(type(applied_split.reverse) == "table", "split-apply returns reverse descriptor")
+
+  local ok_exp_correct, err_exp_correct, exp_corrected = await(function(cb)
+    client.correct(cfg, { text = "用 C Max 测试", observe = false }, cb)
+  end)
+  support.truthy(ok_exp_correct, "post-split correct succeeded: " .. tostring(err_exp_correct and err_exp_correct.code))
+  support.truthy(exp_corrected.text:find("DemoTerm", 1, true) ~= nil,
+    "expanded normalized rule corrects split variant")
+
+  local desc_json = vim.json.encode(applied_split.reverse)
+  local ok_rp, err_rp, rp = await(function(cb)
+    client.memory(cfg, { "split-preview", "--restore", desc_json }, cb)
+  end)
+  support.truthy(ok_rp, "real restore split-preview succeeded: " .. tostring(err_rp and err_rp.code))
+  support.eq(rp.preview.operation, "restore", "restore preview operation")
+  support.eq(rp.preview.proposed_rule.source, "Cmax", "restore preview restores original source")
+
+  local ok_rapply, err_rapply, rapply = await(function(cb)
+    client.memory(cfg, {
+      "split-apply", "--restore", desc_json,
+      "--preview-token", rp.preview.preview_token,
+    }, cb)
+  end)
+  support.truthy(ok_rapply, "real restore split-apply succeeded: " .. tostring(err_rapply and err_rapply.code))
+  support.eq(rapply.rule.source, "Cmax", "restore returns original joined source")
+  support.eq(rapply.rule.match_mode, "exact", "restore returns original match mode")
+  support.truthy(rapply.rule.revision > applied_split.rule.revision,
+    "restore advances revision instead of rewinding")
 
   print("PASS memory real CLI")
 end

@@ -12,6 +12,33 @@ local function await(fn, timeout)
   return ok, err, response
 end
 
+local function make_split_preview(overrides)
+  local preview = {
+    rule_id = "r-split",
+    operation = "expand",
+    db_generation = "g-split",
+    expected_revision = 2,
+    baseline_rule = { source = "Cmax", target = "DemoTerm", match_mode = "exact" },
+    proposed_rule = { source = "C max", target = "DemoTerm", match_mode = "normalized" },
+    coverage_examples = { "C max", "c-max" },
+    not_covered_examples = { "C maximum" },
+    simulated = false,
+    sample_text = "用 C max",
+    baseline = { text = "用 C max", applied = {}, diagnostics = {} },
+    proposed = { text = "用 DemoTerm", applied = {}, diagnostics = {} },
+    old_form_preserved = true,
+    conflicts = {},
+    blockers = {},
+    applicable = true,
+    preview_required = true,
+    preview_token = "stok-split-2",
+  }
+  for k, v in pairs(overrides or {}) do
+    preview[k] = v
+  end
+  return { v = 1, ok = true, preview = preview }
+end
+
 local function main()
   support.configure({ memory = { mode = "off" } })
   local cfg = require("s2t.config").get()
@@ -548,6 +575,118 @@ local function main()
                 segment = 0,
               },
             },
+          }),
+          stderr = "",
+        })
+      end)
+    elseif mode == "learn_split_ok" or mode == "learn_split_invalid" then
+      local splits
+      if mode == "learn_split_ok" then
+        splits = {
+          {
+            rule_id = "r-split", expected_revision = 2,
+            candidate_rule_ids = { "r-split" },
+            source = "C max", proposed_source = "C max", rule_source = "Cmax",
+            target = "DemoTerm", old_match_mode = "exact", proposed_match_mode = "normalized",
+            reason = "confirmed_rule_split_match", applicable = true,
+            before_bytes = { 4, 9 }, after_bytes = { 4, 12 }, segment = 0,
+          },
+          {
+            candidate_rule_ids = { "r-a", "r-b" },
+            source = "C max", proposed_source = "", rule_source = "",
+            target = "DemoTerm", old_match_mode = "exact", proposed_match_mode = "normalized",
+            reason = "ambiguous_rule", applicable = false,
+            before_bytes = { 4, 9 }, after_bytes = { 4, 12 }, segment = 0,
+          },
+        }
+      else
+        splits = {
+          {
+            candidate_rule_ids = { "r-split" },
+            source = "C max", proposed_source = "C max", rule_source = "Cmax",
+            target = "DemoTerm", old_match_mode = "exact", proposed_match_mode = "normalized",
+            reason = "confirmed_rule_split_match", applicable = true,
+            before_bytes = { 4, 9 }, after_bytes = { 4, 12 }, segment = 0,
+          },
+        }
+      end
+      vim.schedule(function()
+        on_exit({
+          code = 0,
+          stdout = vim.json.encode({
+            v = 1, duplicate = false, stale_generation = false, stale_event = false,
+            candidates = 0, paused = 0, skipped = { split_linked_existing_rule = 1 },
+            split_suggestions = splits,
+          }),
+          stderr = "",
+        })
+      end)
+    elseif mode == "analyze_split_ok" or mode == "analyze_split_invalid" then
+      local item = {
+        source = "C max", target = "DemoTerm", joined_source = "Cmax",
+        proposed_source = "C max", reason = "split_first_letter",
+        before_bytes = { 4, 9 }, after_bytes = { 4, 12 }, decision_index = 0,
+      }
+      if mode == "analyze_split_invalid" then
+        item.joined_source = ""
+      end
+      vim.schedule(function()
+        on_exit({
+          code = 0,
+          stdout = vim.json.encode({
+            v = 1, mode = "suggest", enhancement = "available",
+            raw_changes = { { from = "", to = " ", before_bytes = { 5, 5 }, after_bytes = { 5, 6 } } },
+            decisions = {
+              { kind = "skip", change_ids = { 0 }, from = "", to = " ",
+                reason = "non_term_replacement" },
+            },
+            split_suggestions = { item },
+          }),
+          stderr = "",
+        })
+      end)
+    elseif mode == "split_preview_ok" then
+      vim.schedule(function()
+        on_exit({ code = 0, stdout = vim.json.encode(make_split_preview()), stderr = "" })
+      end)
+    elseif mode == "split_preview_blocked" then
+      vim.schedule(function()
+        on_exit({ code = 0, stdout = vim.json.encode(make_split_preview({
+          applicable = false,
+          preview_token = vim.NIL,
+          blockers = { { code = "conflict", rule_id = "r-other", existing_target = "Other" } },
+        })), stderr = "" })
+      end)
+    elseif mode == "split_preview_invalid" then
+      local body = make_split_preview({ applicable = true })
+      body.preview.preview_token = nil
+      vim.schedule(function()
+        on_exit({ code = 0, stdout = vim.json.encode(body), stderr = "" })
+      end)
+    elseif mode == "split_preview_bad_op" then
+      vim.schedule(function()
+        on_exit({ code = 0, stdout = vim.json.encode(make_split_preview({
+          operation = "bogus",
+        })), stderr = "" })
+      end)
+    elseif mode == "split_apply_ok" or mode == "split_apply_invalid" then
+      local descriptor = {
+        rule_id = "r-split", expected_revision = 3, source = "Cmax",
+        match_mode = "exact", target = "DemoTerm",
+      }
+      if mode == "split_apply_invalid" then
+        descriptor.expected_revision = 0
+      end
+      vim.schedule(function()
+        on_exit({
+          code = 0,
+          stdout = vim.json.encode({
+            v = 1, ok = true,
+            rule = { id = "r-split", source = "C max", target = "DemoTerm",
+              state = "active", revision = 3, match_mode = "normalized" },
+            previous_source = "Cmax", previous_match_mode = "exact",
+            previous_revision = 2, db_generation = "g-split",
+            reverse = descriptor,
           }),
           stderr = "",
         })
@@ -1115,6 +1254,115 @@ local function main()
   end)
   support.eq(ok, false, "malformed dictionary rule_suggestion rejected")
   support.eq(err.code, "invalid_response", "bad dictionary rule suggestion code")
+
+  mode = "learn_split_ok"
+  ok, err, res = await(function(cb)
+    client.learn(fake_cfg, { v = 1 }, cb)
+  end)
+  support.eq(ok, true, "learn split_suggestions with ambiguous entry accepted")
+  support.eq(#res.split_suggestions, 2, "two learn split suggestions parsed")
+  support.eq(res.split_suggestions[1].rule_id, "r-split", "linked split rule_id parsed")
+  support.eq(res.split_suggestions[2].rule_id, nil, "ambiguous split rule_id omitted")
+  support.eq(res.split_suggestions[2].proposed_source, "", "ambiguous empty proposed_source allowed")
+
+  mode = "learn_split_invalid"
+  ok, err = await(function(cb)
+    client.learn(fake_cfg, { v = 1 }, cb)
+  end)
+  support.eq(ok, false, "applicable split suggestion without rule_id rejected")
+  support.eq(err.code, "invalid_response", "bad learn split code")
+
+  mode = "analyze_split_ok"
+  ok, err, res = await(function(cb)
+    client.analyze(fake_cfg, { before = "用 C max。", after = "用 DemoTerm。", applied = {} }, cb)
+  end)
+  support.eq(ok, true, "analyze split_suggestions accepted")
+  support.eq(res.split_suggestions[1].joined_source, "Cmax", "analyze joined_source parsed")
+
+  mode = "analyze_split_invalid"
+  ok, err = await(function(cb)
+    client.analyze(fake_cfg, { before = "用 C max。", after = "用 DemoTerm。", applied = {} }, cb)
+  end)
+  support.eq(ok, false, "analyze split suggestion with empty joined_source rejected")
+  support.eq(err.code, "invalid_response", "bad analyze split code")
+
+  mode = "split_preview_ok"
+  ok, err, res = await(function(cb)
+    client.memory(fake_cfg, { "split-preview", "--id", "r-split" }, cb)
+  end)
+  support.eq(ok, true, "split-preview response accepted")
+  support.eq(res.preview.proposed_rule.source, "C max", "split-preview proposed source parsed")
+
+  mode = "split_preview_blocked"
+  ok, err, res = await(function(cb)
+    client.memory(fake_cfg, { "split-preview", "--id", "r-split" }, cb)
+  end)
+  support.eq(ok, true, "applicable=false split-preview with blockers accepted")
+  support.eq(res.preview.applicable, false, "blocked preview applicable false")
+  support.eq(res.preview.blockers[1].code, "conflict", "blocker code parsed")
+
+  mode = "split_preview_invalid"
+  ok, err = await(function(cb)
+    client.memory(fake_cfg, { "split-preview", "--id", "r-split" }, cb)
+  end)
+  support.eq(ok, false, "applicable split-preview without token rejected")
+  support.eq(err.code, "invalid_response", "missing split token code")
+
+  mode = "split_preview_bad_op"
+  ok, err = await(function(cb)
+    client.memory(fake_cfg, { "split-preview", "--id", "r-split" }, cb)
+  end)
+  support.eq(ok, false, "unknown split operation rejected")
+
+  mode = "split_apply_ok"
+  ok, err, res = await(function(cb)
+    client.memory(fake_cfg, { "split-apply", "--id", "r-split", "--expected-revision", "2",
+      "--preview-token", "stok-split-2" }, cb)
+  end)
+  support.eq(ok, true, "split-apply response accepted")
+  support.eq(res.reverse.source, "Cmax", "split-apply reverse descriptor parsed")
+
+  mode = "split_apply_invalid"
+  ok, err = await(function(cb)
+    client.memory(fake_cfg, { "split-apply", "--id", "r-split", "--expected-revision", "2",
+      "--preview-token", "stok-split-2" }, cb)
+  end)
+  support.eq(ok, false, "split-apply with invalid reverse revision rejected")
+
+  support.truthy(client.valid_split_descriptor({
+    rule_id = "r-split", expected_revision = 3, source = "Cmax",
+    match_mode = "exact", target = "DemoTerm",
+  }), "valid split descriptor helper accepts canonical descriptor")
+  support.eq(client.valid_split_descriptor({
+    rule_id = "r-split", expected_revision = 3, source = "",
+    match_mode = "exact", target = "DemoTerm",
+  }), false, "valid split descriptor rejects empty source")
+
+  -- Session transient split candidates and in-memory reverse descriptors.
+  local smod = require("s2t.memory.session")
+  smod.clear_session_candidates(nil)
+  local added = smod.remember_candidates("prj-split-unit", {
+    { source = "C max", target = "DemoTerm", kind = "suggestion", reason = "term_like" },
+    { source = "C max", target = "DemoTerm", kind = "split_learn", reason = "confirmed_rule_split_match",
+      split = { rule_id = "r-split", expected_revision = 2, candidate_rule_ids = { "r-split" },
+        proposed_source = "C max", rule_source = "Cmax", applicable = true } },
+    { source = "C max", target = "DemoTerm", kind = "split_learn", reason = "confirmed_rule_split_match",
+      split = { rule_id = "r-split", proposed_source = "C max", applicable = true } },
+  })
+  support.eq(added, 2, "split candidate does not collide with ordinary candidate; duplicate split deduped")
+  local session_items = smod.session_candidates("prj-split-unit")
+  support.eq(session_items[2].split.rule_id, "r-split", "session split metadata kept")
+  support.truthy(smod.remember_split_reverse({
+    rule_id = "r-split", expected_revision = 3, source = "Cmax",
+    match_mode = "exact", target = "DemoTerm",
+  }), "remember split reverse")
+  support.eq(smod.split_reverse_for_rule("r-split").expected_revision, 3, "reverse descriptor retrievable by rule")
+  support.eq(#smod.list_split_reverses(), 1, "reverse list contains one entry")
+  support.eq(smod.remove_split_candidates_for_rule("r-split"), 1, "stale split candidates removed by rule id")
+  support.eq(#smod.session_candidates("prj-split-unit"), 1, "ordinary candidate untouched")
+  smod.clear_session_candidates(nil)
+  support.eq(#smod.list_split_reverses(), 0, "clear session also clears in-memory reverses")
+  smod.clear_session_candidates("prj-split-unit")
 
   vim.system = original_system
 

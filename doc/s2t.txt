@@ -36,9 +36,16 @@ COMMANDS                                                     *s2t-commands*
                                                         *:S2TMemory*
 :S2TMemory            Open the memory review panel (tabs: pending, active,
                       learning, conflicts, stats). With arguments, run the
-                      existing memory subcommands unchanged; `:S2TMemory help`
-                      shows subcommand help. The panel does not initialize the
-                      database by itself.
+                      memory subcommands; `:S2TMemory help` shows subcommand help.
+                      The panel does not initialize the database by itself.
+                      Per-rule ASR split expansion: `:S2TMemory split-preview`,
+                      `split-apply` (requires preview token and confirmation),
+                      and `split-restore` (in-session reverse descriptors). In the
+                      panel, `x` on an active rule previews split expansion and
+                      `u` previews restore of the last in-session split change;
+                      Enter on learning-tab split candidates previews them.
+                      Split preview windows only apply when applicable with a
+                      fresh token and never force conflicts.
 
                                                         *:S2TConfig*
 :S2TConfig            Open credentials.json for editing.

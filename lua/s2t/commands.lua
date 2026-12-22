@@ -120,7 +120,7 @@ local function split_command_args(raw)
     if escaped then
       table.insert(current, ch)
       escaped = false
-    elseif ch == "\\" then
+    elseif ch == "\\" and quote ~= "'" then
       escaped = true
     elseif quote then
       if ch == quote then
@@ -391,6 +391,86 @@ local function format_mode_apply_result(res)
   return lines
 end
 
+local function format_split_preview_result(res)
+  local preview = type(res.preview) == "table" and res.preview or {}
+  local base = type(preview.baseline_rule) == "table" and preview.baseline_rule or {}
+  local prop = type(preview.proposed_rule) == "table" and preview.proposed_rule or {}
+  local lines = {
+    string.format("S2T memory 拆分预览（%s）：规则=%s rev=%s applicable=%s",
+      clean_value(preview.operation), clean_value(preview.rule_id),
+      clean_value(preview.expected_revision), tostring(preview.applicable)),
+    string.format("规则变更：%s (%s) -> %s (%s) 目标=%s%s",
+      clean_value(base.source), clean_value(base.match_mode),
+      clean_value(prop.source), clean_value(prop.match_mode), clean_value(prop.target),
+      preview.old_form_preserved and base.source ~= prop.source and "（原连写仍保留覆盖）" or ""),
+  }
+  local covered = format_list_values(preview.coverage_examples, 5)
+  lines[#lines + 1] = "会替换：" .. (covered ~= "" and covered or "—")
+  local not_covered = format_list_values(preview.not_covered_examples, 4)
+  lines[#lines + 1] = "未覆盖：" .. (not_covered ~= "" and not_covered or "—")
+  local blockers = type(preview.blockers) == "table" and preview.blockers or {}
+  if #blockers == 0 then
+    lines[#lines + 1] = "阻碍：无"
+  else
+    lines[#lines + 1] = string.format("阻碍（%d 项，applicable=false 不可提交）：", #blockers)
+    for i = 1, math.min(#blockers, 12) do
+      local b = blockers[i]
+      lines[#lines + 1] = string.format("  - code=%s rule=%s 已有目标=%s",
+        clean_value(b.code), clean_value(b.rule_id) ~= "" and clean_value(b.rule_id) or "-",
+        clean_value(b.existing_target) ~= "" and clean_value(b.existing_target) or "-")
+    end
+    if #blockers > 12 then
+      lines[#lines + 1] = string.format("  ... 其余 %d 项阻碍省略", #blockers - 12)
+    end
+  end
+  local conflicts = format_conflicts(preview.conflicts, 6)
+  if conflicts ~= "" then
+    lines[#lines + 1] = "冲突（拆分不支持强制覆盖）：" .. conflicts
+  end
+  local base_hits = type(preview.baseline) == "table" and type(preview.baseline.applied) == "table"
+    and #preview.baseline.applied or 0
+  local prop_hits = type(preview.proposed) == "table" and type(preview.proposed.applied) == "table"
+    and #preview.proposed.applied or 0
+  lines[#lines + 1] = string.format("样本（%s）：当前命中=%d 拟变更后命中=%d",
+    preview.simulated and "示例文本" or "样本文本", base_hits, prop_hits)
+  if preview.applicable and type(preview.preview_token) == "string" and preview.preview_token ~= "" then
+    lines[#lines + 1] = "预览令牌：" .. clean_value(preview.preview_token)
+    if preview.operation == "restore" then
+      lines[#lines + 1] = "应用：:S2TMemory split-restore 选择本会话反向描述，或用 --restore JSON 执行 split-apply"
+    else
+      lines[#lines + 1] = string.format(
+        "应用：:S2TMemory split-apply --id %s --expected-revision %s --preview-token %s",
+        clean_value(preview.rule_id), clean_value(preview.expected_revision), clean_value(preview.preview_token))
+    end
+  else
+    lines[#lines + 1] = "不可提交（applicable=false 或未发令牌）；取消预览零写入。"
+  end
+  return lines
+end
+
+local function format_split_apply_result(res)
+  local rule = type(res.rule) == "table" and res.rule or {}
+  local reverse_json = ""
+  if type(res.reverse) == "table" then
+    local ok, encoded = pcall(vim.json.encode, res.reverse)
+    if ok then reverse_json = encoded end
+  end
+  local lines = {
+    string.format("S2T memory 拆分变更已提交：%s (%s) rev=%s -> %s (%s) rev=%s",
+      clean_value(res.previous_source), clean_value(res.previous_match_mode),
+      clean_value(res.previous_revision), clean_value(rule.source),
+      clean_value(rule.match_mode), clean_value(rule.revision)),
+    string.format("规则=%s 目标=%s 代次=%s",
+      clean_value(rule.id), clean_value(rule.target), clean_value(res.db_generation)),
+  }
+  if reverse_json ~= "" then
+    lines[#lines + 1] = "反向描述 JSON（用于恢复，请妥善保存）：" .. reverse_json
+    lines[#lines + 1] = "恢复预览：:S2TMemory split-preview --restore '<JSON>'"
+    lines[#lines + 1] = "交互恢复：:S2TMemory split-restore（或已生效页选中规则按 u，本会话内可用）"
+  end
+  return lines
+end
+
 local function format_feedback(feedback)
   if type(feedback) ~= "table" then
     return "-"
@@ -463,6 +543,12 @@ local function format_memory_result(action, argv, res)
   end
   if action == "mode-apply" then
     return format_mode_apply_result(res)
+  end
+  if action == "split-preview" then
+    return format_split_preview_result(res)
+  end
+  if action == "split-apply" then
+    return format_split_apply_result(res)
   end
   if action == "export" then
     return { string.format("S2T memory 已导出 %s 条规则到 %s",
@@ -1025,6 +1111,178 @@ local function format_dictionary_result(parsed, res)
   return { table.concat(parts, " ") }
 end
 
+local function parse_split_common(argv, allow_apply_flags)
+  local opts = { cli = { argv[1] } }
+  local i = 2
+  while i <= #argv do
+    local token = argv[i]
+    if allow_apply_flags and token == "--yes" then
+      opts.yes = true
+      i = i + 1
+    elseif token == "--id" or token == "--restore" or token == "--text"
+      or (allow_apply_flags and (token == "--expected-revision" or token == "--preview-token"
+        or token == "--db-generation")) then
+      local value = argv[i + 1]
+      if value == nil or value == "" or value:sub(1, 2) == "--" then
+        return nil, token .. " 需要非空参数值"
+      end
+      if token == "--id" then
+        opts.id = value
+      elseif token == "--restore" then
+        local ok, decoded = pcall(vim.json.decode, value)
+        if not ok or type(decoded) ~= "table" then
+          return nil, "--restore 需要合法的 SplitDescriptor JSON"
+        end
+        local ok_client, client = pcall(require, "s2t.memory.client")
+        local valid_desc = false
+        if ok_client and type(client.valid_split_descriptor) == "function" then
+          valid_desc = client.valid_split_descriptor(decoded)
+        else
+          valid_desc = type(decoded.rule_id) == "string" and decoded.rule_id ~= ""
+            and type(decoded.expected_revision) == "number" and decoded.expected_revision >= 1
+            and type(decoded.source) == "string" and decoded.source ~= ""
+            and type(decoded.match_mode) == "string"
+            and type(decoded.target) == "string" and decoded.target ~= ""
+        end
+        if not valid_desc then
+          return nil, "--restore JSON 缺少合法字段（rule_id/expected_revision/source/match_mode/target）"
+        end
+        opts.restore = decoded
+      elseif token == "--text" then
+        opts.text = value
+      elseif token == "--expected-revision" then
+        if not value:match("^%d+$") or tonumber(value) < 1 then
+          return nil, "--expected-revision 必须是 >=1 的整数"
+        end
+        opts.expected_revision = tonumber(value)
+      elseif token == "--preview-token" then
+        opts.preview_token = value
+      elseif token == "--db-generation" then
+        opts.db_generation = value
+      end
+      i = i + 2
+    else
+      return nil, "不支持的参数：" .. tostring(token)
+    end
+  end
+  if opts.id and opts.restore then
+    return nil, "--id 与 --restore 互斥，不能同时传入"
+  end
+  if not opts.id and not opts.restore then
+    return nil, "必须提供 --id 或 --restore"
+  end
+  return opts
+end
+
+local function parse_split_preview_args(argv)
+  local opts, err = parse_split_common(argv, false)
+  if not opts then return nil, err end
+  local cli = { "split-preview" }
+  if opts.id then
+    cli[#cli + 1] = "--id"
+    cli[#cli + 1] = opts.id
+  else
+    cli[#cli + 1] = "--restore"
+    cli[#cli + 1] = vim.json.encode(opts.restore)
+  end
+  if opts.text then
+    cli[#cli + 1] = "--text"
+    cli[#cli + 1] = opts.text
+  end
+  opts.cli = cli
+  return opts
+end
+
+local function parse_split_apply_args(argv)
+  local opts, err = parse_split_common(argv, true)
+  if not opts then return nil, err end
+  if opts.restore and opts.expected_revision
+    and opts.expected_revision ~= opts.restore.expected_revision then
+    return nil, "--expected-revision 与 --restore 描述符中的版本不一致"
+  end
+  if opts.id and not opts.expected_revision then
+    return nil, "正向 split-apply 必须提供 --expected-revision"
+  end
+  if not opts.preview_token then
+    return nil, "缺少 --preview-token（需先执行只读 split-preview 并确认）"
+  end
+  local cli = { "split-apply" }
+  if opts.id then
+    cli[#cli + 1] = "--id"
+    cli[#cli + 1] = opts.id
+  else
+    cli[#cli + 1] = "--restore"
+    cli[#cli + 1] = vim.json.encode(opts.restore)
+  end
+  if opts.expected_revision then
+    cli[#cli + 1] = "--expected-revision"
+    cli[#cli + 1] = tostring(opts.expected_revision)
+  end
+  cli[#cli + 1] = "--preview-token"
+  cli[#cli + 1] = opts.preview_token
+  if opts.db_generation then
+    cli[#cli + 1] = "--db-generation"
+    cli[#cli + 1] = opts.db_generation
+  end
+  opts.cli = cli
+  local target_label = opts.id or opts.restore.rule_id
+  opts.summary = string.format("确认提交规则 %s 的拆分变更（%s）？模式按预览固定，不支持强制冲突覆盖，立即生效。",
+    target_label, opts.restore and "restore 恢复" or "expand 扩展")
+  return opts
+end
+
+local function run_split_restore_ui(argv)
+  local parsed_opts = nil
+  if #argv > 1 then
+    local opts, err = parse_split_preview_args(
+      vim.list_extend({ "split-preview" }, vim.list_slice(argv, 2)))
+    if not opts then
+      echo_visible("S2T memory 失败：invalid_request — " .. sanitize_line(err))
+      return
+    end
+    if opts.id then
+      echo_visible("S2T memory 失败：split-restore 只接受 --restore 或不带参数从本会话选择，不接受 --id")
+      return
+    end
+    parsed_opts = opts
+  end
+  local ok_mod, split_mod = pcall(require, "s2t.ui.nui.memory_split_preview")
+  if not ok_mod or type(split_mod.open) ~= "function" then
+    echo_visible("S2T memory 失败：拆分预览窗口不可用")
+    return
+  end
+  if parsed_opts and parsed_opts.restore then
+    split_mod.open({ restore = parsed_opts.restore, sample_text = parsed_opts.text })
+    return
+  end
+  local ok_session, session_mod = pcall(require, "s2t.memory.session")
+  local reverses = ok_session and type(session_mod.list_split_reverses) == "function"
+    and session_mod.list_split_reverses() or {}
+  if #reverses == 0 then
+    echo_visible({
+      "本会话暂无暂存的拆分反向描述。",
+      "可手动传入：:S2TMemory split-restore --restore '<split-apply 输出的反向描述 JSON>'",
+    })
+    return
+  end
+  local labels, descriptors = {}, {}
+  for _, item in ipairs(reverses) do
+    labels[#labels + 1] = string.format("%s  %s (%s) → %s  预期 rev=%s",
+      tostring(item.rule_id), tostring(item.source), tostring(item.match_mode),
+      tostring(item.target), tostring(item.expected_revision))
+    descriptors[#labels] = item
+  end
+  vim.ui.select(labels, { prompt = "选择要恢复（反向预览）的拆分操作：" }, function(choice)
+    if type(choice) ~= "string" then return end
+    for i, label in ipairs(labels) do
+      if label == choice then
+        split_mod.open({ restore = descriptors[i] })
+        return
+      end
+    end
+  end)
+end
+
 local function run_memory_command(raw)
   local argv = split_command_args(raw or "")
   local action = argv[1]
@@ -1058,6 +1316,9 @@ local function run_memory_command(raw)
       "S2TMemory preview --source S --target T [--match-mode M] [--text TEXT] [--rule-id ID]",
       "S2TMemory mode-preview --ids ID,... [--to-mode M] [--samples FILE.jsonl] [--details] [--output FILE]",
       "S2TMemory mode-apply --manifest FILE",
+      "S2TMemory split-preview (--id ID|--restore JSON) [--text TEXT]",
+      "S2TMemory split-apply (--id ID --expected-revision N|--restore JSON) --preview-token T [--db-generation G] [--yes]",
+      "S2TMemory split-restore [--restore JSON] （交互选择本会话反向描述并预览确认）",
       "S2TMemory export --output PATH|export-hotwords --output PATH",
       "S2TMemory import --input PATH [--apply]|cleanup",
       "S2TMemory dictionary import --input FILE --format txt|json --name NAME --scope personal|project [--project-id ID] [--source S --license L] [--apply --preview-token T]",
@@ -1116,6 +1377,56 @@ local function run_memory_command(raw)
       end
       echo_visible(format_dictionary_result(parsed, res))
     end)
+    return
+  end
+  if action == "split-preview" then
+    local parsed, parse_err = parse_split_preview_args(argv)
+    if not parsed then
+      echo_visible("S2T memory 失败：invalid_request — " .. sanitize_line(parse_err))
+      return
+    end
+    local cfg = require("s2t.config").get()
+    require("s2t.memory.client").memory(cfg.memory or {}, parsed.cli, function(ok, err, res)
+      if not ok then
+        echo_visible("S2T memory 失败：" .. sanitize_line(err and err.code or "unknown_error"))
+        return
+      end
+      echo_visible(format_memory_result("split-preview", argv, res))
+    end)
+    return
+  end
+  if action == "split-apply" then
+    local parsed, parse_err = parse_split_apply_args(argv)
+    if not parsed then
+      echo_visible("S2T memory 失败：invalid_request — " .. sanitize_line(parse_err))
+      return
+    end
+    local function submit()
+      local cfg = require("s2t.config").get()
+      require("s2t.memory.client").memory(cfg.memory or {}, parsed.cli, function(ok, err, res)
+        if not ok then
+          echo_visible("S2T memory 失败：" .. sanitize_line(err and err.code or "unknown_error"))
+          return
+        end
+        if type(res.reverse) == "table" then
+          pcall(function()
+            local session_mod = require("s2t.memory.session")
+            session_mod.remember_split_reverse(res.reverse)
+            session_mod.remove_split_candidates_for_rule(res.reverse.rule_id)
+          end)
+        end
+        echo_visible(format_memory_result("split-apply", argv, res))
+      end)
+    end
+    if not parsed.yes and vim.fn.confirm(parsed.summary, "&Yes\n&No", 2) ~= 1 then
+      echo_visible("S2T memory: 已取消（零写入）")
+      return
+    end
+    submit()
+    return
+  end
+  if action == "split-restore" then
+    run_split_restore_ui(argv)
     return
   end
   if action == "confirm" then
@@ -1195,7 +1506,7 @@ local function complete_memory(arg_lead)
   local items = {
     "init", "list", "review", "policy", "approve", "approve-batch", "confirm",
     "reject", "disable", "delete", "clear", "add", "edit", "preview",
-    "mode-preview", "mode-apply", "export",
+    "mode-preview", "mode-apply", "split-preview", "split-apply", "split-restore", "export",
     "export-hotwords", "import", "dictionary", "cleanup", "stats", "evaluate", "observations",
     "explain",
   }
