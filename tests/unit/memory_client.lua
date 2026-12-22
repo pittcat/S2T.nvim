@@ -328,7 +328,7 @@ local function main()
             v = 1,
             ok = true,
             protocol_version = 1,
-            schema_version = 6,
+            schema_version = 7,
             db_generation = "g-fake",
           }),
           stderr = "",
@@ -348,7 +348,7 @@ local function main()
           stderr = "",
         })
       end)
-    elseif mode:match("^init_schema_[345]$") then
+    elseif mode:match("^init_schema_[3456]$") then
       vim.schedule(function()
         on_exit({
           code = 0,
@@ -492,6 +492,304 @@ local function main()
           stderr = "",
         })
       end)
+    elseif mode == "learn_rule_suggestions_ok" then
+      vim.schedule(function()
+        on_exit({
+          code = 0,
+          stdout = vim.json.encode({
+            v = 1,
+            duplicate = false,
+            stale_generation = false,
+            stale_event = false,
+            candidates = 0,
+            paused = 0,
+            conflicts = 0,
+            feedback = { kept = 0, reverted = 0, competing = 0, unknown = 0 },
+            skipped = {},
+            rule_suggestions = {
+              {
+                source = "Open Code",
+                target = "Opencode",
+                recommended_match_mode = "normalized",
+                matched_match_mode = "normalized",
+                reason = "explicit_multi_word_boundary",
+                before_bytes = { 6, 15 },
+                after_bytes = { 6, 14 },
+                segment = 0,
+              },
+            },
+          }),
+          stderr = "",
+        })
+      end)
+    elseif mode == "learn_rule_suggestions_invalid" then
+      vim.schedule(function()
+        on_exit({
+          code = 0,
+          stdout = vim.json.encode({
+            v = 1,
+            duplicate = false,
+            stale_generation = false,
+            stale_event = false,
+            candidates = 0,
+            paused = 0,
+            conflicts = 0,
+            feedback = { kept = 0, reverted = 0, competing = 0, unknown = 0 },
+            skipped = {},
+            rule_suggestions = {
+              {
+                source = "Open Code",
+                target = "Opencode",
+                recommended_match_mode = "bogus",
+                matched_match_mode = "normalized",
+                reason = "explicit_multi_word_boundary",
+                before_bytes = { 6, 15 },
+                after_bytes = { 6, 14 },
+                segment = 0,
+              },
+            },
+          }),
+          stderr = "",
+        })
+      end)
+    elseif mode == "rules_ok" then
+      vim.schedule(function()
+        on_exit({
+          code = 0,
+          stdout = vim.json.encode({
+            v = 1,
+            ok = true,
+            rules = {
+              {
+                id = "r-1", state = "active", revision = 2, source = "Open Code", target = "Opencode",
+                match_mode = "normalized", recommended_match_mode = "normalized",
+                recommendation_reason = "explicit_multi_word_boundary",
+                coverage_examples = { "OPEN CODE", "Open-Code" },
+                not_covered_examples = { "protected_spans" },
+                conflicts = {
+                  {
+                    rule_id = "r-2", source = "Open Code", target = "Other", state = "pending",
+                    revision = 1, match_mode = "exact",
+                  },
+                },
+              },
+            },
+          }),
+          stderr = "",
+        })
+      end)
+    elseif mode == "rules_invalid" then
+      vim.schedule(function()
+        on_exit({
+          code = 0,
+          stdout = vim.json.encode({
+            v = 1,
+            ok = true,
+            rules = {
+              { id = "r-1", state = "active", revision = 2, source = "Open Code", target = "Opencode", match_mode = "bogus" },
+            },
+          }),
+          stderr = "",
+        })
+      end)
+    elseif mode == "preview_ok" then
+      vim.schedule(function()
+        on_exit({
+          code = 0,
+          stdout = vim.json.encode({
+            v = 1,
+            ok = true,
+            preview = {
+              source = "go", target = "Go", match_mode = "case_insensitive",
+              db_generation = "g-fake", recommended_match_mode = "exact",
+              recommendation_reason = "short_ascii_word",
+              recommendation_risk = "short_ascii_word_may_change_natural_language",
+              coverage_examples = { "go" }, not_covered_examples = { "GO" },
+              simulated = false, sample_text = "please go",
+              baseline = { text = "please go", applied = {}, diagnostics = {} },
+              proposed = {
+                text = "please Go",
+                applied = {
+                  {
+                    occurrence_id = "occ-preview-rule-7-9", rule_id = "preview-rule", revision = 1,
+                    from = "go", to = "Go", source_bytes = { 7, 9 }, display_bytes = { 7, 9 },
+                  },
+                },
+                diagnostics = {
+                  {
+                    rule_id = "preview-rule", revision = 1, match_mode = "case_insensitive",
+                    rule_source = "go", rule_target = "Go", source_bytes = { 7, 9 },
+                    from = "go", to = "Go", reason = "matched", applied = true,
+                  },
+                },
+              },
+              conflicts = {},
+              short_word_risk = true,
+              preview_required = true,
+              preview_token = "ptok-fake",
+            },
+          }),
+          stderr = "",
+        })
+      end)
+    elseif mode == "preview_invalid" then
+      vim.schedule(function()
+        on_exit({
+          code = 0,
+          stdout = vim.json.encode({
+            v = 1,
+            ok = true,
+            preview = { source = "go", target = "Go", match_mode = "bogus" },
+          }),
+          stderr = "",
+        })
+      end)
+    elseif mode == "manifest_ok" then
+      vim.schedule(function()
+        on_exit({
+          code = 0,
+          stdout = vim.json.encode({
+            v = 1,
+            ok = true,
+            manifest = {
+              v = 1,
+              kind = "s2t-memory-mode-manifest",
+              db_generation = "g-fake",
+              exported_at = "2026-12-22T02:00:00Z",
+              entries = {
+                {
+                  rule_id = "r-1", expected_revision = 1, source = "Open Code", target = "Opencode",
+                  old_mode = "exact", new_mode = "normalized", recommended_mode = "normalized",
+                  recommendation_reason = "explicit_multi_word_boundary", conflicts = {},
+                  selected = true,
+                },
+              },
+              skipped = {
+                {
+                  rule_id = "r-short", reason = "short_word_kept_exact",
+                  match_mode = "exact", recommended_mode = "exact",
+                },
+              },
+              samples = {
+                samples = 1, changed_sentences = 1, baseline_hits = 0, proposed_hits = 1,
+                new_hits = 1, ambiguous_candidates = 0, protected_candidates = 0,
+                boundary_rejected_candidates = 0, annotated_samples = 1,
+                sentence_accuracy_before = 0, sentence_accuracy_after = 1,
+                before_correct_after_wrong_lines = {},
+              },
+            },
+          }),
+          stderr = "",
+        })
+      end)
+    elseif mode == "manifest_invalid" then
+      vim.schedule(function()
+        on_exit({
+          code = 0,
+          stdout = vim.json.encode({
+            v = 1,
+            ok = true,
+            manifest = {
+              v = 1, kind = "s2t-memory-mode-manifest", db_generation = "g-fake",
+              exported_at = "2026-12-22T02:00:00Z",
+              entries = {
+                {
+                  rule_id = "r-1", expected_revision = 1, source = "Open Code", target = "Opencode",
+                  old_mode = "bogus", new_mode = "normalized", recommended_mode = "normalized",
+                  recommendation_reason = "explicit_multi_word_boundary", conflicts = {}, selected = true,
+                },
+              },
+              skipped = {},
+            },
+          }),
+          stderr = "",
+        })
+      end)
+    elseif mode == "apply_ok" then
+      vim.schedule(function()
+        on_exit({
+          code = 0,
+          stdout = vim.json.encode({
+            v = 1,
+            ok = true,
+            applied = {
+              {
+                rule_id = "r-1", old_mode = "exact", new_mode = "normalized",
+                previous_revision = 1, new_revision = 2,
+              },
+            },
+            reverse_manifest = {
+              v = 1, kind = "s2t-memory-mode-manifest", db_generation = "g-fake",
+              exported_at = "2026-12-22T02:00:00Z",
+              entries = {
+                {
+                  rule_id = "r-1", expected_revision = 2, source = "Open Code", target = "Opencode",
+                  old_mode = "normalized", new_mode = "exact", recommended_mode = "normalized",
+                  recommendation_reason = "explicit_multi_word_boundary", conflicts = {}, selected = true,
+                },
+              },
+              skipped = {},
+            },
+          }),
+          stderr = "",
+        })
+      end)
+    elseif mode == "apply_invalid" then
+      vim.schedule(function()
+        on_exit({
+          code = 0,
+          stdout = vim.json.encode({
+            v = 1,
+            ok = true,
+            applied = {
+              {
+                rule_id = "r-1", old_mode = "exact", new_mode = "bogus",
+                previous_revision = 1, new_revision = 2,
+              },
+            },
+          }),
+          stderr = "",
+        })
+      end)
+    elseif mode == "dictionary_preview_ok" then
+      vim.schedule(function()
+        on_exit({
+          code = 0,
+          stdout = vim.json.encode({
+            v = 1,
+            ok = true,
+            applied = false,
+            rule_suggestions = {
+              {
+                source = "github", target = "GitHub", recommended_match_mode = "case_insensitive",
+                reason = "case_normalization", source_origin = "lowercase_standard_term",
+                coverage_examples = { "github", "GitHub" }, not_covered_examples = {},
+                confirmation_required = true, note = "read-only",
+              },
+            },
+          }),
+          stderr = "",
+        })
+      end)
+    elseif mode == "dictionary_preview_invalid" then
+      vim.schedule(function()
+        on_exit({
+          code = 0,
+          stdout = vim.json.encode({
+            v = 1,
+            ok = true,
+            applied = false,
+            rule_suggestions = {
+              {
+                source = "github", target = "GitHub", recommended_match_mode = "bogus",
+                reason = "case_normalization", source_origin = "lowercase_standard_term",
+                confirmation_required = true,
+              },
+            },
+          }),
+          stderr = "",
+        })
+      end)
     end
     return obj
   end
@@ -629,7 +927,7 @@ local function main()
   support.eq(ok, true, "schema 2 handshake accepted")
   support.eq(res.schema_version, 2, "schema 2 version returned")
 
-  for schema = 3, 5 do
+  for _, schema in ipairs({ 3, 4, 5, 6 }) do
     mode = "init_schema_" .. schema
     ok, err, res = await(function(cb)
       client.init({ bin = "s2t-memory", data_dir = "/tmp/x", manage_timeout_ms = 50 }, cb)
@@ -719,6 +1017,104 @@ local function main()
   support.eq(memory_stdin.confirm_conflict, true, "memory stdin confirm flag")
   support.eq(memory_stdin.items[1].id, "r-1", "memory stdin item id")
   support.eq(memory_stdin.items[1].expected_revision, 2, "memory stdin item revision")
+
+  mode = "learn_rule_suggestions_ok"
+  ok, err, res = await(function(cb)
+    client.learn(fake_cfg, { v = 1 }, cb)
+  end)
+  support.eq(ok, true, "schema 6 learn rule_suggestions accepted")
+  support.eq(res.rule_suggestions[1].recommended_match_mode, "normalized", "rule suggestion parsed")
+
+  mode = "learn_rule_suggestions_invalid"
+  ok, err = await(function(cb)
+    client.learn(fake_cfg, { v = 1 }, cb)
+  end)
+  support.eq(ok, false, "malformed rule suggestion rejected")
+  support.eq(err.code, "invalid_response", "bad rule suggestion code")
+
+  mode = "rules_ok"
+  ok, err, res = await(function(cb)
+    client.memory(fake_cfg, { "list" }, cb)
+  end)
+  support.eq(ok, true, "schema 6 rule list fields accepted")
+  support.eq(res.rules[1].match_mode, "normalized", "rule match_mode parsed")
+  support.eq(res.rules[1].conflicts[1].rule_id, "r-2", "rule conflict parsed")
+
+  mode = "rules_invalid"
+  ok, err = await(function(cb)
+    client.memory(fake_cfg, { "list" }, cb)
+  end)
+  support.eq(ok, false, "invalid match_mode rejected")
+  support.eq(err.code, "invalid_response", "bad match_mode code")
+
+  mode = "preview_ok"
+  ok, err, res = await(function(cb)
+    client.memory(fake_cfg, {
+      "preview", "--source", "go", "--target", "Go", "--match-mode", "case_insensitive",
+      "--text", "please go",
+    }, cb)
+  end)
+  support.eq(ok, true, "preview response accepted")
+  support.eq(res.preview.preview_token, "ptok-fake", "preview token returned")
+  support.eq(res.preview.proposed.diagnostics[1].reason, "matched", "preview diagnostic parsed")
+
+  mode = "preview_invalid"
+  ok, err = await(function(cb)
+    client.memory(fake_cfg, { "preview", "--source", "go", "--target", "Go" }, cb)
+  end)
+  support.eq(ok, false, "malformed preview rejected")
+  support.eq(err.code, "invalid_response", "bad preview code")
+
+  mode = "manifest_ok"
+  ok, err, res = await(function(cb)
+    client.memory(fake_cfg, { "mode-preview", "--ids", "r-1" }, cb)
+  end)
+  support.eq(ok, true, "mode-preview manifest accepted")
+  support.eq(res.manifest.entries[1].new_mode, "normalized", "manifest entry parsed")
+  support.eq(res.manifest.skipped[1].reason, "short_word_kept_exact", "manifest skipped parsed")
+
+  mode = "manifest_invalid"
+  ok, err = await(function(cb)
+    client.memory(fake_cfg, { "mode-preview", "--ids", "r-1" }, cb)
+  end)
+  support.eq(ok, false, "malformed manifest rejected")
+  support.eq(err.code, "invalid_response", "bad manifest code")
+
+  mode = "apply_ok"
+  ok, err, res = await(function(cb)
+    client.memory(fake_cfg, { "mode-apply", "--manifest", "/tmp/m.json" }, cb)
+  end)
+  support.eq(ok, true, "mode-apply response accepted")
+  support.eq(res.applied[1].new_mode, "normalized", "applied mode parsed")
+  support.eq(res.reverse_manifest.entries[1].new_mode, "exact", "reverse manifest parsed")
+
+  mode = "apply_invalid"
+  ok, err = await(function(cb)
+    client.memory(fake_cfg, { "mode-apply", "--manifest", "/tmp/m.json" }, cb)
+  end)
+  support.eq(ok, false, "malformed mode-apply response rejected")
+  support.eq(err.code, "invalid_response", "bad mode-apply code")
+
+  mode = "dictionary_preview_ok"
+  ok, err, res = await(function(cb)
+    client.memory(fake_cfg, {
+      "dictionary", "import", "--input", "/tmp/d.json", "--format", "json",
+      "--name", "demo", "--scope", "personal",
+    }, cb)
+  end)
+  support.eq(ok, true, "dictionary preview rule_suggestions accepted")
+  support.eq(res.rule_suggestions[1].recommended_match_mode, "case_insensitive",
+    "dictionary rule suggestion parsed")
+
+  mode = "dictionary_preview_invalid"
+  ok, err = await(function(cb)
+    client.memory(fake_cfg, {
+      "dictionary", "import", "--input", "/tmp/d.json", "--format", "json",
+      "--name", "demo", "--scope", "personal",
+    }, cb)
+  end)
+  support.eq(ok, false, "malformed dictionary rule_suggestion rejected")
+  support.eq(err.code, "invalid_response", "bad dictionary rule suggestion code")
 
   vim.system = original_system
 

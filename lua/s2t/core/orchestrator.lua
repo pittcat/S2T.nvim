@@ -49,11 +49,14 @@ local function submit_memory_payload(payload)
         -- Background-only accounting: never echo word forms or sentences to logs/UI.
         local enhanced = type(learned_res.enhanced_candidates) == "table"
           and #learned_res.enhanced_candidates or 0
+        local rule_suggestions = type(learned_res.rule_suggestions) == "table"
+          and #learned_res.rule_suggestions or 0
         log.info("Memory", "learn result", {
           mode = learned_res.mode,
           enhancement = learned_res.enhancement,
           candidates = learned_res.candidates,
           enhanced_candidates = enhanced,
+          rule_suggestions = rule_suggestions,
         })
       end
     end)

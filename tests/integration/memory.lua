@@ -179,6 +179,18 @@ local function main_fake()
                     days = 1,
                     risk = true,
                     risk_reasons = { "paused" },
+                    match_mode = "normalized",
+                    recommended_match_mode = "normalized",
+                    recommendation_reason = "explicit_multi_word_boundary",
+                    recommendation_risk = "short_ascii_word_may_change_natural_language",
+                    coverage_examples = { "OPEN CODE", "Open-Code" },
+                    not_covered_examples = { "protected_spans" },
+                    conflicts = {
+                      {
+                        rule_id = "r-2", source = "牛维姆", target = "OtherTerm",
+                        state = "active", revision = 1, match_mode = "exact",
+                      },
+                    },
                   },
                 },
               },
@@ -190,7 +202,137 @@ local function main_fake()
             v = 1,
             ok = true,
             approved = {
-              { id = "r-1", source = "牛维姆", target = "Neovim", state = "active", revision = 3 },
+              {
+                id = "r-1", source = "牛维姆", target = "Neovim", state = "active",
+                revision = 3, match_mode = "normalized",
+              },
+            },
+          })
+          return
+        elseif action == "preview" then
+          cb(true, nil, {
+            v = 1,
+            ok = true,
+            preview = {
+              source = "go", target = "Go", match_mode = "case_insensitive",
+              db_generation = "g-test", recommended_match_mode = "exact",
+              recommendation_reason = "short_ascii_word",
+              recommendation_risk = "short_ascii_word_may_change_natural_language",
+              coverage_examples = { "go" }, not_covered_examples = { "GO" },
+              simulated = false, sample_text = "please go",
+              baseline = { text = "please go", applied = {}, diagnostics = {} },
+              proposed = {
+                text = "please Go",
+                applied = {
+                  {
+                    occurrence_id = "occ-preview-rule-7-9", rule_id = "preview-rule",
+                    revision = 1, from = "go", to = "Go",
+                    source_bytes = { 7, 9 }, display_bytes = { 7, 9 },
+                  },
+                },
+                diagnostics = {
+                  {
+                    rule_id = "preview-rule", revision = 1, match_mode = "case_insensitive",
+                    rule_source = "go", rule_target = "Go", source_bytes = { 7, 9 },
+                    from = "go", to = "Go", reason = "matched", applied = true,
+                  },
+                },
+              },
+              conflicts = {},
+              short_word_risk = true,
+              preview_required = true,
+              preview_token = "ptok-preview",
+            },
+          })
+          return
+        elseif action == "mode-preview" then
+          cb(true, nil, {
+            v = 1,
+            ok = true,
+            manifest = {
+              v = 1,
+              kind = "s2t-memory-mode-manifest",
+              db_generation = "g-test",
+              exported_at = "2026-12-22T02:00:00Z",
+              entries = {
+                {
+                  rule_id = "r-1", expected_revision = 1, source = "Open Code",
+                  target = "Opencode", old_mode = "exact", new_mode = "normalized",
+                  recommended_mode = "normalized",
+                  recommendation_reason = "explicit_multi_word_boundary",
+                  conflicts = {}, selected = true,
+                },
+              },
+              skipped = {
+                {
+                  rule_id = "r-short", reason = "short_word_kept_exact",
+                  match_mode = "exact", recommended_mode = "exact",
+                },
+              },
+              samples = {
+                samples = 2, changed_sentences = 1, baseline_hits = 0, proposed_hits = 1,
+                new_hits = 1, ambiguous_candidates = 0, protected_candidates = 0,
+                boundary_rejected_candidates = 0, annotated_samples = 1,
+                sentence_accuracy_before = 0, sentence_accuracy_after = 1,
+                before_correct_after_wrong_lines = {},
+              },
+            },
+          })
+          return
+        elseif action == "mode-apply" then
+          cb(true, nil, {
+            v = 1,
+            ok = true,
+            applied = {
+              {
+                rule_id = "r-1", old_mode = "exact", new_mode = "normalized",
+                previous_revision = 1, new_revision = 2,
+              },
+            },
+            reverse_manifest = {
+              v = 1,
+              kind = "s2t-memory-mode-manifest",
+              db_generation = "g-test",
+              exported_at = "2026-12-22T02:00:00Z",
+              entries = {
+                {
+                  rule_id = "r-1", expected_revision = 2, source = "Open Code",
+                  target = "Opencode", old_mode = "normalized", new_mode = "exact",
+                  recommended_mode = "normalized",
+                  recommendation_reason = "explicit_multi_word_boundary",
+                  conflicts = {}, selected = true,
+                },
+              },
+              skipped = {},
+            },
+          })
+          return
+        elseif action == "dictionary" and argv[2] == "import" then
+          cb(true, nil, {
+            v = 1,
+            ok = true,
+            applied = false,
+            name = "demo",
+            scope = "personal",
+            total = 2,
+            valid = 2,
+            invalid = {},
+            duplicates = {},
+            conflicts = {},
+            pending_add = 2,
+            pending_remove = 0,
+            unchanged = false,
+            preview_token = "dtok-preview",
+            rule_suggestions = {
+              {
+                source = "github", target = "GitHub",
+                recommended_match_mode = "case_insensitive",
+                reason = "case_normalization",
+                source_origin = "lowercase_standard_term",
+                coverage_examples = { "github", "GitHub" },
+                not_covered_examples = {},
+                confirmation_required = true,
+              },
             },
           })
           return
@@ -215,7 +357,15 @@ local function main_fake()
           v = 1,
           ok = true,
           rules = {
-            { id = "r-demo", state = "pending", revision = 1, source = "牛维姆", target = "Neovim" },
+            {
+              id = "r-demo", state = "pending", revision = 1, source = "牛维姆",
+              target = "Neovim", match_mode = "normalized",
+              recommended_match_mode = "normalized",
+              recommendation_reason = "explicit_multi_word_boundary",
+              coverage_examples = { "牛维姆" },
+              not_covered_examples = { "protected_spans" },
+              conflicts = {},
+            },
           },
         })
       end)
@@ -244,6 +394,7 @@ local function main_fake()
             target = payload and payload.target or "BlueMap",
             state = payload and payload.state or "active",
             revision = 2,
+            match_mode = payload and payload.match_mode or "exact",
           },
         })
       end)
@@ -487,6 +638,26 @@ local function main_fake()
       "S2TMemory grouped review argv")
     local grouped_output = wait_echo("Neovim")
     support.truthy(grouped_output:find("paused", 1, true) ~= nil, "grouped review shows risk and state")
+    support.truthy(grouped_output:find("mode=normalized", 1, true) ~= nil,
+      "grouped review shows match mode")
+    support.truthy(grouped_output:find("推荐=normalized", 1, true) ~= nil,
+      "grouped review shows recommendation")
+    support.truthy(grouped_output:find("冲突=r-2", 1, true) ~= nil,
+      "grouped review shows potential conflicts")
+    support.truthy(grouped_output:find("覆盖=OPEN CODE", 1, true) ~= nil,
+      "grouped review shows coverage examples")
+
+    fake.memory_calls = {}
+    reset_echo()
+    vim.cmd("S2TMemory list")
+    support.wait(function()
+      return #fake.memory_calls == 1
+    end, 1000)
+    local list_output = wait_echo("r-demo")
+    support.truthy(list_output:find("mode=normalized", 1, true) ~= nil,
+      "plain list shows match mode")
+    support.truthy(list_output:find("推荐=normalized", 1, true) ~= nil,
+      "plain list shows recommendation")
 
     fake.memory_calls = {}
     reset_echo()
@@ -516,6 +687,38 @@ local function main_fake()
 
     fake.memory_calls = {}
     reset_echo()
+    vim.cmd("S2TMemory approve-batch r-1@2@normalized r-2@1 --match-mode case_insensitive --preview-token ptok-x --confirm-conflict")
+    support.wait(function()
+      return #fake.memory_calls == 1
+    end, 1000)
+    support.eq(fake.memory_calls[1].payload, {
+      v = 1,
+      confirm_conflict = true,
+      items = {
+        {
+          id = "r-1", expected_revision = 2, match_mode = "normalized",
+          preview_token = "ptok-x",
+        },
+        {
+          id = "r-2", expected_revision = 1, match_mode = "case_insensitive",
+          preview_token = "ptok-x",
+        },
+      },
+    }, "S2TMemory approve-batch carries per-item mode and preview token")
+    local batch_mode_output = wait_echo("mode=normalized")
+    support.truthy(batch_mode_output:find("r-1", 1, true) ~= nil,
+      "approve-batch output shows mode")
+
+    fake.memory_calls = {}
+    reset_echo()
+    vim.cmd("S2TMemory approve-batch r-1@2 --match-mode weird")
+    local bad_mode_output = wait_echo("match-mode")
+    support.eq(#fake.memory_calls, 0, "invalid approve-batch mode does not call CLI")
+    support.truthy(bad_mode_output:find("exact|case_insensitive|normalized", 1, true) ~= nil,
+      "invalid match mode lists allowed values")
+
+    fake.memory_calls = {}
+    reset_echo()
     vim.cmd([[S2TMemory confirm add --db-generation g-1 --source "兰途" --target "BlueMap" --state pending --related r-1@2 --related r-2@3 --confirm-conflict --yes]])
     support.wait(function()
       return #fake.confirm_calls == 1
@@ -535,6 +738,26 @@ local function main_fake()
     }, "S2TMemory confirm add payload")
     local confirm_output = wait_echo("BlueMap")
     support.truthy(confirm_output:find("r-confirmed", 1, true) ~= nil, "confirm output shows rule id")
+
+    fake.confirm_calls = {}
+    reset_echo()
+    vim.cmd([[S2TMemory confirm add --db-generation g-1 --source go --target Go --state active --match-mode case_insensitive --preview-token ptok-confirm --yes]])
+    support.wait(function()
+      return #fake.confirm_calls == 1
+    end, 1000)
+    support.eq(fake.confirm_calls[1].payload, {
+      v = 1,
+      action = "add",
+      db_generation = "g-1",
+      source = "go",
+      target = "Go",
+      state = "active",
+      match_mode = "case_insensitive",
+      preview_token = "ptok-confirm",
+    }, "S2TMemory confirm add carries match_mode and preview_token")
+    local confirm_mode_output = wait_echo("mode=case_insensitive")
+    support.truthy(confirm_mode_output:find("r-confirmed", 1, true) ~= nil,
+      "confirm output displays match mode")
 
     fake.confirm_calls = {}
     reset_echo()
@@ -1377,6 +1600,67 @@ local function main_fake()
     focus(confirm7c.handle)
     keys("q")
 
+    -- Match-mode preview/batch commands pass argv and render structured output.
+    fake.memory_calls = {}
+    reset_echo()
+    vim.cmd([[S2TMemory preview --source go --target Go --match-mode case_insensitive --text "please go"]])
+    support.wait(function()
+      return #fake.memory_calls == 1
+    end, 1000)
+    support.eq(fake.memory_calls[1].argv, {
+      "preview", "--source", "go", "--target", "Go", "--match-mode", "case_insensitive",
+      "--text", "please go",
+    }, "S2TMemory preview argv")
+    local preview_output = wait_echo("ptok-preview")
+    support.truthy(preview_output:find("matched", 1, true) ~= nil, "preview output shows matched reason")
+    support.truthy(preview_output:find("mode=case_insensitive", 1, true) ~= nil,
+      "preview output shows requested mode")
+    support.truthy(preview_output:find("需要预览令牌", 1, true) ~= nil,
+      "preview output shows preview token requirement")
+
+    fake.memory_calls = {}
+    reset_echo()
+    vim.cmd("S2TMemory mode-preview --ids r-1 --samples /tmp/samples.jsonl --details")
+    support.wait(function()
+      return #fake.memory_calls == 1
+    end, 1000)
+    support.eq(fake.memory_calls[1].argv, {
+      "mode-preview", "--ids", "r-1", "--samples", "/tmp/samples.jsonl", "--details",
+    }, "S2TMemory mode-preview argv")
+    local manifest_output = wait_echo("模式清单")
+    support.truthy(manifest_output:find("mode exact -> normalized", 1, true) ~= nil,
+      "mode-preview lists mode change")
+    support.truthy(manifest_output:find("short_word_kept_exact", 1, true) ~= nil,
+      "mode-preview lists skipped reason")
+    support.truthy(manifest_output:find("样本回放", 1, true) ~= nil,
+      "mode-preview shows sample summary")
+
+    fake.memory_calls = {}
+    reset_echo()
+    vim.cmd("S2TMemory mode-apply --manifest /tmp/manifest.json")
+    support.wait(function()
+      return #fake.memory_calls == 1
+    end, 1000)
+    support.eq(fake.memory_calls[1].argv, { "mode-apply", "--manifest", "/tmp/manifest.json" },
+      "S2TMemory mode-apply argv")
+    local apply_output = wait_echo("模式应用完成")
+    support.truthy(apply_output:find("mode exact -> normalized", 1, true) ~= nil,
+      "mode-apply output shows applied change")
+    support.truthy(apply_output:find("反向清单", 1, true) ~= nil,
+      "mode-apply output mentions reverse manifest")
+
+    fake.memory_calls = {}
+    reset_echo()
+    vim.cmd("S2TMemory dictionary import --input /tmp/dict.json --format json --name demo --scope personal")
+    support.wait(function()
+      return #fake.memory_calls == 1
+    end, 1000)
+    local dict_preview_output = wait_echo("规则模式建议")
+    support.truthy(dict_preview_output:find("github -> GitHub", 1, true) ~= nil,
+      "dictionary preview shows rule suggestion")
+    support.truthy(dict_preview_output:find("case_insensitive", 1, true) ~= nil,
+      "dictionary preview shows recommended mode")
+
     -- Dictionary management commands pass argv through to the CLI.
     fake.reset()
     reset_echo()
@@ -1452,7 +1736,7 @@ local function main_real_cli()
     client.init(cfg, cb)
   end)
   support.truthy(ok, "real CLI init succeeded: " .. tostring(err and err.code))
-  support.eq(init_res.schema_version, 5, "real init schema version")
+  support.eq(init_res.schema_version, 6, "real init schema version")
   support.truthy(type(init_res.db_generation) == "string" and init_res.db_generation ~= "",
     "real init generation")
   local generation = init_res.db_generation
@@ -1873,6 +2157,160 @@ local function main_real_cli()
       "--scope", "personal", "--expected-revision", tostring(dict_revision), "--yes" }, cb)
   end)
   support.truthy(ok_ddel, "real dictionary delete succeeded: " .. tostring(err_ddel and err_ddel.code))
+
+  -- Schema 6 match modes through the real CLI adapter.
+  local ok_mode_add, err_mode_add, mode_added = await(function(cb)
+    client.memory(cfg, {
+      "add", "--source", "Open Code", "--target", "Opencode",
+      "--state", "active", "--match-mode", "normalized",
+    }, cb)
+  end)
+  support.truthy(ok_mode_add, "real add normalized rule succeeded: "
+    .. tostring(err_mode_add and err_mode_add.code))
+  support.eq(mode_added.rule.match_mode, "normalized", "real add returns normalized match_mode")
+  local ok_mode_correct, err_mode_correct, mode_corrected = await(function(cb)
+    client.correct(cfg, { text = "用OPEN-CODE和open  code写", observe = false }, cb)
+  end)
+  support.truthy(ok_mode_correct, "real normalized correct succeeded: "
+    .. tostring(err_mode_correct and err_mode_correct.code))
+  support.eq(mode_corrected.text, "用Opencode和Opencode写", "real normalized rule covers variants")
+  support.eq(#mode_corrected.applied, 2, "real normalized returns both applied refs")
+  support.eq(mode_corrected.applied[1].from, "OPEN-CODE", "applied.from is actual matched variant")
+  support.eq(mode_corrected.applied[2].from, "open  code", "applied keeps second variant")
+
+  local ok_preview, err_preview, preview = await(function(cb)
+    client.memory(cfg, {
+      "preview", "--source", "Open Code", "--target", "Opencode",
+      "--match-mode", "normalized", "--text", "用OPEN-CODE写",
+    }, cb)
+  end)
+  support.truthy(ok_preview, "real preview succeeded: " .. tostring(err_preview and err_preview.code))
+  support.eq(preview.preview.simulated, false, "real preview uses supplied text")
+  support.eq(preview.preview.baseline.applied[1].from, "OPEN-CODE",
+    "real preview baseline shows real hit")
+  support.eq(preview.preview.recommended_match_mode, "normalized", "real preview recommendation")
+
+  local ok_list_mode, err_list_mode, listed_mode = await(function(cb)
+    client.memory(cfg, { "list", "--state", "active" }, cb)
+  end)
+  support.truthy(ok_list_mode, "real list with match modes succeeded: "
+    .. tostring(err_list_mode and err_list_mode.code))
+  local open_rule = nil
+  for _, rule in ipairs(listed_mode.rules or {}) do
+    if rule.source == "Open Code" and rule.target == "Opencode" then
+      open_rule = rule
+    end
+  end
+  support.truthy(open_rule ~= nil, "real list includes normalized rule")
+  support.eq(open_rule.match_mode, "normalized", "real list reports match_mode")
+  support.truthy(type(open_rule.recommended_match_mode) == "string", "real list includes recommendation")
+  support.eq(type(open_rule.conflicts), "table", "real list includes conflicts array")
+
+  local ok_chatgpt, err_chatgpt, chatgpt_added = await(function(cb)
+    client.memory(cfg, {
+      "add", "--source", "chatgpt", "--target", "ChatGPT", "--state", "pending",
+    }, cb)
+  end)
+  support.truthy(ok_chatgpt, "real pending chatgpt rule added: "
+    .. tostring(err_chatgpt and err_chatgpt.code))
+  local ok_batch_mode, err_batch_mode, batch_mode = await(function(cb)
+    client.memory(cfg, { "approve-batch" }, {
+      v = 1,
+      confirm_conflict = false,
+      items = {
+        {
+          id = chatgpt_added.rule.id,
+          expected_revision = chatgpt_added.rule.revision,
+          match_mode = "case_insensitive",
+        },
+      },
+    }, cb)
+  end)
+  support.truthy(ok_batch_mode, "real approve-batch with match_mode succeeded: "
+    .. tostring(err_batch_mode and err_batch_mode.code))
+  support.eq(batch_mode.approved[1].match_mode, "case_insensitive",
+    "real approve-batch applies requested match_mode")
+  local ok_chatgpt_correct, err_chatgpt_correct, chatgpt_corrected = await(function(cb)
+    client.correct(cfg, { text = "打开 CHATGPT", observe = false }, cb)
+  end)
+  support.truthy(ok_chatgpt_correct, "real case-insensitive correct succeeded: "
+    .. tostring(err_chatgpt_correct and err_chatgpt_correct.code))
+  support.eq(chatgpt_corrected.text, "打开 ChatGPT", "real case-insensitive rule applies")
+
+  local ok_us_add, err_us_add, us_added = await(function(cb)
+    client.memory(cfg, {
+      "add", "--source", "us", "--target", "Us", "--state", "pending",
+    }, cb)
+  end)
+  support.truthy(ok_us_add, "real pending short rule added: " .. tostring(err_us_add and err_us_add.code))
+  local ok_us_preview, err_us_preview, us_preview = await(function(cb)
+    client.memory(cfg, {
+      "preview", "--source", "us", "--target", "Us",
+      "--match-mode", "normalized", "--text", "us", "--rule-id", us_added.rule.id,
+    }, cb)
+  end)
+  support.truthy(ok_us_preview, "real short preview succeeded: "
+    .. tostring(err_us_preview and err_us_preview.code))
+  support.eq(us_preview.preview.preview_required, true, "real short preview requires token")
+  support.truthy(type(us_preview.preview.preview_token) == "string",
+    "real short preview returns bound token")
+  local ok_us_approve, err_us_approve, us_approved = await(function(cb)
+    client.memory(cfg, { "approve-batch" }, {
+      v = 1,
+      confirm_conflict = false,
+      items = {
+        {
+          id = us_added.rule.id,
+          expected_revision = us_added.rule.revision,
+          match_mode = "normalized",
+          preview_token = us_preview.preview.preview_token,
+        },
+      },
+    }, cb)
+  end)
+  support.truthy(ok_us_approve, "real short rule approve with token succeeded: "
+    .. tostring(err_us_approve and err_us_approve.code))
+  support.eq(us_approved.approved[1].match_mode, "normalized", "real short rule mode applied")
+
+  local ok_git_add, err_git_add, git_added = await(function(cb)
+    client.memory(cfg, {
+      "add", "--source", "Git Hub", "--target", "GitHub", "--state", "active",
+    }, cb)
+  end)
+  support.truthy(ok_git_add, "real exact Git Hub rule added: "
+    .. tostring(err_git_add and err_git_add.code))
+  local ok_mp, err_mp, mp = await(function(cb)
+    client.memory(cfg, { "mode-preview", "--ids", git_added.rule.id }, cb)
+  end)
+  support.truthy(ok_mp, "real mode-preview succeeded: " .. tostring(err_mp and err_mp.code))
+  support.eq(mp.manifest.entries[1].old_mode, "exact", "real mode-preview old mode")
+  support.eq(mp.manifest.entries[1].new_mode, "normalized", "real mode-preview new mode")
+  local manifest_path = support.root .. "/mode-manifest.json"
+  support.write_file(manifest_path, vim.json.encode(mp.manifest))
+  local ok_ma, err_ma, ma = await(function(cb)
+    client.memory(cfg, { "mode-apply", "--manifest", manifest_path }, cb)
+  end)
+  support.truthy(ok_ma, "real mode-apply succeeded: " .. tostring(err_ma and err_ma.code))
+  support.eq(ma.applied[1].new_mode, "normalized", "real mode-apply changed mode")
+  local reverse_path = support.root .. "/mode-reverse.json"
+  support.write_file(reverse_path, vim.json.encode(ma.reverse_manifest))
+  local ok_mr, err_mr, mr = await(function(cb)
+    client.memory(cfg, { "mode-apply", "--manifest", reverse_path }, cb)
+  end)
+  support.truthy(ok_mr, "real reverse mode-apply succeeded: " .. tostring(err_mr and err_mr.code))
+  support.eq(mr.applied[1].new_mode, "exact", "real reverse manifest restores exact")
+
+  support.truthy(type(dprev.rule_suggestions) == "table" and #dprev.rule_suggestions >= 1,
+    "real dictionary preview returns rule_suggestions")
+  local dict_rule_suggestion = nil
+  for _, item in ipairs(dprev.rule_suggestions or {}) do
+    if item.source == "拉斯特罗弗" and item.target == "RustRover" then
+      dict_rule_suggestion = item
+    end
+  end
+  support.truthy(dict_rule_suggestion ~= nil, "real dictionary preview suggests alias rule")
+  support.truthy(type(dict_rule_suggestion.recommended_match_mode) == "string",
+    "real dictionary rule suggestion carries mode")
 
   print("PASS memory real CLI")
 end

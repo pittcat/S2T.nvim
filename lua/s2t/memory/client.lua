@@ -5,7 +5,7 @@ local uv = vim.uv or vim.loop
 local M = {}
 
 M.PROTOCOL_VERSION = 1
-M.SCHEMA_VERSION = 5
+M.SCHEMA_VERSION = 6
 
 local function expand_path(path)
   if type(path) ~= "string" or path == "" then
@@ -148,6 +148,354 @@ local function valid_enhancement_value(value)
   return value == "off" or value == "available" or value == "unavailable"
 end
 
+local MATCH_MODES = {
+  exact = true,
+  case_insensitive = true,
+  normalized = true,
+}
+
+local function valid_match_mode_value(value)
+  return type(value) == "string" and MATCH_MODES[value] == true
+end
+
+local function optional_string(value)
+  return null_value(value) or type(value) == "string"
+end
+
+local function valid_string_list(value)
+  if null_value(value) then
+    return true
+  end
+  if type(value) ~= "table" then
+    return false
+  end
+  for _, item in ipairs(value) do
+    if type(item) ~= "string" then
+      return false
+    end
+  end
+  return true
+end
+
+local function valid_positive_integer(value)
+  return type(value) == "number" and value >= 1 and value == math.floor(value)
+end
+
+local function valid_conflict_item(item)
+  if type(item) ~= "table" then
+    return false
+  end
+  if type(item.rule_id) ~= "string" or item.rule_id == "" then
+    return false
+  end
+  if type(item.source) ~= "string" or type(item.target) ~= "string" then
+    return false
+  end
+  if type(item.state) ~= "string" or item.state == "" then
+    return false
+  end
+  return valid_positive_integer(item.revision) and valid_match_mode_value(item.match_mode)
+end
+
+local function valid_rule_extra_fields(rule)
+  if type(rule) ~= "table" then
+    return false
+  end
+  for _, key in ipairs({ "match_mode", "recommended_match_mode" }) do
+    local value = rule[key]
+    if not null_value(value) and not valid_match_mode_value(value) then
+      return false
+    end
+  end
+  for _, key in ipairs({ "recommendation_reason", "recommendation_risk" }) do
+    if not optional_string(rule[key]) then
+      return false
+    end
+  end
+  for _, key in ipairs({ "coverage_examples", "not_covered_examples" }) do
+    if not valid_string_list(rule[key]) then
+      return false
+    end
+  end
+  if not null_value(rule.conflicts) then
+    if type(rule.conflicts) ~= "table" then
+      return false
+    end
+    for _, item in ipairs(rule.conflicts) do
+      if not valid_conflict_item(item) then
+        return false
+      end
+    end
+  end
+  return true
+end
+
+local function valid_rule_array(value)
+  if null_value(value) then
+    return true
+  end
+  if type(value) ~= "table" then
+    return false
+  end
+  for _, rule in ipairs(value) do
+    if not valid_rule_extra_fields(rule) then
+      return false
+    end
+  end
+  return true
+end
+
+local function valid_rule_suggestion(item, require_segment)
+  if type(item) ~= "table" then
+    return false
+  end
+  for _, key in ipairs({ "source", "target", "reason" }) do
+    if type(item[key]) ~= "string" or item[key] == "" then
+      return false
+    end
+  end
+  if not valid_match_mode_value(item.recommended_match_mode)
+    or not valid_match_mode_value(item.matched_match_mode) then
+    return false
+  end
+  if not optional_string(item.risk) then
+    return false
+  end
+  if not valid_range(item.before_bytes) or not valid_range(item.after_bytes) then
+    return false
+  end
+  if require_segment then
+    local segment = item.segment
+    if type(segment) ~= "number" or segment < 0 or segment ~= math.floor(segment) then
+      return false
+    end
+  end
+  return true
+end
+
+local function valid_diagnostic_item(item, text)
+  if type(item) ~= "table" then
+    return false
+  end
+  if type(item.rule_id) ~= "string" or item.rule_id == "" then
+    return false
+  end
+  if not valid_positive_integer(item.revision) then
+    return false
+  end
+  if not valid_match_mode_value(item.match_mode) then
+    return false
+  end
+  for _, key in ipairs({ "rule_source", "rule_target", "from", "to", "reason" }) do
+    if type(item[key]) ~= "string" then
+      return false
+    end
+  end
+  if item.reason == "" or item.rule_source == "" or item.rule_target == "" then
+    return false
+  end
+  if not valid_range(item.source_bytes) then
+    return false
+  end
+  if type(text) == "string" and item.source_bytes[2] > #text then
+    return false
+  end
+  if type(item.applied) ~= "boolean" then
+    return false
+  end
+  if not null_value(item.winner_rule_id)
+    and (type(item.winner_rule_id) ~= "string" or item.winner_rule_id == "") then
+    return false
+  end
+  return true
+end
+
+local function valid_preview_side(side)
+  if type(side) ~= "table" then
+    return false
+  end
+  if type(side.text) ~= "string" or type(side.applied) ~= "table"
+    or type(side.diagnostics) ~= "table" then
+    return false
+  end
+  for _, diag in ipairs(side.diagnostics) do
+    if type(diag) ~= "table" or not valid_match_mode_value(diag.match_mode)
+      or type(diag.rule_id) ~= "string" or type(diag.reason) ~= "string"
+      or not valid_range(diag.source_bytes) then
+      return false
+    end
+  end
+  return true
+end
+
+local function valid_preview(parsed)
+  local preview = parsed.preview
+  if type(preview) ~= "table" then
+    return false
+  end
+  if type(preview.source) ~= "string" or preview.source == ""
+    or type(preview.target) ~= "string" or preview.target == "" then
+    return false
+  end
+  if not valid_match_mode_value(preview.match_mode)
+    or not valid_match_mode_value(preview.recommended_match_mode) then
+    return false
+  end
+  if not optional_string(preview.rule_id) or not optional_string(preview.recommendation_reason)
+    or not optional_string(preview.recommendation_risk) then
+    return false
+  end
+  if type(preview.db_generation) ~= "string" or preview.db_generation == "" then
+    return false
+  end
+  if not valid_string_list(preview.coverage_examples)
+    or not valid_string_list(preview.not_covered_examples) then
+    return false
+  end
+  if type(preview.simulated) ~= "boolean" or type(preview.preview_required) ~= "boolean" then
+    return false
+  end
+  if type(preview.sample_text) ~= "string" then
+    return false
+  end
+  if not valid_preview_side(preview.baseline) or not valid_preview_side(preview.proposed) then
+    return false
+  end
+  if type(preview.conflicts) ~= "table" then
+    return false
+  end
+  for _, item in ipairs(preview.conflicts) do
+    if not valid_conflict_item(item) then
+      return false
+    end
+  end
+  if not optional_string(preview.preview_token) then
+    return false
+  end
+  if preview.preview_required then
+    if type(preview.preview_token) ~= "string" or preview.preview_token == "" then
+      return false
+    end
+  end
+  return true
+end
+
+local function valid_manifest_entry(entry)
+  if type(entry) ~= "table" then
+    return false
+  end
+  for _, key in ipairs({ "rule_id", "source", "target", "recommendation_reason" }) do
+    if type(entry[key]) ~= "string" or entry[key] == "" then
+      return false
+    end
+  end
+  if not valid_positive_integer(entry.expected_revision) then
+    return false
+  end
+  for _, key in ipairs({ "old_mode", "new_mode", "recommended_mode" }) do
+    if not valid_match_mode_value(entry[key]) then
+      return false
+    end
+  end
+  if not optional_string(entry.recommendation_risk)
+    or not optional_string(entry.preview_token) then
+    return false
+  end
+  if type(entry.selected) ~= "boolean" then
+    return false
+  end
+  if type(entry.conflicts) ~= "table" then
+    return false
+  end
+  for _, item in ipairs(entry.conflicts) do
+    if not valid_conflict_item(item) then
+      return false
+    end
+  end
+  return true
+end
+
+local function valid_manifest(manifest)
+  if type(manifest) ~= "table" then
+    return false
+  end
+  if type(manifest.v) ~= "number" or manifest.v ~= 1 then
+    return false
+  end
+  if type(manifest.kind) ~= "string" or manifest.kind ~= "s2t-memory-mode-manifest" then
+    return false
+  end
+  if type(manifest.db_generation) ~= "string" or manifest.db_generation == "" then
+    return false
+  end
+  if type(manifest.entries) ~= "table" then
+    return false
+  end
+  for _, entry in ipairs(manifest.entries) do
+    if not valid_manifest_entry(entry) then
+      return false
+    end
+  end
+  if not null_value(manifest.skipped) then
+    if type(manifest.skipped) ~= "table" then
+      return false
+    end
+    for _, item in ipairs(manifest.skipped) do
+      if type(item) ~= "table" or type(item.rule_id) ~= "string" or item.rule_id == ""
+        or type(item.reason) ~= "string" or item.reason == ""
+        or not valid_match_mode_value(item.match_mode)
+        or not valid_match_mode_value(item.recommended_mode) then
+        return false
+      end
+    end
+  end
+  if not null_value(manifest.samples) then
+    if type(manifest.samples) ~= "table" then
+      return false
+    end
+    for _, key in ipairs({ "samples", "changed_sentences", "baseline_hits", "proposed_hits",
+      "new_hits", "ambiguous_candidates", "protected_candidates",
+      "boundary_rejected_candidates" }) do
+      local value = manifest.samples[key]
+      if not null_value(value) and (type(value) ~= "number" or value < 0) then
+        return false
+      end
+    end
+    for _, key in ipairs({ "sentence_accuracy_before", "sentence_accuracy_after" }) do
+      local value = manifest.samples[key]
+      if not null_value(value) and type(value) ~= "number" then
+        return false
+      end
+    end
+  end
+  return true
+end
+
+local function valid_dictionary_rule_suggestion(item)
+  if type(item) ~= "table" then
+    return false
+  end
+  for _, key in ipairs({ "source", "target", "reason", "source_origin" }) do
+    if type(item[key]) ~= "string" or item[key] == "" then
+      return false
+    end
+  end
+  if not valid_match_mode_value(item.recommended_match_mode) then
+    return false
+  end
+  if not optional_string(item.risk) or not optional_string(item.note) then
+    return false
+  end
+  if not valid_string_list(item.coverage_examples)
+    or not valid_string_list(item.not_covered_examples) then
+    return false
+  end
+  if type(item.confirmation_required) ~= "boolean" then
+    return false
+  end
+  return true
+end
+
 local function validate_suggestion(item, text)
   if type(item) ~= "table" then
     return false
@@ -235,6 +583,16 @@ local function validate_optional_correct_fields(parsed, request)
       end
     end
   end
+  if not null_value(parsed.diagnostics) then
+    if type(parsed.diagnostics) ~= "table" then
+      return false
+    end
+    for _, item in ipairs(parsed.diagnostics) do
+      if not valid_diagnostic_item(item, request.text) then
+        return false
+      end
+    end
+  end
   return true
 end
 
@@ -299,6 +657,16 @@ local function validate_learn(parsed)
       if type(candidate.occurrences) ~= "number"
         or candidate.occurrences < 1
         or candidate.occurrences ~= math.floor(candidate.occurrences) then
+        return false, { code = "invalid_response" }
+      end
+    end
+  end
+  if not null_value(parsed.rule_suggestions) then
+    if type(parsed.rule_suggestions) ~= "table" then
+      return false, { code = "invalid_response" }
+    end
+    for _, item in ipairs(parsed.rule_suggestions) do
+      if not valid_rule_suggestion(item, true) then
         return false, { code = "invalid_response" }
       end
     end
@@ -705,24 +1073,96 @@ function M.format(cfg, payload, cb)
 end
 
 
-local function validate_memory_action(action, parsed)
+local function validate_memory_action(action, parsed, argv)
   local ok, err = validate_memory(parsed)
   if not ok then
     return false, err
   end
-  if action == "approve-batch" and type(parsed.approved) ~= "table" then
-    return false, { code = "invalid_response" }
-  end
-  if action == "export-hotwords" then
+  if action == "list" or action == "review" then
+    if not valid_rule_array(parsed.rules) then
+      return false, { code = "invalid_response" }
+    end
+    if not null_value(parsed.groups) then
+      if type(parsed.groups) ~= "table" then
+        return false, { code = "invalid_response" }
+      end
+      for _, group in ipairs(parsed.groups) do
+        if type(group) ~= "table" or type(group.target) ~= "string" then
+          return false, { code = "invalid_response" }
+        end
+        if not null_value(group.aliases) then
+          if type(group.aliases) ~= "table" then
+            return false, { code = "invalid_response" }
+          end
+          for _, alias in ipairs(group.aliases) do
+            if not valid_rule_extra_fields(alias) then
+              return false, { code = "invalid_response" }
+            end
+          end
+        end
+      end
+    end
+  elseif action == "add" or action == "edit" or action == "approve" then
+    if not null_value(parsed.rule) and not valid_rule_extra_fields(parsed.rule) then
+      return false, { code = "invalid_response" }
+    end
+  elseif action == "approve-batch" then
+    if type(parsed.approved) ~= "table" then
+      return false, { code = "invalid_response" }
+    end
+    for _, rule in ipairs(parsed.approved) do
+      if not valid_rule_extra_fields(rule) then
+        return false, { code = "invalid_response" }
+      end
+    end
+  elseif action == "preview" then
+    if not valid_preview(parsed) then
+      return false, { code = "invalid_response" }
+    end
+  elseif action == "mode-preview" then
+    if not valid_manifest(parsed.manifest) then
+      return false, { code = "invalid_response" }
+    end
+  elseif action == "mode-apply" then
+    if type(parsed.applied) ~= "table" then
+      return false, { code = "invalid_response" }
+    end
+    for _, item in ipairs(parsed.applied) do
+      if type(item) ~= "table" or type(item.rule_id) ~= "string" or item.rule_id == ""
+        or not valid_match_mode_value(item.old_mode)
+        or not valid_match_mode_value(item.new_mode)
+        or not valid_positive_integer(item.previous_revision)
+        or not valid_positive_integer(item.new_revision) then
+        return false, { code = "invalid_response" }
+      end
+    end
+    if not null_value(parsed.reverse_manifest) and not valid_manifest(parsed.reverse_manifest) then
+      return false, { code = "invalid_response" }
+    end
+  elseif action == "dictionary" then
+    local sub = type(argv) == "table" and tostring(argv[2] or "") or ""
+    if sub == "import" and parsed.applied ~= true and not null_value(parsed.rule_suggestions) then
+      if type(parsed.rule_suggestions) ~= "table" then
+        return false, { code = "invalid_response" }
+      end
+      for _, item in ipairs(parsed.rule_suggestions) do
+        if not valid_dictionary_rule_suggestion(item) then
+          return false, { code = "invalid_response" }
+        end
+      end
+    end
+  elseif action == "export-hotwords" then
     if type(parsed.path) ~= "string" or type(parsed.terms) ~= "number" then
       return false, { code = "invalid_response" }
     end
-  end
-  if action == "policy" and type(parsed.policy) ~= "table" then
-    return false, { code = "invalid_response" }
-  end
-  if action == "confirm" and type(parsed.rule) ~= "table" then
-    return false, { code = "invalid_response" }
+  elseif action == "policy" then
+    if type(parsed.policy) ~= "table" then
+      return false, { code = "invalid_response" }
+    end
+  elseif action == "confirm" then
+    if type(parsed.rule) ~= "table" or not valid_rule_extra_fields(parsed.rule) then
+      return false, { code = "invalid_response" }
+    end
   end
   return true
 end
@@ -732,7 +1172,7 @@ function M.confirm(cfg, payload, cb)
   return M.request(cfg, { "memory", "confirm" }, payload, {
     timeout_ms = timeout,
     validate = function(parsed)
-      return validate_memory_action("confirm", parsed)
+      return validate_memory_action("confirm", parsed, { "confirm" })
     end,
   }, cb)
 end
@@ -757,7 +1197,7 @@ function M.memory(cfg, argv, payload, cb)
   return M.request(cfg, args, payload, {
     timeout_ms = timeout,
     validate = function(parsed)
-      return validate_memory_action(action, parsed)
+      return validate_memory_action(action, parsed, argv)
     end,
   }, cb)
 end

@@ -15,7 +15,7 @@ CLI 二进制需在 PATH 中，或把 `memory.bin` 配成绝对路径：
 ```bash
 cargo build --release --locked -p memory-cli --bin s2t-memory --features unicode,pinyin,spelling   # 在 s2t-memory 仓库执行
 install -m 0755 target/release/s2t-memory ~/.local/bin/s2t-memory
-s2t-memory --version   # 0.1.0 (protocol 1, schema 5)
+s2t-memory --version   # 0.1.0 (protocol 1, schema 6)
 s2t-memory setup       # 查看已编译的 enhance_options
 ```
 
@@ -53,6 +53,22 @@ s2t-memory setup       # 查看已编译的 enhance_options
 - 若词表/增强配置失效使 CLI 返回 `bad_arguments`，`correct` 按既有故障降级回退原文，不阻塞转写；修复配置或换回不带 `--enhance` 的配置即可恢复。
 
 注意：用户批准的纠错文字可能随既有润色或投递流程发送；首次启用时需知悉。`active` 下会跳过内置 `terms.correct`，避免内置规则二次覆盖已批准术语。
+
+## 规则匹配模式（schema 6）
+
+规则新增 `match_mode`（`exact` 默认 / `case_insensitive` / `normalized`）。旧库升级到 schema 6 后全部保持 `exact`，不改变 revision、状态、证据、时间或激活关系；首次升级前生成 `memory.sqlite3.bak.v5`（`0600`），已有 `bak.v4` 等旧备份保留不覆盖。必须使用 schema 6 兼容的 `s2t-memory`；旧二进制不得写入 schema 6 库。
+
+- `normalized` 仅接受 ASCII 英数词段及约定连接符（0–4 个横向空白或一个短横线两侧各 0–1 空白；来源中分隔符至少一个字符），支持宽容 ASCII 大小写、白名单全角英数/空格/连字符与词间连接；拒绝首尾分隔符、空词段、双连字符、下划线和斜杠等来源。单字素仍不自动替换。
+- 两字符及以下纯英文来源（如 `go`、`us`）默认只推荐 `exact` 并提示风险；手动选择放宽模式前先运行 `:S2TMemory preview ...` 取得绑定代次/规则内容/模式的 `preview_token`，再传 `--preview-token` / JSON `preview_token` 写入，缺失返回 `preview_required`，过期返回 `stale_suggestion`。预览、编辑或审批既有规则时带上 `--rule-id ID`，令牌才会绑定该规则版本；新建规则省略该参数。
+- 同区间冲突按 `exact` > `case_insensitive` > `normalized`；同层不同目标保留原文并报告 `ambiguous`；不同区间先精确层，再大小写层，最后规范化层，层内起点靠前/同起点较长优先；被精确规则压制的宽松候选在预览诊断中标记 `shadowed_by_exact` 与获胜规则 ID。保护区、标识符与全角邻接边界始终优先。
+- 插件只读管理命令：
+  - `:S2TMemory preview --source S --target T [--match-mode M] [--text TEXT] [--rule-id ID]`：展示当前/拟变更规则集的真实或模拟（未传 `--text` 时标为模拟）命中、字节范围、跳过原因（`matched`/`protected`/`boundary`/`already_canonical`/`ambiguous`/`overlap`/`shadowed_by_exact`/`invalid_source`）、冲突、推荐/覆盖示例和预览令牌；不写库。
+  - `:S2TMemory mode-preview --ids ID,... [--to-mode M] [--samples FILE.jsonl] [--details] [--output FILE]`：生成只读批量模式变更清单（`db_generation`、规则 ID、预期版本、原/新模式、冲突、令牌、跳过原因；可选 JSONL 样本回放汇总，需显式 `--details` 才含明细）。
+  - `:S2TMemory mode-apply --manifest FILE`：仅处理清单 `selected=true` 条目，在单事务中校验代次、版本、旧模式、最新冲突与令牌；失败整笔回滚零写入，并返回 `reverse_manifest` 用于回滚。
+- 写入命令支持模式与令牌：`add --match-mode M`、`edit ID --match-mode M [--expected-revision N]`、`approve ID [--expected-revision N] --match-mode M [--preview-token T]`、`approve-batch ID@revision[@match_mode[@preview_token]] ... [--match-mode M] [--preview-token T]`、`confirm add|approve ... [--match-mode M] [--preview-token T]`。未传模式时新建默认 `exact`，编辑/审批继承当前模式；同值仅改模式重复提交不增加版本。
+- `:S2TMemory list` / `review --group-by-term` 展示当前模式、推荐模式/理由/风险、覆盖/不覆盖示例与冲突规则 ID/目标/状态。`learn` 返回的只读 `rule_suggestions` 与 `correct` 可选 `diagnostics` 由客户端校验；插件仅记录 `rule_suggestions` 计数（不记录词形/正文，不自动写入规则）。
+- 撤销/反馈：如实际命中为 `OPEN-CODE`，编辑回退会整段校验并暂停原规则一次、归因原规则/revision，不创建大小写别名；非法来源、额外前后缀、错误目标或断开的 UTF-8 范围不会暂停规则。
+- 字典导入预览返回只读 `rule_suggestions`（标准词小写变体或显式别名），来源等于目标时不生成空操作规则；词典导入/应用不会写入或激活个人规则。
 
 ## 建议展示与交互采纳（确认窗）
 
@@ -95,7 +111,7 @@ s2t-memory setup       # 查看已编译的 enhance_options
 
 | 表 | 用途 |
 |---|---|
-| `rules` | `id, scope, source, target, state, origin, revision, created_at, updated_at`；状态 `pending/active/paused/rejected/disabled` |
+| `rules` | `id, scope, source, target, state, origin, revision, created_at, updated_at, match_mode`；状态 `pending/active/paused/rejected/disabled`；`match_mode` 为 `exact/case_insensitive/normalized`，查询结果还可带推荐/覆盖/冲突字段 |
 | `commits` | `event_id, utterance_id, committed_at`；一次录音终态只提交一次的去重记录 |
 | `evidence` | `rule_id, utterance_id, kind, occurrences, stage, created_at`；`occurrences` 记同句次数但每个录音一行独立证据；`kind` 区分 `correction/reverted` |
 | `meta` | `db_generation`；`memory clear` 会更换代次以隔离迟到事件 |
@@ -103,9 +119,9 @@ s2t-memory setup       # 查看已编译的 enhance_options
 | `feedback_daily` / `feedback_occurrences`、`observations.extra_hits` | schema 3 的反馈归因（`kept`/`reverted`/`competing`/`unknown`）与额外命中标记 |
 | 项目词包、项目拒绝与导出授权 | schema 4；插件只在项目已注册时才随请求传入 `project_id`（见“项目 / 文档 / 会话上下文”），不管理项目词包 |
 | 候选词库、版本、索引与热词授权 | schema 5；启用的个人/项目词库提供只读建议，经 `:S2TMemory dictionary` 管理 |
-| `PRAGMA user_version` | schema 版本，当前 `5` |
+| `PRAGMA user_version` | schema 版本，当前 `6` |
 
-不持久化完整句子、左右上下文、音频、目标参数或模型提示词；日志只记录长度/状态/错误码，不记录正文。未审/暂停项与相关证据、过期观察/竞争/反馈与窗口外汇总按 30 天清理，active 规则保留至用户删除，事件接收窗口 24 小时。schema 1–4 旧库不会被只读 `correct` 隐式迁移，需先执行 `memory init`（升级前生成 `memory.sqlite3.bak.v<旧版本>`）。
+不持久化完整句子、左右上下文、音频、目标参数或模型提示词；日志只记录长度/状态/错误码，不记录正文。未审/暂停项与相关证据、过期观察/竞争/反馈与窗口外汇总按 30 天清理，active 规则保留至用户删除，事件接收窗口 24 小时。schema 1–5 旧库不会被只读 `correct` 隐式迁移，需先执行 `memory init`（升级前生成 `memory.sqlite3.bak.v<旧版本>`；schema 5→6 为 `bak.v5`）。
 
 ## 第一次真实启用与看效果
 
@@ -126,10 +142,13 @@ Neovim：
 :S2TMemory list --state active
 :S2TMemory list --state paused
 :S2TMemory list
-:S2TMemory approve ID [--confirm-conflict] [--expected-revision N]
-:S2TMemory approve-batch ID@revision ... [--confirm-conflict]
-:S2TMemory confirm add --db-generation G --source S --target T [--state active|pending] [--confirm-conflict] [--related ID@REV] [--yes]
-:S2TMemory confirm approve --db-generation G --rule-id ID --expected-revision N --expected-source S --expected-target T [--confirm-conflict] [--related ID@REV] [--yes]
+:S2TMemory approve ID [--confirm-conflict] [--expected-revision N] [--match-mode M] [--preview-token T]
+:S2TMemory approve-batch ID@revision[@match_mode[@preview_token]] ... [--match-mode M] [--preview-token T] [--confirm-conflict]
+:S2TMemory confirm add --db-generation G --source S --target T [--state active|pending] [--match-mode M] [--preview-token T] [--confirm-conflict] [--related ID@REV] [--yes]
+:S2TMemory confirm approve --db-generation G --rule-id ID --expected-revision N --expected-source S --expected-target T [--match-mode M] [--preview-token T] [--confirm-conflict] [--related ID@REV] [--yes]
+:S2TMemory preview --source S --target T [--match-mode M] [--text TEXT] [--rule-id ID]
+:S2TMemory mode-preview --ids ID,... [--to-mode M] [--samples FILE.jsonl] [--details] [--output FILE]
+:S2TMemory mode-apply --manifest FILE
 :S2TMemory policy
 :S2TMemory policy --mode shadow
 :S2TMemory policy --mode auto --confirm-version dynamic-v2
@@ -148,8 +167,8 @@ Neovim：
 ```
 
 - `review --group-by-term` 按目标词分组显示别名、独立票数、出现次数、天数、反馈与风险原因（暂停/冲突/竞争目标），不会自动批准。
-- `approve-batch` 使用 `ID@revision` 形式（如 `r-1@2`）一次性提交所选规则；任何一项 revision 过期或冲突会整批回滚。
-- `confirm` 是原子建议确认（对应 CLI `memory confirm`）：携带 `--db-generation` 与可选 `--related ID@REV`，`add` 需要 `--source/--target`（默认 `--state active`），`approve` 需要 `--rule-id/--expected-revision/--expected-source/--expected-target`；未带 `--yes` 时先交互确认，任一校验失败（`stale_generation`/`stale_suggestion`/`suppressed`/`revision_mismatch`/`conflict`/`duplicate`）整笔拒绝零写入。它只用于用户明确发起的确认，正常语音流程不会自动调用。
+- `approve-batch` 使用 `ID@revision` 形式（如 `r-1@2`），可附加 `@match_mode` 与 `@preview_token` 或使用 `--match-mode`/`--preview-token` 默认值；任何一项 revision 过期或冲突会整批回滚。插件把 stdin 中的 `items` 逐条携带 `match_mode`/`preview_token` 传给 CLI。
+- `confirm` 是原子建议确认（对应 CLI `memory confirm`）：携带 `--db-generation` 与可选 `--related ID@REV`，`add` 需要 `--source/--target`（默认 `--state active`），`approve` 需要 `--rule-id/--expected-revision/--expected-source/--expected-target`；两者均可带 `--match-mode`/`--preview-token`（短词放宽模式必须带当前令牌）；未带 `--yes` 时先交互确认，任一校验失败（`stale_generation`/`stale_suggestion`/`suppressed`/`revision_mismatch`/`conflict`/`duplicate`）整笔拒绝零写入。它只用于用户明确发起的确认，正常语音流程不会自动调用。
 - `policy` 只读查看当前模式；切换 `shadow`/`legacy` 可关闭自动晋升，`auto` 必须带 `--confirm-version dynamic-v2` 且同版本已有合格类别。`observe` 展示模式不改正文，但 `auto` 仍会更新存储规则。
 - `stats` / `evaluate` / `observations list` / `explain` 为只读诊断命令，不创建或迁移数据库；`observations` 默认隐藏词形，需显式 `--show-words`。
 - `export-hotwords` 只导出已明确确认且 `active` 的目标词，一行一个，文件 `0600`；不包含错误写法、计数或历史。
@@ -167,6 +186,9 @@ s2t-memory --data-dir "$MEM" memory list --state paused
 s2t-memory --data-dir "$MEM" memory export --output "$HOME/Desktop/s2t-memory-rules.json"
 s2t-memory --data-dir "$MEM" memory export-hotwords --output "$HOME/Desktop/s2t-hotwords.txt"
 s2t-memory --data-dir "$MEM" memory policy
+s2t-memory --data-dir "$MEM" memory preview --source "Open Code" --target Opencode --match-mode normalized --text "用OPEN-CODE写代码"
+s2t-memory --data-dir "$MEM" memory mode-preview --ids <RULE_ID> --output manifest.json
+s2t-memory --data-dir "$MEM" memory mode-apply --manifest manifest.json
 s2t-memory --data-dir "$MEM" stats
 s2t-memory --data-dir "$MEM" evaluate
 s2t-memory --data-dir "$MEM" observations list
@@ -179,7 +201,7 @@ SQLite 只读查询：
 DB="$HOME/Library/Application Support/s2t-memory/memory.sqlite3"
 sqlite3 -readonly "$DB" "PRAGMA user_version;"
 sqlite3 -readonly "$DB" "SELECT * FROM meta;"
-sqlite3 -readonly "$DB" "SELECT id,state,origin,revision,source,target,created_at,updated_at FROM rules ORDER BY created_at DESC;"
+sqlite3 -readonly "$DB" "SELECT id,state,origin,revision,match_mode,source,target,created_at,updated_at FROM rules ORDER BY created_at DESC;"
 sqlite3 -readonly "$DB" "SELECT r.source,r.target,e.utterance_id,e.kind,e.occurrences,e.stage,e.created_at FROM evidence e JOIN rules r ON r.id=e.rule_id ORDER BY e.created_at DESC LIMIT 50;"
 sqlite3 -readonly "$DB" "SELECT event_id,utterance_id,committed_at FROM commits ORDER BY committed_at DESC LIMIT 20;"
 ```
@@ -217,6 +239,7 @@ printf '%s\n' '{"v":1,"before":"用牛维姆。","after":"用Neovim。","applied
 - `revision_mismatch`：批量批准或带预期版本批准时规则 revision 已变化；整批未写入，重新读取审核列表后再确认。
 - `stale_generation`：`memory confirm` 携带的库代次已过期（例如 `memory clear` 之后）；`stale_suggestion`：关联规则或建议规则 revision/词形已变化；`suppressed`：词对处于 rejected/disabled/paused 抑制；`duplicate`：规则已存在。以上均零写入。
 - `bad_arguments`：`--enhance` 含未知/未编译项（或 CLI 参数非法）；插件按故障降级回退原文，不改库。
+- `preview_required` / `stale_suggestion` / `invalid_rule`：短词放宽模式缺少或过期预览令牌，或来源/模式非法；零写入，重新执行 `:S2TMemory preview` 后使用新令牌。`mode-apply` 的 `stale_generation`/`revision_mismatch`/`conflict`/`stale_suggestion` 均整笔回滚。
 - `learn` 响应中的 `conflicts` 为明确竞争提示数；`feedback` 为本次写入的保底反馈类别计数（`kept`/`reverted`/`competing`/`unknown`）。精确改回 active revision 会立即暂停规则并写 `reverted` 反馈，不创建反向规则。
 - 新规则首次只在 `pending`；单字素（如 `狗 → Go`）、保护原因、英译英、标识符子串（`Go` 不匹配 `Google`）、路径/命令/参数/URL/密钥片段不会自动替换。
-- 回滚：将 `memory.mode` 改回 `off` 并重启，保留原历史；需要恢复旧库时先保存当前目录，再按匹配版本备份恢复 `memory.sqlite3`，不要把高 schema 库交给旧二进制写入。
+- 回滚：将 `memory.mode` 改回 `off` 并重启，保留原历史；单个模式误改可用 `mode-apply` 返回的 `reverse_manifest` 恢复旧模式；回退旧二进制前先停写并保留当前库，再在独立目录恢复匹配备份 `memory.sqlite3.bak.v5`（`0600`），不要把 schema 6 库交给旧二进制写入。

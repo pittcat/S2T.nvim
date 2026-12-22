@@ -152,10 +152,243 @@ local function clean_value(value)
   return sanitize_line(value)
 end
 
+local function format_list_values(value, limit)
+  if type(value) ~= "table" then
+    return ""
+  end
+  local out = {}
+  for i = 1, math.min(#value, limit or 3) do
+    if type(value[i]) == "string" and value[i] ~= "" then
+      table.insert(out, sanitize_line(value[i]))
+    end
+  end
+  return table.concat(out, ",")
+end
+
+local function format_conflicts(value, limit)
+  if type(value) ~= "table" then
+    return ""
+  end
+  local out = {}
+  for i = 1, math.min(#value, limit or 4) do
+    local item = value[i]
+    if type(item) == "table" and item.rule_id ~= nil then
+      local text = clean_value(item.rule_id)
+      local target = clean_value(item.target)
+      if target ~= "" then
+        text = text .. "->" .. target
+      end
+      local state = clean_value(item.state)
+      if state ~= "" then
+        text = text .. "[" .. state .. "]"
+      end
+      table.insert(out, text)
+    end
+  end
+  return table.concat(out, ",")
+end
+
+local function format_rule_mode_suffix(rule)
+  if type(rule) ~= "table" then
+    return ""
+  end
+  local parts = {}
+  local current = clean_value(rule.match_mode)
+  if current ~= "" then
+    table.insert(parts, "mode=" .. current)
+  end
+  local recommended = clean_value(rule.recommended_match_mode)
+  if recommended ~= "" then
+    local rec = "推荐=" .. recommended
+    local reason = clean_value(rule.recommendation_reason)
+    if reason ~= "" then
+      rec = rec .. "(" .. reason .. ")"
+    end
+    table.insert(parts, rec)
+  end
+  local risk = clean_value(rule.recommendation_risk)
+  if risk ~= "" then
+    table.insert(parts, "风险=" .. risk)
+  end
+  local covered = format_list_values(rule.coverage_examples, 3)
+  if covered ~= "" then
+    table.insert(parts, "覆盖=" .. covered)
+  end
+  local not_covered = format_list_values(rule.not_covered_examples, 2)
+  if not_covered ~= "" then
+    table.insert(parts, "不覆盖=" .. not_covered)
+  end
+  local conflicts = format_conflicts(rule.conflicts, 4)
+  if conflicts ~= "" then
+    table.insert(parts, "冲突=" .. conflicts)
+  end
+  if #parts == 0 then
+    return ""
+  end
+  return "  " .. table.concat(parts, "  ")
+end
+
 local function format_rule_line(rule)
-  return string.format("- %s  [%s] rev=%s  %s -> %s",
+  return string.format("- %s  [%s] rev=%s  %s -> %s%s",
     clean_value(rule.id), clean_value(rule.state), clean_value(rule.revision),
-    clean_value(rule.source), clean_value(rule.target))
+    clean_value(rule.source), clean_value(rule.target), format_rule_mode_suffix(rule))
+end
+
+local function format_diagnostics(side, limit)
+  local lines = {}
+  local diagnostics = type(side) == "table" and type(side.diagnostics) == "table"
+    and side.diagnostics or {}
+  local shown = math.min(#diagnostics, limit or 16)
+  for i = 1, shown do
+    local diag = diagnostics[i]
+    if type(diag) == "table" then
+      local winner = clean_value(diag.winner_rule_id)
+      local suffix = winner ~= "" and ("  由=" .. winner) or ""
+      local range = type(diag.source_bytes) == "table"
+        and string.format("[%s,%s)", clean_value(diag.source_bytes[1]), clean_value(diag.source_bytes[2]))
+        or ""
+      lines[#lines + 1] = string.format("  - %s rule=%s mode=%s %s %s->%s%s",
+        sanitize_line(clean_value(diag.reason)), clean_value(diag.rule_id),
+        clean_value(diag.match_mode), range, sanitize_line(clean_value(diag.from)),
+        sanitize_line(clean_value(diag.to)), suffix)
+    end
+  end
+  if #diagnostics > shown then
+    lines[#lines + 1] = string.format("  ... 其余 %d 条诊断省略", #diagnostics - shown)
+  end
+  return lines
+end
+
+local function format_preview_result(res)
+  local preview = type(res.preview) == "table" and res.preview or res or {}
+  local lines = {
+    string.format("S2T memory 预览：%s -> %s mode=%s 推荐=%s%s",
+      clean_value(preview.source), clean_value(preview.target),
+      clean_value(preview.match_mode), clean_value(preview.recommended_match_mode),
+      clean_value(preview.recommendation_reason) ~= ""
+        and ("(" .. clean_value(preview.recommendation_reason) .. ")") or ""),
+  }
+  local risk = clean_value(preview.recommendation_risk)
+  if risk ~= "" then
+    lines[#lines + 1] = "风险：" .. risk
+  end
+  local baseline_applied = type(preview.baseline) == "table" and type(preview.baseline.applied) == "table"
+    and #preview.baseline.applied or 0
+  local proposed_applied = type(preview.proposed) == "table" and type(preview.proposed.applied) == "table"
+    and #preview.proposed.applied or 0
+  lines[#lines + 1] = string.format("文本=%s（%s） 当前命中=%d 拟变更后命中=%d",
+    preview.simulated and "模拟生成" or "用户提供",
+    preview.simulated and (clean_value(preview.sample_text)) or "原文不落库",
+    baseline_applied, proposed_applied)
+  local covered = format_list_values(preview.coverage_examples, 5)
+  if covered ~= "" then
+    lines[#lines + 1] = "覆盖示例：" .. covered
+  end
+  local not_covered = format_list_values(preview.not_covered_examples, 3)
+  if not_covered ~= "" then
+    lines[#lines + 1] = "不覆盖：" .. not_covered
+  end
+  local conflicts = format_conflicts(preview.conflicts, 8)
+  if conflicts ~= "" then
+    lines[#lines + 1] = "冲突：" .. conflicts
+  end
+  local diag_lines = format_diagnostics(preview.proposed, 16)
+  if #diag_lines > 0 then
+    lines[#lines + 1] = "拟变更诊断："
+    for _, line in ipairs(diag_lines) do
+      lines[#lines + 1] = line
+    end
+  else
+    lines[#lines + 1] = "拟变更诊断：无命中或跳过"
+  end
+  if preview.preview_required then
+    lines[#lines + 1] = "需要预览令牌（写入时传 --preview-token）：" .. clean_value(preview.preview_token)
+  end
+  return lines
+end
+
+local function format_manifest_entries(manifest, prefix)
+  local lines = {}
+  for _, entry in ipairs(type(manifest) == "table" and type(manifest.entries) == "table"
+    and manifest.entries or {}) do
+    local token = clean_value(entry.preview_token)
+    lines[#lines + 1] = string.format("%s%s mode %s -> %s 预期版本=%s 推荐=%s%s%s%s",
+      prefix or "- ", clean_value(entry.rule_id), clean_value(entry.old_mode),
+      clean_value(entry.new_mode), clean_value(entry.expected_revision),
+      clean_value(entry.recommended_mode),
+      token ~= "" and (" 令牌=" .. token) or "",
+      type(entry.conflicts) == "table" and #entry.conflicts > 0
+        and (" 冲突=" .. format_conflicts(entry.conflicts, 4)) or "",
+      entry.selected == false and " [未选中]" or "")
+  end
+  return lines
+end
+
+local function format_mode_preview_result(res)
+  local manifest = type(res.manifest) == "table" and res.manifest or res or {}
+  local entries = type(manifest.entries) == "table" and manifest.entries or {}
+  local skipped = type(manifest.skipped) == "table" and manifest.skipped or {}
+  local lines = {
+    string.format("S2T memory 模式清单：代次=%s 可应用=%d 跳过=%d",
+      clean_value(manifest.db_generation), #entries, #skipped),
+  }
+  for _, line in ipairs(format_manifest_entries(manifest, "- ")) do
+    lines[#lines + 1] = line
+  end
+  for _, item in ipairs(skipped) do
+    lines[#lines + 1] = string.format("- 跳过 %s：%s mode=%s 推荐=%s",
+      clean_value(item.rule_id), clean_value(item.reason), clean_value(item.match_mode),
+      clean_value(item.recommended_mode))
+  end
+  local samples = manifest.samples
+  if type(samples) == "table" then
+    local accuracy = ""
+    if samples.annotated_samples ~= nil and samples.annotated_samples ~= vim.NIL then
+      accuracy = string.format(" 有标注=%s 前正确率=%s 后正确率=%s",
+        clean_value(samples.annotated_samples),
+        clean_value(samples.sentence_accuracy_before),
+        clean_value(samples.sentence_accuracy_after))
+    end
+    lines[#lines + 1] = string.format(
+      "样本回放：条数=%s 变化句=%s 当前命中=%s 拟变更命中=%s 新增命中=%s 冲突候选=%s 保护拦截=%s 边界跳过=%s%s",
+      clean_value(samples.samples), clean_value(samples.changed_sentences),
+      clean_value(samples.baseline_hits), clean_value(samples.proposed_hits),
+      clean_value(samples.new_hits), clean_value(samples.ambiguous_candidates),
+      clean_value(samples.protected_candidates), clean_value(samples.boundary_rejected_candidates),
+      accuracy)
+    if type(samples.before_correct_after_wrong_lines) == "table"
+      and #samples.before_correct_after_wrong_lines > 0 then
+      local line_numbers = {}
+      for i = 1, math.min(#samples.before_correct_after_wrong_lines, 20) do
+        table.insert(line_numbers, clean_value(samples.before_correct_after_wrong_lines[i]))
+      end
+      lines[#lines + 1] = "由对变错样本行号：" .. table.concat(line_numbers, ",")
+    end
+    if type(samples.details) == "table" and #samples.details > 0 then
+      lines[#lines + 1] = string.format("明细样本=%d（仅汇总显示，可用 CLI JSON 查看）", #samples.details)
+    end
+  end
+  if #entries > 0 then
+    lines[#lines + 1] = "应用：:S2TMemory mode-apply --manifest <FILE>（仅处理 selected=true 条目）"
+  end
+  return lines
+end
+
+local function format_mode_apply_result(res)
+  local applied = type(res.applied) == "table" and res.applied or {}
+  local reverse = type(res.reverse_manifest) == "table" and res.reverse_manifest.entries or {}
+  local lines = {
+    string.format("S2T memory 模式应用完成：%d 条，反向清单 %d 条", #applied, #reverse),
+  }
+  for _, item in ipairs(applied) do
+    lines[#lines + 1] = string.format("- %s mode %s -> %s rev=%s -> %s",
+      clean_value(item.rule_id), clean_value(item.old_mode), clean_value(item.new_mode),
+      clean_value(item.previous_revision), clean_value(item.new_revision))
+  end
+  if #reverse > 0 then
+    lines[#lines + 1] = "反向清单可再次保存为 JSON 并用 mode-apply 回滚（需重新校验代次/版本/模式）。"
+  end
+  return lines
 end
 
 local function format_feedback(feedback)
@@ -197,9 +430,9 @@ local function format_memory_result(action, argv, res)
           local reasons = type(alias.risk_reasons) == "table" and #alias.risk_reasons > 0
             and table.concat(alias.risk_reasons, ",") or ""
           local suffix = reasons ~= "" and (" 风险=" .. sanitize_line(reasons)) or ""
-          lines[#lines + 1] = string.format("  · %s  [%s] rev=%s id=%s%s",
+          lines[#lines + 1] = string.format("  · %s  [%s] rev=%s id=%s%s%s",
             clean_value(alias.source), clean_value(alias.state), clean_value(alias.revision),
-            clean_value(alias.id), suffix)
+            clean_value(alias.id), format_rule_mode_suffix(alias), suffix)
         end
       end
       return lines
@@ -221,6 +454,15 @@ local function format_memory_result(action, argv, res)
       text = text .. " policy_version=" .. clean_value(res.policy_version)
     end
     return { text }
+  end
+  if action == "preview" then
+    return format_preview_result(res)
+  end
+  if action == "mode-preview" then
+    return format_mode_preview_result(res)
+  end
+  if action == "mode-apply" then
+    return format_mode_apply_result(res)
   end
   if action == "export" then
     return { string.format("S2T memory 已导出 %s 条规则到 %s",
@@ -351,33 +593,95 @@ local function format_memory_result(action, argv, res)
     if action == "confirm" then
       return { "S2T memory 已确认 " .. format_rule_line(res.rule) }
     end
-    return { string.format("S2T memory: %s -> %s [%s] rev=%s",
+    return { string.format("S2T memory: %s -> %s [%s] rev=%s%s",
       clean_value(res.rule.source), clean_value(res.rule.target),
-      clean_value(res.rule.state), clean_value(res.rule.revision)) }
+      clean_value(res.rule.state), clean_value(res.rule.revision),
+      format_rule_mode_suffix(res.rule)) }
   end
   return { "S2T memory: " .. sanitize_line(action) .. " ok" }
+end
+
+local MATCH_MODES = {
+  exact = true,
+  case_insensitive = true,
+  normalized = true,
+}
+
+local function clear_match_mode(value)
+  return type(value) == "string" and MATCH_MODES[value] == true
+end
+
+local function split_approve_token(token)
+  local parts = {}
+  for part in (token .. "@"):gmatch("(.-)@") do
+    table.insert(parts, part)
+  end
+  return parts
 end
 
 local function parse_approve_batch_args(argv)
   local items = {}
   local confirm_conflict = false
-  for i = 2, #argv do
+  local default_mode = nil
+  local default_token = nil
+  local i = 2
+  while i <= #argv do
     local token = argv[i]
     if token == "--confirm-conflict" then
       confirm_conflict = true
+      i = i + 1
+    elseif token == "--match-mode" then
+      local value = argv[i + 1]
+      if value == nil or value:sub(1, 2) == "--" then
+        return nil, "--match-mode 需要值"
+      end
+      if not clear_match_mode(value) then
+        return nil, "--match-mode 只能是 exact|case_insensitive|normalized"
+      end
+      default_mode = value
+      i = i + 2
+    elseif token == "--preview-token" then
+      local value = argv[i + 1]
+      if value == nil or value == "" or value:sub(1, 2) == "--" then
+        return nil, "--preview-token 需要值"
+      end
+      default_token = value
+      i = i + 2
     elseif token:sub(1, 2) == "--" then
       return nil, "不支持的参数：" .. token
     else
-      local id, revision_text = token:match("^(.+)@(%d+)$")
-      local revision = tonumber(revision_text)
-      if not id or id == "" or not revision or revision < 1 then
-        return nil, "approve-batch 需要 ID@revision，例如 r-1@2"
+      local parts = split_approve_token(token)
+      if #parts < 2 or #parts > 4 or parts[1] == "" or not parts[2]:match("^%d+$")
+        or tonumber(parts[2]) < 1 then
+        return nil, "approve-batch 需要 ID@revision[@match_mode[@preview_token]]，例如 r-1@2"
       end
-      items[#items + 1] = { id = id, expected_revision = revision }
+      local item = { id = parts[1], expected_revision = tonumber(parts[2]) }
+      if #parts >= 3 then
+        if not clear_match_mode(parts[3]) then
+          return nil, "--match-mode 只能是 exact|case_insensitive|normalized"
+        end
+        item.match_mode = parts[3]
+      end
+      if #parts == 4 then
+        if parts[4] == "" then
+          return nil, "approve-batch preview_token 不能为空"
+        end
+        item.preview_token = parts[4]
+      end
+      items[#items + 1] = item
+      i = i + 1
     end
   end
   if #items == 0 then
     return nil, "approve-batch 需要至少一个 ID@revision"
+  end
+  for _, item in ipairs(items) do
+    if item.match_mode == nil and default_mode ~= nil then
+      item.match_mode = default_mode
+    end
+    if item.preview_token == nil and default_token ~= nil then
+      item.preview_token = default_token
+    end
   end
   return { items = items, confirm_conflict = confirm_conflict }, nil
 end
@@ -449,6 +753,21 @@ local function parse_confirm_args(argv)
       if not value then return nil, nil, err end
       payload.expected_target = value
       i = i + 1
+    elseif token == "--match-mode" then
+      local value, err = need_value(i, token)
+      if not value then return nil, nil, err end
+      if not clear_match_mode(value) then
+        return nil, nil, "--match-mode 只能是 exact|case_insensitive|normalized"
+      end
+      payload.match_mode = value
+      i = i + 1
+    elseif token == "--preview-token" then
+      local value, err = need_value(i, token)
+      if not value or value == "" or value:sub(1, 2) == "--" then
+        return nil, nil, "--preview-token 需要值"
+      end
+      payload.preview_token = value
+      i = i + 1
     elseif token == "--related" then
       local value, err = need_value(i, token)
       if not value then return nil, nil, err end
@@ -500,13 +819,14 @@ local function parse_confirm_args(argv)
     end
   end
   local summary
+  local mode_suffix = payload.match_mode ~= nil and ("，match_mode=" .. payload.match_mode) or ""
   if action == "add" then
-    summary = string.format("确认添加规则：%s -> %s（state=%s，代次=%s）？",
+    summary = string.format("确认添加规则：%s -> %s（state=%s%s，代次=%s）？",
       sanitize_line(payload.source), sanitize_line(payload.target),
-      payload.state, sanitize_line(payload.db_generation))
+      payload.state, mode_suffix, sanitize_line(payload.db_generation))
   else
-    summary = string.format("确认批准规则 %s（expected revision=%d，代次=%s）？",
-      sanitize_line(payload.rule_id), payload.expected_revision,
+    summary = string.format("确认批准规则 %s（expected revision=%d%s，代次=%s）？",
+      sanitize_line(payload.rule_id), payload.expected_revision, mode_suffix,
       sanitize_line(payload.db_generation))
   end
   summary = summary .. " 代次/revision 不匹配或冲突将整笔回滚且零写入。"
@@ -658,6 +978,22 @@ local function format_dictionary_result(parsed, res)
         clean_value(res.pending_add), clean_value(res.pending_remove),
         clean_value(res.unchanged)),
     }
+    local rule_suggestions = type(res.rule_suggestions) == "table" and res.rule_suggestions or {}
+    if #rule_suggestions > 0 then
+      lines[#lines + 1] = string.format("规则模式建议：%d 条（只读，不写入或激活个人规则）", #rule_suggestions)
+      for i = 1, math.min(#rule_suggestions, 10) do
+        local item = rule_suggestions[i]
+        if type(item) == "table" then
+          lines[#lines + 1] = string.format("- %s -> %s 推荐=%s 来源=%s%s",
+            clean_value(item.source), clean_value(item.target),
+            clean_value(item.recommended_match_mode), clean_value(item.source_origin),
+            clean_value(item.risk) ~= "" and (" 风险=" .. clean_value(item.risk)) or "")
+        end
+      end
+      if #rule_suggestions > 10 then
+        lines[#lines + 1] = string.format("  ... 其余 %d 条规则建议省略", #rule_suggestions - 10)
+      end
+    end
     if type(res.preview_token) == "string" and res.preview_token ~= "" then
       lines[#lines + 1] = "应用：:S2TMemory dictionary import ... --apply --preview-token " .. res.preview_token
     end
@@ -696,13 +1032,16 @@ local function run_memory_command(raw)
     echo_visible({
       "S2TMemory init|list [--state S]|review [--group-by-term]",
       "S2TMemory policy [--mode legacy|shadow|auto] [--confirm-version V]",
-      "S2TMemory approve ID [--confirm-conflict] [--expected-revision N]",
-      "S2TMemory approve-batch ID@revision ... [--confirm-conflict]",
+      "S2TMemory approve ID [--confirm-conflict] [--expected-revision N] [--match-mode M] [--preview-token T]",
+      "S2TMemory approve-batch ID@revision[@match_mode[@preview_token]] ... [--match-mode M] [--preview-token T] [--confirm-conflict]",
       "S2TMemory reject ID|disable ID|delete ID|clear （交互确认）",
-      "S2TMemory confirm add --db-generation G --source S --target T [--state active|pending] [--confirm-conflict] [--related ID@REV] [--yes]",
-      "S2TMemory confirm approve --db-generation G --rule-id ID --expected-revision N --expected-source S --expected-target T [--confirm-conflict] [--related ID@REV] [--yes]",
-      "S2TMemory add --source S --target T [--state pending|active]",
-      "S2TMemory edit ID [--source S] [--target T]",
+      "S2TMemory confirm add --db-generation G --source S --target T [--state active|pending] [--match-mode M] [--preview-token T] [--confirm-conflict] [--related ID@REV] [--yes]",
+      "S2TMemory confirm approve --db-generation G --rule-id ID --expected-revision N --expected-source S --expected-target T [--match-mode M] [--preview-token T] [--confirm-conflict] [--related ID@REV] [--yes]",
+      "S2TMemory add --source S --target T [--state pending|active] [--match-mode exact|case_insensitive|normalized] [--preview-token T]",
+      "S2TMemory edit ID [--source S] [--target T] [--match-mode M] [--expected-revision N] [--preview-token T]",
+      "S2TMemory preview --source S --target T [--match-mode M] [--text TEXT] [--rule-id ID]",
+      "S2TMemory mode-preview --ids ID,... [--to-mode M] [--samples FILE.jsonl] [--details] [--output FILE]",
+      "S2TMemory mode-apply --manifest FILE",
       "S2TMemory export --output PATH|export-hotwords --output PATH",
       "S2TMemory import --input PATH [--apply]|cleanup",
       "S2TMemory dictionary import --input FILE --format txt|json --name NAME --scope personal|project [--project-id ID] [--source S --license L] [--apply --preview-token T]",
@@ -839,7 +1178,8 @@ end
 local function complete_memory(arg_lead)
   local items = {
     "init", "list", "review", "policy", "approve", "approve-batch", "confirm",
-    "reject", "disable", "delete", "clear", "add", "edit", "export",
+    "reject", "disable", "delete", "clear", "add", "edit", "preview",
+    "mode-preview", "mode-apply", "export",
     "export-hotwords", "import", "dictionary", "cleanup", "stats", "evaluate", "observations",
     "explain",
   }
