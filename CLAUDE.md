@@ -7,6 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - **未经用户明确允许，绝对禁止创建新分支**（包括 `git checkout -b`、`git switch -c`、`git worktree` 创建新分支等任何形式）。默认只在当前分支上工作；`main` 上可以直接提交。需要分支时先询问用户并获得明确同意。
 - **接收端插件改动后必须脚本部署并校验**：凡修改 `lua/s2t/output/claude_plugin/**`、`receiver/extensions/**`、Claude receiver hub 安装逻辑或 `scripts/install-receiver-plugins.*`，测试通过后必须运行 `./scripts/install-receiver-plugins.sh`，完成本机 Claude Code 插件与 Pi/OMP 扩展的安装/更新以及模板一致性、权限、密钥隔离和 Hub 校验（可再用 `--verify-only` 复核）。不要在交付时要求用户进入 Neovim 手动执行 `:S2TClaudeUpdate` / `:S2TPiInstall` / `:S2TOmpInstall`。若修改了 `receiver/*.go` 或 Go Hub，先运行 `./scripts/build-receiver-hub.sh`。
 - **脚本与 Neovim 安装命令必须保持同一套安装约定**：两者共用安装目录、`.s2t-install.json` 所有权标记和密钥策略；更新时必须复用已有 Pi/OMP agent secret（`setup-agent --ensure`），拒绝覆盖非自有目录，Claude 插件刷新不得丢弃 `agent_secrets`，避免重复安装、凭据无故轮换或两边冲突。
+- **功能变化必须同步适配 Skill**：凡修改 S2T 的功能性契约或行为（如命令、配置项与配置合并语义、目标绑定与投递流程、SSH/tmux/cmux 路由与协议、接收端或 Hub 接口与生命周期等），必须同步检查并适配 `skills/` 下相关 Skill（`SKILL.md`、`references/`、`scripts/` 中的字段名、流程与假设），不能只改功能而留下过期 Skill。改动 Skill 后须通过测试（`PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s skills/tests`），再执行 `./skills/install.sh` 安装更新本机 Skill，并用 `./skills/install.sh --verify-only` 复核。若核对后确认现有 Skill 不受影响，须在交付说明中写明“已核对 Skill，无需适配”及理由。
 
 ## Project Overview
 
@@ -67,6 +68,7 @@ S2T.nvim is a Neovim plugin for speech-to-text transcription and text polishing.
 - **lua/s2t/output/claude_plugin/** - Claude Code function-hook receiver plugin (hooks.json + receiver.js)
 - **receiver/** - Optional Go backend for the receiver hub (`hub.go`, `main.go`)
 - **tests/** - Offline test suite (`nvim --headless -u tests/minimal_init.lua -l tests/run.lua`)
+- **skills/** - Agent skill sources (`s2t-remote-target`) with standalone installer (`skills/install.py` / `install.sh`); tests via `python3 -m unittest discover -s skills/tests`
 - **lua/s2t/config.lua** - Configuration management (loads defaults, merges file/env)
 - **lua/s2t/health.lua** - Health check implementation (`:checkhealth s2t`)
 - **lua/s2t/bridge/doubao_bridge.py** - Python WebSocket bridge for Doubao ASR
