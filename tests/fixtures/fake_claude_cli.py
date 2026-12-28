@@ -80,7 +80,7 @@ def main(argv: list[str]) -> int:
                 "id": "s2t-claude-receiver@s2t-local",
                 "installPath": install_path,
                 "scope": "user",
-                "version": "0.4.1",
+                "version": "0.5.0",
             })
         print(json.dumps({"plugins": plugins}))
         return 0

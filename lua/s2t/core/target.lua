@@ -127,6 +127,9 @@ function M.source_of(target)
   if target.source == "tmux" or target.source == "ssh" then
     return target.source
   end
+  if type(target.location) == "table" and target.location.type == "ssh_tty" then
+    return "ssh"
+  end
   if type(target.location) == "table" and target.location.type == "tmux" then
     return target.host and "ssh" or "tmux"
   end
@@ -232,6 +235,16 @@ local function target_identity_key(target)
     }, ":")
   end
   local loc = type(target.location) == "table" and target.location or {}
+  if loc.type == "ssh_tty" then
+    return table.concat({
+      "ssh_tty",
+      tostring(target.host or ""),
+      tostring(loc.location_id or ""),
+      tostring(target.session_id or ""),
+      tostring(target.agent or target.kind or ""),
+      tostring(target.generation or ""),
+    }, ":")
+  end
   return table.concat({
     source,
     tostring(target.host or "local"),
@@ -247,7 +260,22 @@ end
 
 M.target_identity_key = target_identity_key
 
+local function ssh_tty_label(target, loc)
+  local host = target.host_label or target.alias or target.host or "?"
+  local tty = tostring(loc.tty or target.tty or "?"):gsub("^/dev/", "")
+  local agent = target.agent or target.kind or "agent"
+  local agent_label = agent == "claude" and "Claude" or agent == "pi" and "Pi"
+    or agent == "omp" and "OMP" or tostring(agent)
+  local sid = tostring(target.session_id or ""):gsub("[^%w]", ""):sub(1, 8)
+  return string.format("%s · SSH · %s · %s · %s",
+    tostring(host), tty, agent_label, sid ~= "" and sid or "-")
+end
+
 local function format_tmux_label(target)
+  local loc = type(target.location) == "table" and target.location or {}
+  if loc.type == "ssh_tty" then
+    return ssh_tty_label(target, loc)
+  end
   local host = target.host_label or target.alias or target.host
   local host_prefix = (type(host) == "string" and host ~= "") and (host .. " · ") or ""
   local session = target.session_title or target.session_name or "?"
@@ -295,9 +323,29 @@ local function normalize_binding_fields(candidate)
     server_start = candidate.server_start,
     socket = candidate.socket,
     cwd = candidate.cwd,
+    metadata_only = candidate.metadata_only,
+    foreground = candidate.foreground,
+    screen_preview = candidate.screen_preview,
   }
+  if type(target.location) == "table" and target.location.type == "ssh_tty" then
+    target.pane_id = nil
+    target.pane_tty = nil
+    target.visible = nil
+    target.attached = nil
+    target.hidden_reason = nil
+    target.metadata_only = true
+    target.screen_preview = false
+    target.tty = target.tty or target.location.tty
+    if type(target.location) == "table" then
+      target.location.pane_id = nil
+    end
+    target.label = ssh_tty_label(target, target.location)
+  end
   if not target.short_id then
-    if type(target.surface_id) == "string" and target.surface_id ~= "" then
+    if type(target.location) == "table" and target.location.type == "ssh_tty"
+      and type(target.location.tty) == "string" then
+      target.short_id = (target.location.tty:gsub("^/dev/", ""))
+    elseif type(target.surface_id) == "string" and target.surface_id ~= "" then
       local compact = target.surface_id:gsub("-", ""):lower()
       target.short_id = compact:sub(1, 8)
     elseif source ~= "cmux" then
@@ -323,6 +371,10 @@ local function valid_location(location)
   if type(location) ~= "table" then
     return false
   end
+  if location.type == "ssh_tty" then
+    return type(location.location_id) == "string" and location.location_id ~= ""
+      and type(location.tty) == "string" and location.tty ~= ""
+  end
   return location.type == "tmux"
     and type(location.pane_id) == "string" and location.pane_id ~= ""
     and type(location.socket) == "string" and location.socket ~= ""
@@ -344,6 +396,10 @@ function M.bind(tabpage, candidate)
     end
   else
     if not valid_location(candidate.location) then
+      return nil, "invalid_target"
+    end
+    if candidate.location.type == "ssh_tty"
+      and (source ~= "ssh" or candidate.generation == nil) then
       return nil, "invalid_target"
     end
     if type(candidate.session_id) ~= "string" or candidate.session_id == "" then
@@ -410,12 +466,24 @@ function M.snapshot(tabpage)
   return snap
 end
 
-function M.is_authorized(tabpage, auth_id)
+function M.is_authorized(tabpage, auth_id, target)
   if tabpage == nil or auth_id == nil then
     return false
   end
   local tokens = pending_auth[tabpage]
-  return tokens ~= nil and tokens[auth_id] ~= nil
+  local entry = tokens ~= nil and tokens[auth_id] or nil
+  if entry == nil then
+    return false
+  end
+  if type(target) == "table" then
+    if target.version ~= nil and entry.version ~= target.version then
+      return false
+    end
+    if target_identity_key(target) ~= entry.target_key then
+      return false
+    end
+  end
+  return true
 end
 
 function M.release_auth(tabpage, auth_id)
@@ -643,6 +711,82 @@ function M.refresh(tabpage, opts, cb)
         binding.label, nil))
     end)
     return nil
+  end
+  if source == "ssh" then
+    local ok_ssh, ssh = pcall(require, "s2t.output.ssh")
+    if not ok_ssh or type(ssh.inspect_target) ~= "function" then
+      vim.schedule(function()
+        cb(normalized_info(binding, "error", false, "provider_unavailable", binding.label, nil))
+      end)
+      return nil
+    end
+    return ssh.inspect_target(binding, opts, function(res)
+      local current = bindings[tabpage]
+      if not current then
+        cb({ bound = false, status = "unbound", visible = false, reason = "unbound" })
+        return
+      end
+      if seq ~= refresh_seq[tabpage] or current.version ~= bound_version then
+        local stale = copy(current)
+        local info = normalized_info(stale, stale.preview_status or "stale", false,
+          "stale_refresh", stale.label, nil)
+        info.stale = true
+        cb(info)
+        return
+      end
+      local is_tty = type(current.location) == "table" and current.location.type == "ssh_tty"
+      if res and res.ok == true and res.status == "ok" and type(res.target) == "table" then
+        local fresh = res.target
+        for _, field in ipairs({
+          "label", "location", "actions", "generation", "capability_reason", "tty",
+          "terminal", "short_id", "cwd", "foreground", "metadata_only", "screen_preview",
+          "visible", "session_name", "window_name", "pane_tty",
+        }) do
+          if fresh[field] ~= nil then
+            current[field] = copy(fresh[field])
+          end
+        end
+        current.preview_status = "ok"
+        current.preview_reason = res.reason or "ok"
+        emit({ type = "update", tabpage = tabpage, binding = copy(current) })
+        local info = normalized_info(current, "ok", current.visible == true,
+          res.reason or "ok", current.label, fresh)
+        info.ready = true
+        info.actions = copy(current.actions)
+        info.generation = current.generation
+        info.capability_reason = current.capability_reason
+        info.hub = copy(res.hub)
+        info.hub_online = res.hub_online ~= false
+        info.hub_capabilities = copy(res.hub_capabilities)
+        info.helper_capabilities = copy(res.helper_capabilities)
+        info.metadata_only = is_tty or res.metadata_only == true
+        info.screen_preview = is_tty and false or res.screen_preview
+        info.foreground = res.foreground
+        cb(info)
+        return
+      end
+      local status = (res and res.status) or "error"
+      local reason = (res and res.reason) or (res and res.error) or "refresh_failed"
+      current.preview_status = status
+      current.preview_reason = reason
+      local info = normalized_info(current, status, false, reason, current.label, nil)
+      info.ready = false
+      info.ok = res and res.ok == true or false
+      info.actions = (res and copy(res.actions)) or copy(current.actions)
+      info.generation = current.generation
+      info.observed_generation = res and res.observed_generation or nil
+      info.capability_reason = (res and res.capability_reason) or current.capability_reason
+      info.next_step = res and res.next_step or nil
+      info.hub = res and copy(res.hub) or nil
+      info.hub_online = res and res.hub_online or false
+      info.hub_error = res and res.hub_error or nil
+      info.hub_capabilities = res and copy(res.hub_capabilities) or nil
+      info.metadata_only = is_tty or (res and res.metadata_only == true) or false
+      info.screen_preview = is_tty and false or (res and res.screen_preview)
+      info.foreground = res and res.foreground
+      info.transport_error = res and res.transport_error or nil
+      cb(info)
+    end)
   end
   return load_provider_state(source, binding, opts, function(res)
     local current = bindings[tabpage]
@@ -981,7 +1125,8 @@ local function dedupe_merged_candidates(candidates)
   local tmux_sessions = {}
   for _, c in ipairs(candidates) do
     if c.source ~= "cmux" and type(c.session_id) == "string" and c.session_id ~= "" then
-      tmux_sessions[c.session_id .. "|" .. tostring(c.agent or "")] = true
+      local host_scope = c.source == "ssh" and tostring(c.host or "") or "local"
+      tmux_sessions[host_scope .. "|" .. c.session_id .. "|" .. tostring(c.agent or "")] = true
     end
   end
   local out = {}
@@ -989,20 +1134,20 @@ local function dedupe_merged_candidates(candidates)
   for _, c in ipairs(candidates) do
     local drop = false
     if c.source == "cmux" and type(c.session_id) == "string" and c.session_id ~= "" then
-      if tmux_sessions[c.session_id .. "|" .. tostring(c.agent or "")] then
+      local host_scope = "local"
+      if tmux_sessions[host_scope .. "|" .. c.session_id .. "|" .. tostring(c.agent or "")] then
         drop = true
       end
     end
     if not drop then
-      local key = table.concat({
-        tostring(c.source or "cmux"), tostring(c.host or ""),
-        tostring(c.surface_id or (c.location and c.location.pane_id) or ""),
-        tostring(c.session_id or ""), tostring(#out),
-      }, "|")
+      local loc = type(c.location) == "table" and c.location or {}
+      local place = loc.location_id or loc.pane_id or (loc.type == "ssh_tty" and loc.tty) or ""
+      local loc_kind = loc.type or ""
+      local host_key = tostring(c.host or "")
       local dedupe_key = table.concat({
-        tostring(c.source or "cmux"), tostring(c.host or ""),
-        tostring(c.surface_id or (c.location and c.location.pane_id) or ""),
-        tostring(c.session_id or ""),
+        tostring(c.source or "cmux"), host_key, loc_kind,
+        tostring(c.surface_id or place or ""),
+        tostring(c.session_id or ""), tostring(c.agent or ""),
       }, "|")
       if c.session_id ~= nil and c.session_id ~= "" and seen[dedupe_key] then
         drop = true

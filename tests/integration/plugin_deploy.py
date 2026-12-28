@@ -19,8 +19,8 @@ import json, os, secrets, sys, tempfile
 args = sys.argv[1:]
 if args and args[0] == "version":
     print(json.dumps({
-        "ok": True, "backend": "go", "protocol": 2, "version": "2.1.0",
-        "template_version": "0.4.1", "agent_extension_version": "1.2.0",
+        "ok": True, "backend": "go", "protocol": 2, "version": "2.2.0",
+        "template_version": "0.5.0", "agent_extension_version": "1.3.0",
     }))
     raise SystemExit(0)
 if not args or args[0] != "setup-agent":
@@ -238,8 +238,63 @@ raise SystemExit(0)
                             "--constants-json"], capture_output=True, text=True, timeout=10)
     assert cproc.returncode == 0, (cproc.stdout, cproc.stderr)
     constants = json.loads(cproc.stdout.strip().splitlines()[-1])
-    assert constants["ok"] is True and constants["template_version"] == "0.4.1", constants
+    assert constants["ok"] is True and constants["template_version"] == "0.5.0", constants
     assert constants["extension_version"], constants
+
+
+def test_default_agent_selection_no_claude(tmp: Path) -> None:
+    base = tmp / "pi-only"
+    home = base / "home"
+    home.mkdir(parents=True)
+    bin_dir = base / "bin"
+    bin_dir.mkdir()
+    pi_cli = bin_dir / "pi"
+    pi_cli.write_text("#!/bin/sh\necho pi/0.73.1\n", encoding="utf-8")
+    os.chmod(pi_cli, 0o700)
+    state = base / "state.json"
+    proc = run([sys.executable, str(HUB_SCRIPT), "setup", "--state-file", str(state),
+                "--port", str(free_port()), "--skip-plugin"])
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+    fake_go = base / "fake-go-hub"
+    fake_go.write_text(FAKE_GO, encoding="utf-8")
+    os.chmod(fake_go, 0o700)
+    pi_ext_root = base / "pi-extensions"
+    env = dict(os.environ)
+    env["HOME"] = str(home)
+    env["PATH"] = str(bin_dir) + ":/usr/bin:/bin"
+    cmd = [
+        sys.executable, str(DEPLOY_SCRIPT), "--json",
+        "--data-dir", str(base), "--state-file", str(state),
+        "--go-binary", str(fake_go), "--pi-dir", str(pi_ext_root),
+        "--claude-cli", "claude", "--omp-cli", "omp-missing",
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30, env=env)
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+    rep = json.loads(proc.stdout)
+    assert rep["ok"] is True, rep
+    assert rep["installed"]["pi"]["status"] == "ok", rep
+    assert "claude" not in rep["installed"], rep
+    assert rep["skipped"]["claude"]["reason"] == "cli_missing", rep
+    assert rep["skipped"]["omp"]["reason"] == "cli_missing", rep
+    secret1 = json.loads(state.read_text(encoding="utf-8"))["agent_secrets"]["pi"]
+    marker = json.loads((pi_ext_root / "s2t-receiver" / ".s2t-install.json").read_text(encoding="utf-8"))
+    assert marker["owned_by"] == "s2t-nvim" and marker["agent"] == "pi"
+    assert marker["template_version"] == "1.3.0", marker
+    assert secret1 not in json.dumps(marker)
+    # Default re-run reuses the Pi secret and default verify-only skips missing CLIs cleanly.
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30, env=env)
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+    rep2 = json.loads(proc.stdout)
+    assert rep2["installed"]["pi"]["secret_reused"] is True, rep2
+    secret2 = json.loads(state.read_text(encoding="utf-8"))["agent_secrets"]["pi"]
+    assert secret1 == secret2
+    vcmd = list(cmd)
+    vcmd.insert(2, "--verify-only")
+    vproc = subprocess.run(vcmd, capture_output=True, text=True, timeout=30, env=env)
+    assert vproc.returncode == 0, (vproc.stdout, vproc.stderr)
+    vrep = json.loads(vproc.stdout)
+    assert vrep["ok"] is True and vrep["verified"]["pi"]["status"] == "ok", vrep
+    assert "claude" not in vrep["verified"], vrep
 
 
 def main() -> int:
@@ -249,6 +304,8 @@ def main() -> int:
         print("PASS plugin deploy: state_preservation")
         test_deploy_script(tmp)
         print("PASS plugin deploy: deploy_script")
+        test_default_agent_selection_no_claude(tmp)
+        print("PASS plugin deploy: default_agent_selection_no_claude")
         test_build_script_target_and_constants(tmp)
         print("PASS plugin deploy: build_script_target_and_constants")
     finally:

@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Remote stdio helper for S2T.nvim SSH tmux targets (KTD4/KTD5).
+"""Remote stdio helper for S2T.nvim SSH tmux and ssh_tty targets (KTD4/KTD5).
 
 Launched over a fixed OpenSSH command (no PTY). Speaks length-limited
 newline-delimited JSON frames on stdin/stdout. Supported operations:
-  list, verify, preview, deliver, diagnose
+  list, status, verify, preview, deliver, diagnose
+`list` is discovery/bootstrap and may auto-start the Hub; `status`, `verify`,
+`preview` (target detail) and pre-send re-verification are read-only and never
+start the Hub. ssh_tty operations never invoke tmux.
 The helper reads only the invoking user's private receiver state, talks to the
 loopback receiver hub with the existing v2 signed/connection-proof protocol,
 and never logs or echoes prompt text or long-term secrets.
@@ -31,6 +34,11 @@ HUB_SERVICE = "s2t-claude-receiver"
 HUB_PROTOCOL = 2
 HUB_CAPABILITIES_TMUX = "tmux_v1"
 HUB_CAPABILITIES_MULTI = "multi_agent_v1"
+HUB_CAPABILITIES_SSH_TTY = "ssh_tty_v1"
+HELPER_CAPABILITIES = ["ssh_tty_v1", "read_only_status_v1"]
+HELPER_VERSION = "1.1.0"
+READONLY_HUB_NEXT_STEP = "远端接收 Hub 未运行或无法核实；请检查接收端安装或启动 Hub，不会自动启动"
+BACKGROUND_NEXT_STEP = "目标当前在后台或已暂停；切回该终端前台后再发送"
 
 PANE_FORMAT = "\t".join([
     "#{pane_id}", "#{pane_tty}", "#{session_id}", "#{window_id}", "#{pane_pid}",
@@ -238,6 +246,21 @@ def get_status(state: dict, state_file: Path):
     return data, caps, None
 
 
+def get_readonly_status(state: dict, timeout: float = 2.0):
+    """Read-only Hub status: (status_data, caps, err, health_info). Never starts Hub."""
+    health, herr = probe_hub(state, timeout=min(0.5, timeout))
+    if health is None:
+        return None, [], herr or "hub_unavailable", None
+    caps = health.get("capabilities") if isinstance(health.get("capabilities"), list) else []
+    status, data = signed_post(state, "/status", {}, timeout=timeout)
+    if status != 200 or not isinstance(data, dict) or not data.get("ok"):
+        err = "hub_unavailable" if status == 0 else "hub_status_failed"
+        return None, caps, err, health
+    if isinstance(data.get("capabilities"), list):
+        caps = data["capabilities"]
+    return data, caps, None, health
+
+
 # ---------- process / tmux observation ----------
 def ps_run(args: list[str], timeout: float = 1.5) -> str:
     # Keep process start identities locale-independent (see hub.go psRun).
@@ -434,12 +457,36 @@ def location_from(state: dict, pane: dict) -> dict:
 def location_matches(session_loc, pane_loc) -> bool:
     if not isinstance(session_loc, dict) or not isinstance(pane_loc, dict):
         return False
-    if session_loc.get("type") != "tmux" or pane_loc.get("type") != "tmux":
+    loc_type = session_loc.get("type")
+    if loc_type != pane_loc.get("type"):
+        return False
+    if loc_type == "ssh_tty":
+        lid_a = session_loc.get("location_id")
+        lid_b = pane_loc.get("location_id")
+        tty_a = session_loc.get("tty")
+        tty_b = pane_loc.get("tty")
+        if not isinstance(lid_a, str) or not lid_a or not isinstance(lid_b, str) or not lid_b:
+            return False
+        if not tty_a or not tty_b:
+            return False
+        return lid_a == lid_b and str(tty_a) == str(tty_b)
+    if loc_type != "tmux":
         return False
     for key in ("pane_id", "socket", "server_pid", "server_start"):
         if str(session_loc.get(key)) != str(pane_loc.get(key)):
             return False
     return True
+
+
+def location_from_session(session_loc: dict) -> dict:
+    return {
+        "type": "ssh_tty",
+        "tty": session_loc["tty"],
+        "location_id": session_loc["location_id"],
+    }
+
+
+ssh_tty_location_from = location_from_session
 
 
 def discover_local_claude_sessions():
@@ -474,18 +521,29 @@ def discover_local_claude_sessions():
 
 # ---------- readiness classification (mirrors Lua receiver_manager) ----------
 STATUS_TEXT = {
-    "connected": "已连接", "unregistered": "未注册", "identity_stale": "会话身份失效",
+    "connected": "已连接", "ok": "已连接", "backgrounded": "目标在后台",
+    "offline": "离线", "unregistered": "未注册", "identity_stale": "会话身份失效",
     "capability_blocked": "接收端版本或能力不兼容，动作已禁用", "hub_unavailable": "服务未启动/不可达",
+    "target_missing": "目标不存在", "invalid_target": "目标无效",
     "disabled": "集成已禁用", "state_corrupt": "状态文件损坏", "state_insecure": "状态文件权限不安全",
     "legacy_state": "旧版状态文件未升级", "identity_mismatch": "服务身份不匹配",
 }
 NEXT_STEPS = {
     "hub_tmux_unsupported": "更新远端 Hub 与接收端插件/扩展并重启会话后重新选择目标；或仅复制文本",
+    "hub_ssh_tty_unsupported": "升级远端 Hub、helper 或接收端插件以支持普通 SSH 终端投递",
     "hub_multi_agent_unsupported": "更新远端 Go Hub 与扩展后重试；或仅复制文本",
     "no_verified_declared_action": "更新客户端插件/扩展或仅复制文本",
     "unregistered": "在目标中启动并加载接收插件/扩展后重新选择目标",
-    "identity_stale": "目标会话已退出或被替换；重新选择目标，原文不会自动重发",
+    "session_not_registered": "目标会话未注册；确认接收插件/扩展已加载后重新选择目标（:S2TTarget）",
+    "session_replaced": "目标会话已被替换；请用 :S2TTarget 重新选择目标，原文不会自动重发",
+    "location_replaced": "目标终端位置已被新会话占用；请用 :S2TTarget 重新选择目标",
+    "location_mismatch": "目标位置与会话不匹配；请用 :S2TTarget 重新选择目标",
+    "generation_missing": "目标缺少注册代次；请用 :S2TTarget 重新选择目标",
+    "identity_stale": "目标会话已退出或被替换；重新选择目标（:S2TTarget），原文不会自动重发",
+    "not_foreground": BACKGROUND_NEXT_STEP,
+    "target_missing": "目标 pane 已消失；请用 :S2TTarget 重新选择目标",
     "hub_unavailable": "查看远端诊断；远端 Hub 会按需启动",
+    "readonly_hub_unavailable": READONLY_HUB_NEXT_STEP,
 }
 
 
@@ -515,16 +573,34 @@ def session_actions(session: dict, caps: list):
 def classify_session(status_data: dict | None, caps: list, target_location: dict,
                      session_id: str | None, agent: str | None,
                      generation=None):
-    if HUB_CAPABILITIES_TMUX not in (caps or []):
+    loc_type = target_location.get("type") if isinstance(target_location, dict) else None
+    caps = caps or []
+    if loc_type == "ssh_tty":
+        if HUB_CAPABILITIES_SSH_TTY not in caps:
+            return {
+                "status": "capability_blocked", "reason": "hub_ssh_tty_unsupported",
+                "next_step": NEXT_STEPS["hub_ssh_tty_unsupported"],
+                "actions": {"fill": False, "submit": False},
+                "capability_reason": "hub_ssh_tty_unsupported", "session": None,
+            }, None
+    elif loc_type == "tmux":
+        if HUB_CAPABILITIES_TMUX not in caps:
+            return {
+                "status": "capability_blocked", "reason": "hub_tmux_unsupported",
+                "next_step": NEXT_STEPS["hub_tmux_unsupported"],
+                "actions": {"fill": False, "submit": False},
+                "capability_reason": "hub_tmux_unsupported", "session": None,
+            }, None
+    else:
         return {
-            "status": "capability_blocked", "reason": "hub_tmux_unsupported",
-            "next_step": NEXT_STEPS["hub_tmux_unsupported"],
+            "status": "capability_blocked", "reason": "invalid_target",
+            "next_step": "重新选择目标",
             "actions": {"fill": False, "submit": False},
-            "capability_reason": "hub_tmux_unsupported",
+            "capability_reason": "invalid_target", "session": None,
         }, None
     sessions = (status_data or {}).get("sessions") or []
     match = None
-    replaced = False
+    replaced_reason = None
     for session in sessions:
         if not isinstance(session, dict):
             continue
@@ -532,50 +608,83 @@ def classify_session(status_data: dict | None, caps: list, target_location: dict
         if not location_matches(loc, target_location):
             continue
         if session_id and session.get("session_id") != session_id:
-            replaced = True
+            replaced_reason = replaced_reason or "session_replaced"
             continue
         sess_agent = session.get("agent") or "claude"
         if agent and sess_agent != agent:
-            replaced = True
+            replaced_reason = replaced_reason or "session_replaced"
             continue
         match = session
         break
+    if match is None and loc_type == "ssh_tty" and target_location.get("tty"):
+        for session in sessions:
+            if not isinstance(session, dict):
+                continue
+            loc = session.get("location")
+            if isinstance(loc, dict) and loc.get("type") == "ssh_tty" \
+                    and loc.get("tty") == target_location.get("tty"):
+                replaced_reason = "location_replaced"
+                break
+    if match is None and replaced_reason is None and session_id:
+        for session in sessions:
+            if isinstance(session, dict) and session.get("session_id") == session_id \
+                    and isinstance(session.get("location"), dict):
+                replaced_reason = "location_mismatch"
+                break
     if match is None:
-        if replaced:
+        if replaced_reason:
             return {
-                "status": "identity_stale", "reason": "session_replaced",
-                "next_step": NEXT_STEPS["identity_stale"], "session": None,
+                "status": "identity_stale", "reason": replaced_reason,
+                "next_step": NEXT_STEPS.get(replaced_reason, NEXT_STEPS["identity_stale"]),
+                "actions": {"fill": False, "submit": False}, "session": None,
             }, None
         return {
             "status": "unregistered", "reason": "session_not_registered",
-            "next_step": NEXT_STEPS["unregistered"], "session": None,
+            "next_step": NEXT_STEPS["unregistered"], "actions": {"fill": False, "submit": False},
+            "session": None,
         }, None
     if match.get("live") is not True:
         return {
             "status": "identity_stale", "reason": "session_not_live",
-            "next_step": NEXT_STEPS["identity_stale"], "session": match,
+            "next_step": NEXT_STEPS["identity_stale"], "actions": {"fill": False, "submit": False},
+            "generation": match.get("generation"), "session": match,
+        }, match
+    if loc_type == "ssh_tty" and (generation is None or generation == ""):
+        return {
+            "status": "identity_stale", "reason": "generation_missing",
+            "next_step": NEXT_STEPS["generation_missing"],
+            "generation": match.get("generation"), "session": match,
         }, match
     if generation is not None and str(generation) != "" and match.get("generation") is not None:
         if str(match.get("generation")) != str(generation):
             return {
                 "status": "identity_stale", "reason": "generation_changed",
-                "next_step": NEXT_STEPS["identity_stale"], "session": match,
+                "next_step": NEXT_STEPS["identity_stale"],
+                "generation": match.get("generation"), "session": match,
             }, match
-    agent_eff = match.get("agent") or "claude"
-    actions, action_reason = session_actions(match, caps or [])
-    if not actions["fill"] and not actions["submit"]:
-        reason = action_reason or "no_verified_action"
+    actions, action_reason = session_actions(match, caps)
+    cap_reason = match.get("capability_reason")
+    if cap_reason or not actions["fill"] and not actions["submit"]:
+        reason = cap_reason or action_reason or "no_verified_action"
         return {
             "status": "capability_blocked", "reason": reason,
             "next_step": NEXT_STEPS.get(reason, "更新接收端插件/扩展；或仅复制文本"),
             "actions": actions, "generation": match.get("generation"),
-            "capability_reason": match.get("capability_reason") or reason, "session": match,
+            "capability_reason": cap_reason or reason, "session": match,
+        }, match
+    if loc_type == "ssh_tty" and match.get("foreground") is False:
+        return {
+            "status": "backgrounded", "reason": "not_foreground",
+            "next_step": BACKGROUND_NEXT_STEP, "actions": actions,
+            "generation": match.get("generation"), "foreground": False,
+            "capability_reason": cap_reason, "session": match,
         }, match
     return {
         "status": "connected", "reason": "ok",
         "next_step": "可发送 Ctrl+S 填入 / Enter 提交", "actions": actions,
         "generation": match.get("generation"),
-        "capability_reason": match.get("capability_reason"), "session": match,
+        "capability_reason": cap_reason, "session": match,
+        "foreground": match.get("foreground"),
     }, match
 
 
@@ -699,7 +808,15 @@ def validate_target_dict(target) -> bool:
     if not isinstance(target.get("session_id"), str) or not target.get("session_id"):
         return False
     loc = target.get("location")
-    if not isinstance(loc, dict) or loc.get("type") != "tmux":
+    if not isinstance(loc, dict):
+        return False
+    if loc.get("type") == "ssh_tty":
+        if not isinstance(loc.get("location_id"), str) or not loc.get("location_id"):
+            return False
+        if not isinstance(loc.get("tty"), str) or not loc.get("tty"):
+            return False
+        return True
+    if loc.get("type") != "tmux":
         return False
     if not isinstance(loc.get("pane_id"), str) or not loc.get("pane_id"):
         return False
@@ -712,66 +829,29 @@ def validate_target_dict(target) -> bool:
     return True
 
 
-def verify_target(target: dict, state: dict, state_file: Path):
-    """Return (ready_result, binding, auth_context, error_code)."""
-    if not validate_target_dict(target):
-        return {
-            "ready": False, "status": "failed", "reason": "invalid_target",
-            "next_step": "重新选择目标", "code": "invalid_target",
-        }, None, None, None
-    loc = target["location"]
-    topology, terr = build_topology(loc["socket"])
-    if topology is None:
-        return {
-            "ready": False, "status": "failed", "reason": "target_unavailable",
-            "next_step": "确认远端 tmux 服务与目标 pane", "code": terr or "tmux_unavailable",
-        }, None, None, None
-    if (str(topology.get("server_pid")) != str(loc.get("server_pid"))
-            or str(topology.get("socket")) != str(loc.get("socket"))
-            or (loc.get("server_start") and topology.get("server_start")
-                and str(topology.get("server_start")) != str(loc.get("server_start")))):
-        return {
-            "ready": False, "status": "identity_changed", "reason": "server_changed",
-            "next_step": "目标服务器已重启；重新选择目标", "code": "server_changed",
-        }, None, None, None
-    pane = topology.get("panes", {}).get(loc.get("pane_id"))
-    if not pane:
-        return {
-            "ready": False, "status": "missing", "reason": "target_missing",
-            "next_step": "目标 pane 已消失；重新选择目标", "code": "target_missing",
-        }, None, None, None
-    observed_loc = location_from(topology, pane)
-    if loc.get("pane_tty") and observed_loc.get("pane_tty") != loc.get("pane_tty"):
-        return {
-            "ready": False, "status": "identity_changed", "reason": "tty_changed",
-            "next_step": "目标终端已变化；重新选择目标", "code": "tty_changed",
-        }, None, None, None
-    status_data, caps, herr = get_status(state, state_file)
-    if status_data is None:
-        return {
-            "ready": False, "status": herr if herr in ("identity_mismatch", "state_insecure", "state_corrupt", "legacy_state") else "hub_unavailable",
-            "reason": herr or "hub_unavailable",
-            "next_step": NEXT_STEPS["hub_unavailable"], "code": herr or "hub_unavailable",
-        }, None, None, None
-    session_id = target.get("session_id")
-    agent = target.get("agent")
-    generation = target.get("generation")
-    result, session = classify_session(status_data, caps, observed_loc, session_id, agent, generation)
-    if result["status"] != "connected":
-        return {
-            "ready": False, "status": result["status"], "reason": result.get("reason"),
-            "next_step": result.get("next_step"), "code": result.get("reason") or result["status"],
-            "actions": result.get("actions"), "generation": result.get("generation"),
-            "capability_reason": result.get("capability_reason"),
-        }, None, None, None
-    # Generation is mandatory for non-Claude agents; optional historical nil for Claude.
-    if session and session.get("agent") not in (None, "", "claude") and (generation is None or generation == ""):
-        return {
-            "ready": False, "status": "identity_stale", "reason": "generation_missing",
-            "next_step": NEXT_STEPS["identity_stale"], "code": "generation_missing",
-        }, None, None, None
-    verified_location = session.get("location") if session and session.get("location") else observed_loc
+def build_ssh_tty_binding(state: dict, session: dict, result: dict) -> dict:
+    tty = session["location"]["tty"]
     binding = {
+        "session_id": session.get("session_id"),
+        "agent": session.get("agent") or "claude",
+        "generation": session.get("generation"),
+        "location": location_from_session(session["location"]),
+        "actions": result.get("actions"),
+        "capability_reason": result.get("capability_reason"),
+        "tty": tty,
+        "terminal": {"kind": "ssh_tty", "tty": tty},
+        "host_instance": state.get("instance_id"),
+        "metadata_only": True,
+        "screen_preview": False,
+    }
+    if "foreground" in session:
+        binding["foreground"] = session.get("foreground")
+    return binding
+
+
+def build_tmux_binding(state: dict, session: dict, result: dict, pane: dict,
+                       verified_location: dict, session_id: str, agent) -> dict:
+    return {
         "session_id": session_id,
         "agent": session.get("agent") or agent or "claude",
         "generation": session.get("generation"),
@@ -793,8 +873,129 @@ def verify_target(target: dict, state: dict, state_file: Path):
         },
         "host_instance": state.get("instance_id"),
     }
-    return {"ready": True, "status": "ok", "reason": "ok"}, binding, {
-        "session": session, "caps": caps, "status_data": status_data,
+
+
+def hub_public_meta(state: dict, ctx: dict | None, include_port: bool = False) -> dict:
+    ctx = ctx or {}
+    sd = ctx.get("status_data") or {}
+    health = ctx.get("health") or {}
+    meta = {
+        "instance_id": state.get("instance_id"),
+        "version": sd.get("version") or health.get("version"),
+        "backend": sd.get("backend") or health.get("backend"),
+    }
+    if include_port:
+        meta["port"] = state.get("port")
+    return meta
+
+
+def verify_target(target: dict, state: dict, state_file: Path):
+    """Read-only target verification: (ready_result, binding, auth_context, error_code)."""
+    if not validate_target_dict(target):
+        return {
+            "ready": False, "status": "failed", "reason": "invalid_target",
+            "next_step": "重新选择目标（:S2TTarget）", "code": "invalid_target",
+        }, None, None, None
+    loc = target["location"]
+    loc_type = loc["type"]
+    if loc_type == "ssh_tty":
+        status_data, caps, herr, health = get_readonly_status(state)
+        if status_data is None:
+            return {
+                "ready": False, "status": "offline", "reason": herr or "hub_unavailable",
+                "next_step": READONLY_HUB_NEXT_STEP, "code": herr or "hub_unavailable",
+                "hub_online": False, "hub_capabilities": caps or [],
+            }, None, None, None
+        session_id = target.get("session_id")
+        agent = target.get("agent")
+        generation = target.get("generation")
+        result, session = classify_session(status_data, caps, loc, session_id, agent, generation)
+        if result["status"] != "connected" or session is None:
+            reason = result.get("reason") or result["status"]
+            rr = {
+                "ready": False, "status": result["status"], "reason": reason,
+                "next_step": result.get("next_step") or NEXT_STEPS.get(reason),
+                "code": reason, "actions": result.get("actions"),
+                "generation": result.get("generation"),
+                "capability_reason": result.get("capability_reason"),
+                "hub_online": True, "hub_capabilities": caps,
+            }
+            if result.get("foreground") is not None:
+                rr["foreground"] = result.get("foreground")
+            elif result["status"] == "backgrounded":
+                rr["foreground"] = False
+            return rr, None, None, None
+        verified_location = location_from_session(session["location"])
+        binding = build_ssh_tty_binding(state, session, result)
+        return {"ready": True, "status": "ok", "reason": "ok", "hub_online": True,
+                "hub_capabilities": caps}, binding, {
+            "session": session, "caps": caps, "status_data": status_data, "health": health,
+            "observed_location": verified_location, "state_path": str(state_file),
+        }, None
+
+    topology, terr = build_topology(loc["socket"])
+    if topology is None:
+        return {
+            "ready": False, "status": "failed", "reason": "target_unavailable",
+            "next_step": "确认远端 tmux 服务与目标 pane", "code": terr or "tmux_unavailable",
+            "hub_online": True,
+        }, None, None, None
+    if (str(topology.get("server_pid")) != str(loc.get("server_pid"))
+            or str(topology.get("socket")) != str(loc.get("socket"))
+            or (loc.get("server_start") and topology.get("server_start")
+                and str(topology.get("server_start")) != str(loc.get("server_start")))):
+        return {
+            "ready": False, "status": "identity_changed", "reason": "server_changed",
+            "next_step": "目标服务器已重启；重新选择目标", "code": "server_changed",
+            "hub_online": True,
+        }, None, None, None
+    pane = topology.get("panes", {}).get(loc.get("pane_id"))
+    if not pane:
+        return {
+            "ready": False, "status": "missing", "reason": "target_missing",
+            "next_step": "目标 pane 已消失；重新选择目标", "code": "target_missing",
+            "hub_online": True,
+        }, None, None, None
+    observed_loc = location_from(topology, pane)
+    if loc.get("pane_tty") and observed_loc.get("pane_tty") != loc.get("pane_tty"):
+        return {
+            "ready": False, "status": "identity_changed", "reason": "tty_changed",
+            "next_step": "目标终端已变化；重新选择目标", "code": "tty_changed",
+            "hub_online": True,
+        }, None, None, None
+    status_data, caps, herr, health = get_readonly_status(state)
+    if status_data is None:
+        return {
+            "ready": False, "status": "offline" if herr == "hub_unavailable" else herr,
+            "reason": herr or "hub_unavailable",
+            "next_step": READONLY_HUB_NEXT_STEP if herr == "hub_unavailable" else NEXT_STEPS["hub_unavailable"],
+            "code": herr or "hub_unavailable", "hub_online": False, "hub_capabilities": caps or [],
+        }, None, None, None
+    session_id = target.get("session_id")
+    agent = target.get("agent")
+    generation = target.get("generation")
+    result, session = classify_session(status_data, caps, observed_loc, session_id, agent, generation)
+    if result["status"] != "connected" or session is None:
+        reason = result.get("reason") or result["status"]
+        return {
+            "ready": False, "status": result["status"], "reason": reason,
+            "next_step": result.get("next_step"), "code": reason,
+            "actions": result.get("actions"), "generation": result.get("generation"),
+            "capability_reason": result.get("capability_reason"),
+            "hub_online": True, "hub_capabilities": caps,
+        }, None, None, None
+    # Generation is mandatory for non-Claude agents; optional historical nil for Claude.
+    if session and session.get("agent") not in (None, "", "claude") and (generation is None or generation == ""):
+        return {
+            "ready": False, "status": "identity_stale", "reason": "generation_missing",
+            "next_step": NEXT_STEPS["identity_stale"], "code": "generation_missing",
+            "hub_online": True, "hub_capabilities": caps,
+        }, None, None, None
+    verified_location = session.get("location") if session and session.get("location") else observed_loc
+    binding = build_tmux_binding(state, session, result, pane, verified_location, session_id, agent)
+    return {"ready": True, "status": "ok", "reason": "ok", "hub_online": True,
+            "hub_capabilities": caps}, binding, {
+        "session": session, "caps": caps, "status_data": status_data, "health": health,
         "observed_location": verified_location, "state_path": str(state_file),
     }, None
 
@@ -867,33 +1068,255 @@ def hub_instance_id(state: dict):
     return state.get("instance_id") if isinstance(state, dict) else None
 
 
+def candidate_host_label(host, frame=None):
+    if isinstance(host, dict):
+        label = host.get("label") or host.get("alias") or host.get("ssh")
+        if label:
+            return str(label)
+    if isinstance(frame, dict) and frame.get("host_label"):
+        return str(frame["host_label"])
+    if isinstance(host, str) and host:
+        return host
+    return host_name()
+
+
+def build_ssh_tty_candidates(status_data: dict | None, caps: list, host_label: str) -> list:
+    sessions = (status_data or {}).get("sessions") or []
+    out = []
+    seen = set()
+    agent_labels = {"claude": "Claude", "pi": "Pi", "omp": "OMP"}
+    for session in sessions:
+        if not isinstance(session, dict):
+            continue
+        loc = session.get("location")
+        if not isinstance(loc, dict) or loc.get("type") != "ssh_tty":
+            continue
+        location_id = loc.get("location_id")
+        tty = loc.get("tty")
+        session_id = session.get("session_id")
+        if not location_id or not tty or not session_id:
+            continue
+        dedup_key = (session_id, location_id)
+        if dedup_key in seen:
+            continue
+        seen.add(dedup_key)
+        agent = session.get("agent") or "claude"
+        loc_clean = location_from_session(loc)
+        tty_short = tty[5:] if tty.startswith("/dev/") else tty
+        agent_label = agent_labels.get(agent, str(agent).capitalize() or "Agent")
+        session_short = "".join(ch for ch in str(session_id) if ch.isalnum())[:8] or str(session_id)[:8]
+        label = f"{host_label} · SSH · {tty_short} · {agent_label} · {session_short}"
+        result, _match = classify_session(
+            status_data, caps, loc_clean, session_id, session.get("agent"), session.get("generation"),
+        )
+        status = result["status"]
+        actions = result.get("actions")
+        if not isinstance(actions, dict):
+            actions = {"fill": False, "submit": False}
+        cand = {
+            "source": "ssh", "location": loc_clean, "tty": tty,
+            "short_id": tty_short, "label": label,
+            "agent": agent, "session_id": session_id,
+            "generation": result.get("generation", session.get("generation")),
+            "actions": actions, "capability_reason": result.get("capability_reason"),
+            "receiver_status": status, "receiver_ready": status == "connected",
+            "receiver_reason": result.get("reason"),
+            "receiver_next_step": result.get("next_step"),
+            "receiver_status_text": STATUS_TEXT.get(status, status),
+            "delivery_status": status, "delivery_status_text": STATUS_TEXT.get(status, status),
+            "delivery_reason": "ok" if status == "connected" else result.get("reason"),
+            "delivery_next_step": result.get("next_step"),
+            "available": True, "require_reselect": status != "connected",
+            "terminal": {"kind": "ssh_tty", "tty": tty},
+            "metadata_only": True, "screen_preview": False,
+        }
+        if session.get("name"):
+            cand["name"] = session.get("name")
+        if session.get("cwd"):
+            cand["cwd"] = session.get("cwd")
+        out.append(cand)
+    return out
+
+
 def handle_list(rid, frame, state, state_file, host):
+    # `list` is discovery/bootstrap: keep Hub auto-start via get_status so first
+    # connection can bring up the managed Hub. `status` is the read-only query.
     status_data, caps, herr = get_status(state, state_file)
     topology, terr = build_topology()
-    if topology is None:
-        if status_data is None:
-            return error_reply(rid, "list", herr or terr or "hub_unavailable"), True
-        return {
-            "ok": True, "rid": rid, "op": "list", "host": host,
-            "instance_id": hub_instance_id(state),
-            "candidates": [], "topology": None, "provider_error": terr or "tmux_unavailable",
-        }, True
-    if status_data is None:
-        # Hub unavailable: list panes as unregistered? Keep honest: report error and no ready candidates.
-        return {
-            "ok": True, "rid": rid, "op": "list", "host": host,
-            "instance_id": hub_instance_id(state),
-            "candidates": [], "topology": public_topology(topology, host),
-            "provider_error": herr or "hub_unavailable",
-            "hub_capabilities": [],
-        }, True
-    candidates = build_remote_candidates(topology, status_data, caps)
-    return {
+    if topology is None and status_data is None:
+        reply = error_reply(rid, "list", herr or terr or "hub_unavailable")
+        reply["hub_capabilities"] = caps or []
+        return reply, True
+    base = {
         "ok": True, "rid": rid, "op": "list", "host": host,
         "instance_id": hub_instance_id(state),
-        "candidates": candidates, "topology": public_topology(topology, host),
-        "hub_capabilities": caps,
-    }, True
+        "helper_capabilities": list(HELPER_CAPABILITIES), "helper_version": HELPER_VERSION,
+        "hub_capabilities": caps or [],
+    }
+    if topology is None:
+        base.update({
+            "candidates": build_ssh_tty_candidates(status_data, caps or [], candidate_host_label(host, frame)),
+            "topology": None, "tmux_error": terr or "tmux_unavailable", "partial": True,
+        })
+        return base, True
+    base["topology"] = public_topology(topology, host)
+    if status_data is None:
+        base.update({"candidates": [], "provider_error": herr or "hub_unavailable"})
+        return base, True
+    candidates = build_remote_candidates(topology, status_data, caps)
+    candidates += build_ssh_tty_candidates(status_data, caps or [], candidate_host_label(host, frame))
+    base["candidates"] = candidates
+    return base, True
+
+
+def _status_actions(result: dict) -> dict:
+    actions = result.get("actions")
+    if isinstance(actions, dict):
+        return {"fill": actions.get("fill") is True, "submit": actions.get("submit") is True}
+    return {"fill": False, "submit": False}
+
+
+def _target_status_reply(rid, host, state, base: dict, target: dict, status_data, caps, health):
+    loc = target["location"]
+    loc_type = loc["type"]
+    pane = None
+    observed_loc = None
+    if loc_type == "tmux":
+        topology, terr = build_topology(loc.get("socket"))
+        reply = dict(base)
+        if topology is None:
+            reason = terr or "target_missing"
+            reply.update({
+                "ready": False, "status": "target_missing", "reason": reason,
+                "next_step": NEXT_STEPS["target_missing"], "actions": {"fill": False, "submit": False},
+                "capability_reason": None,
+            })
+            return reply, True
+        if (str(topology.get("server_pid")) != str(loc.get("server_pid"))
+                or str(topology.get("socket")) != str(loc.get("socket"))
+                or (loc.get("server_start") and topology.get("server_start")
+                    and str(topology.get("server_start")) != str(loc.get("server_start")))):
+            reply.update({
+                "ready": False, "status": "identity_stale", "reason": "server_changed",
+                "next_step": NEXT_STEPS["identity_stale"], "actions": {"fill": False, "submit": False},
+                "capability_reason": None,
+            })
+            return reply, True
+        pane = topology.get("panes", {}).get(loc.get("pane_id"))
+        if not pane:
+            reply.update({
+                "ready": False, "status": "target_missing", "reason": "target_missing",
+                "next_step": NEXT_STEPS["target_missing"], "actions": {"fill": False, "submit": False},
+                "capability_reason": None,
+            })
+            return reply, True
+        observed_loc = location_from(topology, pane)
+        if loc.get("pane_tty") and observed_loc.get("pane_tty") != loc.get("pane_tty"):
+            reply.update({
+                "ready": False, "status": "identity_stale", "reason": "tty_changed",
+                "next_step": NEXT_STEPS["identity_stale"], "actions": {"fill": False, "submit": False},
+                "capability_reason": None,
+            })
+            return reply, True
+        classify_loc = observed_loc
+    else:
+        classify_loc = loc
+    result, session = classify_session(
+        status_data, caps, classify_loc, target.get("session_id"),
+        target.get("agent"), target.get("generation"),
+    )
+    c_status = result["status"]
+    out_status = "ok" if c_status == "connected" else c_status
+    reply = dict(base)
+    reply.update({
+        "ready": out_status == "ok",
+        "status": out_status,
+        "reason": result.get("reason") or ("ok" if out_status == "ok" else None),
+        "next_step": None if out_status == "ok" else (
+            result.get("next_step") or NEXT_STEPS.get(result.get("reason"), NEXT_STEPS.get(out_status))
+        ),
+        "actions": _status_actions(result),
+        "capability_reason": result.get("capability_reason"),
+    })
+    if isinstance(session, dict):
+        reply["observed_generation"] = session.get("generation")
+        if "foreground" in session:
+            reply["foreground"] = session.get("foreground")
+    if out_status == "backgrounded":
+        reply["foreground"] = False
+    if out_status in ("ok", "backgrounded"):
+        reply["generation"] = result.get("generation")
+    if out_status == "ok" and isinstance(session, dict):
+        if loc_type == "ssh_tty":
+            reply["binding"] = build_ssh_tty_binding(state, session, result)
+        else:
+            verified_location = session.get("location") or observed_loc
+            reply["binding"] = build_tmux_binding(
+                state, session, result, pane, verified_location,
+                target.get("session_id"), target.get("agent"),
+            )
+    return reply, True
+
+
+def handle_status(rid, frame, state, state_file, host):
+    # Pure read-only query: never calls ensure_hub, writes files or starts Hub.
+    # For ssh_tty targets no tmux call is made at all.
+    status_data, caps, herr, health = get_readonly_status(state)
+    base = {
+        "ok": True, "op": "status", "protocol": PROTOCOL, "rid": rid, "host": host,
+        "instance_id": state.get("instance_id"),
+        "helper_capabilities": list(HELPER_CAPABILITIES), "helper_version": HELPER_VERSION,
+    }
+    target = frame.get("target")
+    if status_data is None:
+        hub_err = herr or "hub_unavailable"
+        base.update({
+            "hub_online": False, "hub_error": hub_err, "hub_capabilities": [],
+            "candidates": [], "next_step": READONLY_HUB_NEXT_STEP,
+        })
+        if isinstance(target, dict):
+            base.update({
+                "ready": False, "status": "offline", "reason": hub_err,
+                "actions": {"fill": False, "submit": False},
+            })
+        return base, True
+    health = health or {}
+    hub_meta = {
+        "instance_id": status_data.get("instance_id") or health.get("instance_id") or state.get("instance_id"),
+        "version": status_data.get("version") or health.get("version"),
+        "backend": status_data.get("backend") or health.get("backend"),
+    }
+    base.update({
+        "hub_online": True, "hub": hub_meta, "hub_capabilities": caps or [],
+    })
+    if target is not None:
+        if not validate_target_dict(target):
+            base.update({
+                "ready": False, "status": "invalid_target", "reason": "invalid_target",
+                "next_step": "重新选择目标（:S2TTarget）", "actions": {"fill": False, "submit": False},
+                "capability_reason": None,
+            })
+            return base, True
+        return _target_status_reply(rid, host, state, base, target, status_data, caps or [], health)
+    topology, terr = build_topology()
+    if topology is None:
+        base["partial"] = True
+        base["tmux_error"] = terr or "tmux_unavailable"
+        base["topology"] = None
+        tmux_cands = []
+    else:
+        base["partial"] = False
+        base["topology"] = public_topology(topology, host)
+        tmux_cands = build_remote_candidates(topology, status_data, caps or [])
+    tty_cands = build_ssh_tty_candidates(status_data, caps or [], candidate_host_label(host, frame))
+    base["candidates"] = tmux_cands + tty_cands
+    return base, True
+
+
+def _ssh_binding_label(binding: dict) -> str:
+    tty = binding.get("tty") or (binding.get("location") or {}).get("tty") or ""
+    tty_short = tty[5:] if tty.startswith("/dev/") else tty
+    return f"{tty_short} · {binding.get('agent') or 'agent'}"
 
 
 def handle_preview(rid, frame, state, state_file, host):
@@ -911,14 +1334,33 @@ def handle_preview(rid, frame, state, state_file, host):
         }, True
     if not validate_target_dict(target):
         return {"ok": True, "rid": rid, "op": "preview", "ready": False,
-                "status": "missing", "reason": "target_missing"}, True
+                "status": "invalid_target", "reason": "invalid_target",
+                "next_step": "重新选择目标（:S2TTarget）"}, True
+    loc_type = target["location"]["type"]
     ready_result, binding, ctx, _err = verify_target(target, state, state_file)
     if not ready_result.get("ready"):
-        return {
+        reply = {
             "ok": True, "rid": rid, "op": "preview", "ready": False,
             "status": ready_result.get("status") or "error",
             "reason": ready_result.get("reason") or "target_unavailable",
+            "code": ready_result.get("code") or ready_result.get("reason"),
             "next_step": ready_result.get("next_step"),
+            "host": host, "instance_id": hub_instance_id(state),
+        }
+        for key in ("hub_online", "hub_capabilities", "capability_reason", "actions"):
+            if key in ready_result:
+                reply[key] = ready_result[key]
+        return reply, True
+    if loc_type == "ssh_tty":
+        return {
+            "ok": True, "rid": rid, "op": "preview", "ready": True,
+            "status": "ok", "metadata_only": True, "screen_preview": False,
+            "flashed": False, "flash": False,
+            "label": frame.get("label") or _ssh_binding_label(binding),
+            "binding": binding, "terminal": binding["terminal"],
+            "hub": hub_public_meta(state, ctx),
+            "hub_capabilities": (ctx or {}).get("caps") or [],
+            "host": host, "instance_id": hub_instance_id(state),
         }, True
     loc = binding["location"]
     topology, terr = build_topology(loc.get("socket"))
@@ -946,6 +1388,21 @@ def handle_preview(rid, frame, state, state_file, host):
     return result, True
 
 
+def _extension_marker_info(agent: str) -> dict:
+    path = Path.home() / f".{agent}" / "agent" / "extensions" / "s2t-receiver" / ".s2t-install.json"
+    exists = path.is_file() and not path.is_symlink()
+    marker = read_json(path) if exists else None
+    is_dict = isinstance(marker, dict)
+    return {
+        "installed": exists,
+        "marker_present": is_dict,
+        "owned_by": marker.get("owned_by") if is_dict else None,
+        "agent": marker.get("agent") if is_dict else None,
+        "template_version": marker.get("template_version") if is_dict else None,
+        "extension_version": marker.get("extension_version") if is_dict else None,
+    }
+
+
 def handle_diagnose(rid, state, state_file, host):
     state_ok, state_err, state_reason = load_private_state()
     health = None
@@ -971,9 +1428,14 @@ def handle_diagnose(rid, state, state_file, host):
         "claude_plugin": (data_dir() / "claude-receiver-plugin" / ".s2t-install.json").is_file(),
         "pi_extension": (Path.home() / ".pi" / "agent" / "extensions" / "s2t-receiver" / ".s2t-install.json").is_file(),
         "omp_extension": (Path.home() / ".omp" / "agent" / "extensions" / "s2t-receiver" / ".s2t-install.json").is_file(),
+        "extensions": {
+            "pi": _extension_marker_info("pi"),
+            "omp": _extension_marker_info("omp"),
+        },
     }
     return {
         "ok": True, "rid": rid, "op": "diagnose", "host": host,
+        "helper_capabilities": list(HELPER_CAPABILITIES), "helper_version": HELPER_VERSION,
         "instance_id": hub_instance_id(state) if isinstance(state, dict) else None,
         "system": {
             "platform": platform.system().lower(),
@@ -994,25 +1456,29 @@ def handle_verify(rid, frame, state, state_file, host):
     if not ready_result.get("ready"):
         reply = {
             "ok": True, "rid": rid, "op": "verify", "ready": False,
+            "protocol": PROTOCOL,
             "host": host, "instance_id": host_inst,
             "status": ready_result.get("status") or "failed",
             "reason": ready_result.get("reason") or "target_unavailable",
             "code": ready_result.get("code") or ready_result.get("reason"),
             "next_step": ready_result.get("next_step"),
+            "helper_capabilities": list(HELPER_CAPABILITIES),
+            "helper_version": HELPER_VERSION,
+            "hub_capabilities": ready_result.get("hub_capabilities") or [],
         }
-        for key in ("actions", "generation", "capability_reason"):
+        for key in ("actions", "generation", "capability_reason", "foreground", "hub_online"):
             if key in ready_result:
                 reply[key] = ready_result[key]
         return reply, None
     auth_token = secrets.token_hex(16)
     reply = {
-        "ok": True, "rid": rid, "op": "verify", "ready": True,
+        "ok": True, "rid": rid, "op": "verify", "ready": True, "status": "ok", "reason": "ok",
+        "protocol": PROTOCOL,
         "host": host, "instance_id": host_inst,
-        "hub": {
-            "instance_id": host_inst,
-            "port": state.get("port"),
-            "backend": (ctx or {}).get("health", {}).get("backend") if ctx else None,
-        },
+        "hub": hub_public_meta(state, ctx, include_port=True),
+        "hub_capabilities": (ctx or {}).get("caps") or [],
+        "helper_capabilities": list(HELPER_CAPABILITIES),
+        "helper_version": HELPER_VERSION,
         "binding": binding,
         "auth_token": auth_token,
     }
@@ -1022,6 +1488,16 @@ def handle_verify(rid, frame, state, state_file, host):
         "host": host, "instance_id": host_inst,
     }
     return reply, context
+
+
+def action_allowed(actions, action) -> bool:
+    if action not in ("fill", "submit"):
+        return False
+    if isinstance(actions, dict):
+        return actions.get(action) is True
+    if isinstance(actions, list):
+        return action in actions
+    return False
 
 
 def handle_deliver(rid, frame, context):
@@ -1063,14 +1539,21 @@ def handle_deliver(rid, frame, context):
             reply["target_version"] = target_version
             reply["action"] = action
             return reply, True
+    if isinstance(original_target.get("location"), dict) \
+            and original_target["location"].get("type") == "ssh_tty":
+        if fresh_binding.get("generation") is None or str(fresh_binding.get("generation")) != str(original_target.get("generation")):
+            reply = error_reply(rid, "deliver", "generation_changed", "目标代次已变化，未发送", True)
+            reply["request_id"] = request_id
+            reply["target_version"] = target_version
+            reply["action"] = action
+            return reply, True
     if not location_matches(fresh_binding.get("location"), old_binding.get("location")):
         reply = error_reply(rid, "deliver", "target_changed", "目标位置已变化，未发送", True)
         reply["request_id"] = request_id
         reply["target_version"] = target_version
         reply["action"] = action
         return reply, True
-    actions = fresh_binding.get("actions") or {}
-    if not actions.get(action):
+    if not action_allowed(fresh_binding.get("actions"), action):
         reply = error_reply(rid, "deliver", "unsupported_action", "目标不支持该动作，未发送", True)
         reply["request_id"] = request_id
         reply["target_version"] = target_version
@@ -1081,11 +1564,14 @@ def handle_deliver(rid, frame, context):
     except Exception:
         timeout_ms = 4000
     timeout_ms = max(100, min(timeout_ms, 60000))
+    fresh_loc = fresh_binding.get("location")
+    if isinstance(fresh_loc, dict) and fresh_loc.get("type") == "ssh_tty":
+        fresh_loc = location_from_session(fresh_loc)
     hub_target = {
         "session_id": fresh_binding.get("session_id"),
         "agent": fresh_binding.get("agent"),
         "generation": fresh_binding.get("generation"),
-        "location": fresh_binding.get("location"),
+        "location": fresh_loc,
         "source": "ssh",
     }
     payload = {
@@ -1125,6 +1611,12 @@ def handle_deliver(rid, frame, context):
     }, True
 
 
+def write_helper_frame(obj: dict) -> None:
+    obj.setdefault("helper_capabilities", list(HELPER_CAPABILITIES))
+    obj.setdefault("helper_version", HELPER_VERSION)
+    write_frame(obj)
+
+
 def serve_stdio() -> int:
     host = host_name()
     reader = FrameReader(sys.stdin.fileno())
@@ -1134,7 +1626,7 @@ def serve_stdio() -> int:
             frame = reader.read(timeout=None if context is not None else None)
         except FrameError as exc:
             try:
-                write_frame(error_reply(None, None, exc.code, "协议帧无效", True))
+                write_helper_frame(error_reply(None, None, exc.code, "协议帧无效", True))
             except Exception:
                 pass
             return 2
@@ -1142,25 +1634,26 @@ def serve_stdio() -> int:
             return 0
         op = frame.get("op")
         rid = frame.get("rid")
-        if op not in ("list", "verify", "preview", "deliver", "diagnose"):
+        if op not in ("list", "status", "verify", "preview", "deliver", "diagnose"):
             try:
-                write_frame(error_reply(rid, op, "unsupported_op", "不支持的远程操作", True))
+                write_helper_frame(error_reply(rid, op, "unsupported_op", "不支持的远程操作", True))
             except Exception:
                 pass
             return 2
         state, state_err, state_reason = load_private_state()
         state_file = state_path()
         try:
-            if op in ("list", "verify", "preview", "diagnose") and state is None:
-                current_state = state
+            if op in ("list", "status", "verify", "preview", "diagnose") and state is None:
                 reply = error_reply(rid, op, state_err or "unconfigured",
                                     "远端接收端未配置或状态文件不可用", True)
                 reply["status"] = state_err or "unconfigured"
                 reply["reason"] = state_reason or state_err or "unconfigured"
-                write_frame(reply)
+                write_helper_frame(reply)
                 return 0
             if op == "list":
                 reply, done = handle_list(rid, frame, state, state_file, host)
+            elif op == "status":
+                reply, done = handle_status(rid, frame, state, state_file, host)
             elif op == "preview":
                 reply, done = handle_preview(rid, frame, state, state_file, host)
             elif op == "diagnose":
@@ -1172,18 +1665,18 @@ def serve_stdio() -> int:
                 reply, done = handle_deliver(rid, frame, context)
             else:
                 reply, done = error_reply(rid, op, "unsupported_op"), True
-            write_frame(reply)
+            write_helper_frame(reply)
             if done:
                 return 0
         except FrameError as exc:
             try:
-                write_frame(error_reply(rid, op, exc.code, "响应帧过大", True))
+                write_helper_frame(error_reply(rid, op, exc.code, "响应帧过大", True))
             except Exception:
                 pass
             return 2
         except Exception:
             try:
-                write_frame(error_reply(rid, op, "internal_error", "远程代理内部错误", True))
+                write_helper_frame(error_reply(rid, op, "internal_error", "远程代理内部错误", True))
             except Exception:
                 pass
             return 2
@@ -1724,6 +2217,17 @@ def lifecycle_install(op: str, package_dir: Path, data: Path, rid: str) -> dict:
             local_claude = Path.home() / ".local" / "bin" / "claude"
             if local_claude.is_file() and os.access(local_claude, os.X_OK):
                 env["S2T_CLAUDE_CLI"] = str(local_claude)
+        for agent_name, extra_dirs in (
+            ("pi", ("~/.npm-global/bin", "~/.local/bin", "~/.bun/bin")),
+            ("omp", ("~/.npm-global/bin", "~/.local/bin", "~/.bun/bin")),
+        ):
+            flag = "--" + agent_name + "-cli"
+            if flag not in cmd and shutil.which(agent_name, path=env.get("PATH")) is None:
+                for d in extra_dirs:
+                    cand = Path(os.path.expanduser(d)) / agent_name
+                    if cand.is_file() and os.access(cand, os.X_OK):
+                        cmd.extend([flag, str(cand)])
+                        break
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180,
                               stdin=subprocess.DEVNULL, env=env)
         if proc.returncode != 0:
@@ -1740,7 +2244,14 @@ def lifecycle_install(op: str, package_dir: Path, data: Path, rid: str) -> dict:
             secrets_after = after.get("agent_secrets")
         except Exception:
             secrets_after = None
-        secrets_same = (state_secrets_before == secrets_after) if state_file.exists() else True
+        if state_file.exists():
+            before_map = state_secrets_before or {}
+            after_map = secrets_after or {}
+            secrets_same = isinstance(after_map, dict) and all(
+                after_map.get(k) == v for k, v in before_map.items()
+            )
+        else:
+            secrets_same = True
         installed_at = time.strftime("%Y-%m-%dT%H:%M:%S%z")
         marker = {
             "owned_by": OWNER_REMOTE,
@@ -2077,6 +2588,9 @@ def main(argv: list[str]) -> int:
         print(json.dumps({
             "ok": True, "service": "s2t-remote-helper", "protocol": PROTOCOL,
             "max_frame_bytes": MAX_FRAME_BYTES, "python": platform.python_version(),
+            "helper_version": HELPER_VERSION,
+            "helper_capabilities": list(HELPER_CAPABILITIES),
+            "capabilities": list(HELPER_CAPABILITIES),
         }, ensure_ascii=False))
         return 0
     if len(argv) >= 1 and argv[0] == "diagnose":

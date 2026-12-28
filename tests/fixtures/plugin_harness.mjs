@@ -19,6 +19,10 @@ const workspaceId = args['workspace-id'] || 'node-workspace';
 const eventsPath = args['events'];
 const readyFile = args['ready-file'];
 const initialDraft = args['initial-draft'] || '';
+const hostEnvFile = args['host-env-file'];
+const hostEnvOverrides = hostEnvFile
+  ? JSON.parse(fs.readFileSync(hostEnvFile, 'utf8'))
+  : null;
 
 fs.mkdirSync(sessionsDir, { recursive: true });
 const registryPath = path.join(sessionsDir, `${process.pid}.json`);
@@ -46,7 +50,18 @@ let submitMode = 'plugin';
 let submitDropReason = 'prompt dropped by hook';
 
 const host = {
-  env: { get: async (name) => process.env[name] },
+  env: {
+    get: async (name) => {
+      if (hostEnvOverrides && Object.prototype.hasOwnProperty.call(hostEnvOverrides, name)) {
+        const value = hostEnvOverrides[name];
+        if (value && typeof value === 'object' && value.__throw) {
+          throw new Error(String(value.message || 'host env unavailable'));
+        }
+        return value;
+      }
+      return process.env[name];
+    },
+  },
   http: {
     fetch: async (url, opts = {}) => {
       log('fetch', {

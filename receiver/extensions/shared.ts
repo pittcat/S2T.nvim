@@ -112,7 +112,7 @@ function nonEmptyCollection(value: any): boolean {
 
 export function createAgentReceiverExtension(config: AgentExtensionConfig) {
   const agent = config.agent;
-  const extensionVersion = config.extensionVersion || "1.2.0";
+  const extensionVersion = config.extensionVersion || "1.3.0";
   const fetchFn = config.fetchImpl || ((...args: any[]) => (globalThis as any).fetch(...args));
   const randomHexFn = config.randomHex || defaultRandomHex;
   const nowFn = config.now || (() => Date.now());
@@ -683,9 +683,9 @@ export function createAgentReceiverExtension(config: AgentExtensionConfig) {
       if (!sessionId || sessionId !== boundSessionId) {
         return "stop";
       }
-      let tmuxLocation: any = null
+      const env = typeof process !== "undefined" && process && process.env ? process.env : {};
+      let tmuxLocation: any = null;
       try {
-        const env = typeof process !== "undefined" && process && process.env ? process.env : {};
         if (env.TMUX && env.TMUX_PANE) {
           const parts = String(env.TMUX).split(",");
           const serverPid = parts.length >= 2 ? Number(parts[1]) : 0;
@@ -697,6 +697,8 @@ export function createAgentReceiverExtension(config: AgentExtensionConfig) {
       } catch (err) {
         tmuxLocation = null;
       }
+      const surfaceId = env.CMUX_TUI_TERMINAL_ID || env.CMUX_SURFACE_ID || "";
+      const workspaceId = env.CMUX_WORKSPACE_ID || "";
       const body: any = {
         session_id: sessionId,
         instance_id: instanceId,
@@ -708,12 +710,19 @@ export function createAgentReceiverExtension(config: AgentExtensionConfig) {
         // from ps. They report their cmux env here over the signed loopback
         // channel; the hub still verifies PID/UID/start/process and uses its own
         // observed env when available, rejecting mismatches.
-        surface_id: (typeof process !== "undefined" && process.env
-          && (process.env.CMUX_TUI_TERMINAL_ID || process.env.CMUX_SURFACE_ID)) || "",
-        workspace_id: (typeof process !== "undefined" && process.env && process.env.CMUX_WORKSPACE_ID) || "",
+        surface_id: surfaceId,
+        workspace_id: workspaceId,
       };
       if (tmuxLocation) {
         body.location = tmuxLocation;
+      } else if (!surfaceId && !workspaceId && !env.CMUX_TUI_TERMINAL_ID && !env.CMUX_SURFACE_ID) {
+        // Bare SSH terminal hint only when neither tmux nor cmux identity exists.
+        const sshTty = typeof env.SSH_TTY === "string" && env.SSH_TTY ? env.SSH_TTY : "";
+        const sshConnection = typeof env.SSH_CONNECTION === "string" && env.SSH_CONNECTION
+          ? env.SSH_CONNECTION : "";
+        if (sshTty || sshConnection) {
+          body.location = sshTty ? { type: "ssh_tty", tty: sshTty } : { type: "ssh_tty" };
+        }
       }
       const res = await signedPost("/agents/register", body, "agent",
         config.agentSecret, "", 4000, token);
@@ -738,7 +747,7 @@ export function createAgentReceiverExtension(config: AgentExtensionConfig) {
       }
       const error = res.data && res.data.error;
       if (res.status === 403 && (error === "not_in_cmux" || error === "agent_disabled"
-        || error === "agent_not_configured")) {
+        || error === "agent_not_configured" || error === "ssh_tty_unsupported")) {
         return "stop";
       }
       if (res.status === 400 && error === "invalid_agent") {

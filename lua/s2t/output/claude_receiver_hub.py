@@ -46,9 +46,9 @@ from urllib.parse import parse_qs, urlparse
 
 SERVICE = "s2t-claude-receiver"
 PROTOCOL_VERSION = 2
-HUB_VERSION = "2.1.0"
+HUB_VERSION = "2.2.0"
 HUB_CAPABILITIES = ["signed_auth", "long_poll", "drain", "challenge", "tmux_v1"]
-TEMPLATE_VERSION = "0.4.1"
+TEMPLATE_VERSION = "0.5.0"
 MAX_BODY_BYTES = 2 * 1024 * 1024
 
 DEFAULT_SERVER_WAIT_MAX_MS = 15000

@@ -1422,3 +1422,64 @@ support.configure({
   },
 })
 print("PASS target unit suite (picker tmux rows)")
+
+;(function()
+ -- 14. ssh_tty binding validation, identity keys and snapshot authorization binding.
+  support.configure({
+    output = {
+      cmux = { enabled = false },
+      tmux = {
+        enabled = true, local_enabled = false, dispatch_timeout_ms = 300,
+        hosts = { { ssh = "HostB", alias = "Nuc" } },
+      },
+    },
+  })
+  target.reset()
+  local tty_cand = {
+    source = "ssh", host = "HostB", host_label = "Nuc", agent = "claude",
+    session_id = "sess-tty-u1", generation = 7,
+    location = { type = "ssh_tty", tty = "/dev/pts/2", location_id = "lid-1" },
+    actions = { fill = true, submit = true },
+  }
+  local tty_b, tty_err = target.bind(tab1, tty_cand)
+  assert(tty_b, tostring(tty_err))
+  support.eq(tty_b.label, "Nuc · SSH · pts/2 · Claude · sessttyu", "unit ssh_tty label derived cleanly")
+  support.eq(tty_b.pane_id, nil, "unit ssh_tty binding has no pane_id")
+  support.eq(tty_b.location.location_id, "lid-1", "unit ssh_tty location_id kept")
+
+  local no_lid = vim.tbl_deep_extend("force", {}, tty_cand, {
+    location = { type = "ssh_tty", tty = "/dev/pts/2" }, location_id = nil,
+  })
+  no_lid.location.location_id = nil
+  support.eq(target.bind(tab2, no_lid), nil, "ssh_tty missing location_id rejected")
+  local tmux_lid_mismatch = vim.deepcopy(tty_cand)
+  tmux_lid_mismatch.generation = nil
+  support.eq(target.bind(tab2, tmux_lid_mismatch), nil, "ssh_tty missing generation rejected")
+  local fake_local_tty = vim.tbl_deep_extend("force", {}, tty_cand, { source = "tmux" })
+  support.eq(target.bind(tab2, fake_local_tty), nil, "ssh_tty with source=tmux rejected")
+  local unknown_host_tty = vim.tbl_deep_extend("force", {}, tty_cand, { host = "UnconfiguredHost" })
+  support.eq(target.bind(tab2, unknown_host_tty), nil, "ssh_tty on unconfigured SSH host rejected")
+  local same_tty_diff_loc = vim.tbl_deep_extend("force", {}, tty_cand, {
+    location = { type = "ssh_tty", tty = "/dev/pts/2", location_id = "lid-2" },
+  })
+  support.truthy(target.target_identity_key(tty_b) ~= target.target_identity_key(same_tty_diff_loc),
+    "same TTY path with different location_id never collapses to one identity")
+  local snap_tty = assert(target.snapshot(tab1))
+  support.eq(target.is_authorized(tab1, snap_tty.auth_id, snap_tty), true, "snapshot authorizes exact target")
+  local tampered_tty = vim.tbl_deep_extend("force", {}, snap_tty, { generation = 8 })
+  support.eq(target.is_authorized(tab1, snap_tty.auth_id, tampered_tty), false,
+    "snapshot auth rejects tampered generation")
+  local tampered_loc = vim.deepcopy(snap_tty)
+  tampered_loc.location.location_id = "lid-other"
+  support.eq(target.is_authorized(tab1, snap_tty.auth_id, tampered_loc), false,
+    "snapshot auth rejects tampered location_id")
+  target.reset()
+  support.configure({
+    output = {
+      cmux = { enabled = false, dispatch_timeout_ms = 300 },
+      tmux = { enabled = false, local_enabled = true, hosts = {}, dispatch_timeout_ms = 300 },
+    },
+  })
+  print("PASS target unit suite (ssh_tty binding)")
+
+end)()

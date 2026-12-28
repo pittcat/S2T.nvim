@@ -5,7 +5,7 @@ local fs = require("s2t.util.fs")
 
 local M = {}
 
-M.TEMPLATE_VERSION = "0.4.1"
+M.TEMPLATE_VERSION = "0.5.0"
 
 local function echo_lines(lines)
   if #lines == 0 then

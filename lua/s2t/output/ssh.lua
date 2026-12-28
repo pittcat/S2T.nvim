@@ -420,11 +420,50 @@ local function normalize_actions(raw)
   return out
 end
 
+local function is_ssh_tty_location(loc)
+  return type(loc) == "table" and loc.type == "ssh_tty"
+end
+
+local function tty_short(tty)
+  if type(tty) ~= "string" or tty == "" then
+    return "?"
+  end
+  return (tty:gsub("^/dev/", ""))
+end
+
+local function session_short(value)
+  if type(value) ~= "string" or value == "" then
+    return "-"
+  end
+  local compact = value:gsub("[^%w]", "")
+  if compact == "" then
+    return value:sub(1, 8)
+  end
+  return compact:sub(1, 8)
+end
+
+local function agent_display(agent)
+  if agent == "claude" then return "Claude" end
+  if agent == "pi" then return "Pi" end
+  if agent == "omp" then return "OMP" end
+  return tostring(agent or "Agent")
+end
+
 local function location_matches(a, b)
   if type(a) ~= "table" or type(b) ~= "table" then
     return false
   end
-  if a.type ~= "tmux" or b.type ~= "tmux" then
+  if a.type ~= b.type then
+    return false
+  end
+  if a.type == "ssh_tty" then
+    return type(a.location_id) == "string" and a.location_id ~= ""
+      and type(b.location_id) == "string" and b.location_id ~= ""
+      and a.location_id == b.location_id
+      and type(a.tty) == "string" and a.tty ~= ""
+      and a.tty == b.tty
+  end
+  if a.type ~= "tmux" then
     return false
   end
   return tostring(a.pane_id) == tostring(b.pane_id)
@@ -449,6 +488,13 @@ local function build_label(host_alias, binding, fallback)
     return fallback
   end
   local loc = type(binding.location) == "table" and binding.location or {}
+  if loc.type == "ssh_tty" then
+    return string.format("%s · SSH · %s · %s · %s",
+      tostring(host_alias or binding.host or "?"),
+      tty_short(loc.tty or binding.tty),
+      agent_display(binding.agent or binding.kind),
+      session_short(binding.session_id))
+  end
   local pane = loc.pane_id or binding.pane_id or "?"
   return string.format("%s · %s · %s · %s", tostring(host_alias or "?"),
     tostring(binding.session_name or binding.session_title or "?"),
@@ -467,19 +513,41 @@ local function target_from_binding(original, host_cfg, binding)
   fresh.location = vim.deepcopy(binding.location or original.location)
   fresh.actions = normalize_actions(binding.actions) or original.actions
   fresh.capability_reason = binding.capability_reason or original.capability_reason
-  fresh.session_name = binding.session_name or original.session_name
-  fresh.session_title = binding.session_name or original.session_title
-  fresh.window_name = binding.window_name or original.window_name
-  fresh.window_title = binding.window_name or original.window_title
-  fresh.window_index = binding.window_index or original.window_index
-  fresh.pane_index = binding.pane_index or original.pane_index
-  fresh.pane_id = binding.location and binding.location.pane_id or original.pane_id
-  fresh.pane_tty = binding.pane_tty or original.pane_tty
-  fresh.visible = binding.visible == true
-  fresh.attached = binding.attached == true
-  fresh.hidden_reason = binding.hidden_reason
   fresh.terminal = binding.terminal or original.terminal
-  fresh.label = build_label(host_cfg.alias, binding, original.label)
+  if is_ssh_tty_location(fresh.location) then
+    fresh.tty = binding.tty or fresh.location.tty or original.tty
+    if type(fresh.terminal) ~= "table" or fresh.terminal.kind ~= "ssh_tty" then
+      fresh.terminal = { kind = "ssh_tty", tty = fresh.tty }
+    end
+    fresh.session_name = nil
+    fresh.session_title = nil
+    fresh.window_name = nil
+    fresh.window_title = nil
+    fresh.pane_id = nil
+    fresh.pane_tty = nil
+    fresh.visible = nil
+    fresh.attached = nil
+    fresh.hidden_reason = nil
+    fresh.metadata_only = true
+    fresh.screen_preview = false
+    fresh.foreground = binding.foreground
+  else
+    fresh.session_name = binding.session_name or original.session_name
+    fresh.session_title = binding.session_name or original.session_title
+    fresh.window_name = binding.window_name or original.window_name
+    fresh.window_title = binding.window_name or original.window_title
+    fresh.window_index = binding.window_index or original.window_index
+    fresh.pane_index = binding.pane_index or original.pane_index
+    fresh.pane_id = binding.location and binding.location.pane_id or original.pane_id
+    fresh.pane_tty = binding.pane_tty or original.pane_tty
+    fresh.visible = binding.visible == true
+    fresh.attached = binding.attached == true
+    fresh.hidden_reason = binding.hidden_reason
+  end
+  fresh.label = binding.label or build_label(host_cfg.alias, binding, original.label)
+  if is_ssh_tty_location(fresh.location) then
+    fresh.label = build_label(host_cfg.alias, fresh, original.label)
+  end
   return fresh
 end
 
@@ -577,12 +645,31 @@ local function transform_remote_candidate(raw, host_cfg)
   cand.source = "ssh"
   cand.host = host_cfg.ssh
   cand.host_label = host_cfg.alias
-  cand.session_title = cand.session_title or cand.session_name
-  cand.window_title = cand.window_title or cand.window_name
-  cand.label = build_label(host_cfg.alias, cand, cand.label)
-  if not cand.short_id then
-    local loc = type(cand.location) == "table" and cand.location or {}
-    cand.short_id = loc.pane_id or cand.pane_id
+  local loc = type(cand.location) == "table" and cand.location or {}
+  if loc.type == "ssh_tty" then
+    cand.tty = loc.tty or cand.tty
+    cand.pane_id = nil
+    cand.session_name = nil
+    cand.session_title = nil
+    cand.window_name = nil
+    cand.window_title = nil
+    cand.visible = nil
+    cand.attached = nil
+    cand.hidden_reason = nil
+    cand.metadata_only = true
+    cand.screen_preview = false
+    cand.short_id = tty_short(cand.tty)
+    if type(cand.terminal) ~= "table" or cand.terminal.kind ~= "ssh_tty" then
+      cand.terminal = { kind = "ssh_tty", tty = cand.tty }
+    end
+    cand.label = build_label(host_cfg.alias, cand, cand.label)
+  else
+    cand.session_title = cand.session_title or cand.session_name
+    cand.window_title = cand.window_title or cand.window_name
+    cand.label = build_label(host_cfg.alias, cand, cand.label)
+    if not cand.short_id then
+      cand.short_id = loc.pane_id or cand.pane_id
+    end
   end
   cand.receiver_status_text = cand.receiver_status_text
     or receiver_status_text(cand.receiver_status)
@@ -621,7 +708,8 @@ function M.list_candidates(host_cfg, opts, cb)
       cb({ ok = false, error = "invalid_host_instance", candidates = {} })
       return
     end
-    if resp.provider_error and (type(resp.candidates) ~= "table" or #resp.candidates == 0) then
+    local raw_candidates = type(resp.candidates) == "table" and resp.candidates or {}
+    if resp.provider_error and not resp.partial and #raw_candidates == 0 then
       cb({
         ok = false, error = resp.provider_error, candidates = {},
         instance_id = resp.instance_id, host = resp.host,
@@ -629,8 +717,9 @@ function M.list_candidates(host_cfg, opts, cb)
       return
     end
     local out = {}
-    for _, raw in ipairs(type(resp.candidates) == "table" and resp.candidates or {}) do
-      if type(raw) == "table" then
+    for _, raw in ipairs(raw_candidates) do
+      if type(raw) == "table" and type(raw.location) == "table"
+        and (raw.location.type == "tmux" or raw.location.type == "ssh_tty") then
         out[#out + 1] = transform_remote_candidate(raw, host_cfg)
       end
     end
@@ -641,6 +730,9 @@ function M.list_candidates(host_cfg, opts, cb)
       host = resp.host,
       instance_id = resp.instance_id,
       hub_capabilities = resp.hub_capabilities,
+      helper_capabilities = resp.helper_capabilities,
+      partial = resp.partial == true,
+      tmux_error = resp.tmux_error,
     })
   end)
 end
@@ -685,6 +777,121 @@ function M.fetch_tmux_state(host_alias, opts, cb)
   end)
 end
 
+--- Read-only target status query against the remote Hub via the remote helper
+--- (`op="status"`). Never starts the local Hub and never calls local
+--- receiver_manager.inspect. For ssh_tty targets it never depends on tmux.
+function M.inspect_target(target, opts, cb)
+  if type(opts) == "function" then
+    cb = opts
+    opts = {}
+  end
+  opts = opts or {}
+  cb = cb or function() end
+  local host_cfg = target and M.host_config(target.host)
+  local tty_target = is_ssh_tty_location(target and target.location)
+  if not host_cfg or type(target) ~= "table" then
+    vim.schedule(function()
+      cb({
+        ok = false, status = "error", reason = "host_not_configured",
+        target = vim.deepcopy(target), metadata_only = tty_target,
+      })
+    end)
+    return nil
+  end
+  local rid = uuid.v4()
+  return rpc(host_cfg, {
+    op = "status", rid = rid, protocol = 1, target = target_payload(target),
+  }, opts, function(res)
+    if not res.ok then
+      cb({
+        ok = false, status = "offline", ready = false,
+        reason = res.error or "ssh_failed",
+        next_step = "无法连接远端主机或远端响应超时；请检查 SSH 连接与远端主机状态",
+        error = res.error, transport_error = res.error,
+        hub_online = false, target = vim.deepcopy(target),
+        actions = normalize_actions(target.actions),
+        label = target.label, metadata_only = tty_target,
+        screen_preview = not tty_target and nil or false,
+      })
+      return
+    end
+    local resp = res.response
+    if type(resp) ~= "table" or resp.rid ~= rid or resp.op ~= "status" then
+      cb({
+        ok = false, status = "error", ready = false, reason = "rid_mismatch",
+        target = vim.deepcopy(target), metadata_only = tty_target,
+      })
+      return
+    end
+    if resp.ok ~= true then
+      local code = resp.code or resp.reason or "remote_error"
+      local unsupported = code == "unsupported_op" or code == "unsupported_protocol"
+      cb({
+        ok = false,
+        status = unsupported and "upgrade_required" or "error",
+        ready = false,
+        reason = unsupported and "helper_status_unsupported" or code,
+        next_step = unsupported
+          and "远端 helper 不支持只读状态查询，请更新远端组件后重试"
+          or ("远端状态查询失败：" .. tostring(code)),
+        target = vim.deepcopy(target),
+        actions = normalize_actions(target.actions),
+        label = target.label, metadata_only = tty_target,
+        screen_preview = not tty_target and nil or false,
+      })
+      return
+    end
+    if type(resp.host) ~= "string" or resp.host == ""
+      or type(resp.instance_id) ~= "string" or resp.instance_id == "" then
+      cb({
+        ok = false, status = "error", ready = false, reason = "invalid_host_instance",
+        target = vim.deepcopy(target), metadata_only = tty_target,
+      })
+      return
+    end
+    local hub_online = resp.hub_online ~= false
+    local status = resp.status or (hub_online and "ok" or "offline")
+    local reason = resp.reason or (status == "ok" and "ok" or resp.hub_error or status)
+    local hub = (hub_online and type(resp.hub) == "table") and resp.hub or nil
+    local binding = type(resp.binding) == "table" and resp.binding or nil
+    local fresh = binding and target_from_binding(target, host_cfg, binding)
+      or vim.deepcopy(target)
+    local actions = (binding and normalize_actions(binding.actions))
+      or normalize_actions(resp.actions)
+    local ready = resp.ready == true and status == "ok" and binding ~= nil
+    local foreground = resp.foreground
+    if foreground == nil then
+      foreground = fresh.foreground
+    end
+    if status == "offline" then
+      hub_online = false
+      hub = nil
+    end
+    cb({
+      ok = true,
+      status = status,
+      ready = ready,
+      reason = reason,
+      next_step = resp.next_step,
+      target = fresh,
+      binding = binding,
+      actions = actions or (ready and fresh.actions or nil),
+      generation = (binding and binding.generation) or fresh.generation,
+      observed_generation = resp.observed_generation,
+      capability_reason = (binding and binding.capability_reason) or resp.capability_reason,
+      foreground = foreground,
+      hub = hub,
+      hub_online = hub_online,
+      hub_error = resp.hub_error,
+      hub_capabilities = resp.hub_capabilities,
+      helper_capabilities = resp.helper_capabilities,
+      label = fresh.label or target.label,
+      metadata_only = tty_target or resp.metadata_only == true,
+      screen_preview = tty_target and false or resp.screen_preview,
+    })
+  end)
+end
+
 function M.preview_target(target, opts, cb)
   if type(opts) == "function" then
     cb = opts
@@ -703,15 +910,17 @@ function M.preview_target(target, opts, cb)
     end)
     return
   end
+  local tty_target = is_ssh_tty_location(target.location)
   local rid = uuid.v4()
   local frame = {
-    op = "preview", rid = rid, protocol = 1, flash = opts.flash ~= false,
+    op = "preview", rid = rid, protocol = 1, flash = opts.flash ~= false and not tty_target,
     target = target_payload(target), label = target.label,
   }
   rpc(host_cfg, frame, opts, function(res)
     if not res.ok then
       cb({
-        status = "error", visible = false, flashed = false,
+        status = "error", visible = tty_target and nil or false, flashed = false,
+        metadata_only = tty_target, screen_preview = tty_target and false or nil,
         error = res.error, reason = res.error,
         label = target.label or "ssh", target = vim.deepcopy(target),
       })
@@ -720,7 +929,8 @@ function M.preview_target(target, opts, cb)
     local resp = res.response
     if resp.rid ~= rid or resp.op ~= "preview" then
       cb({
-        status = "error", visible = false, flashed = false,
+        status = "error", visible = tty_target and nil or false, flashed = false,
+        metadata_only = tty_target,
         error = "rid_mismatch", reason = "rid_mismatch",
         label = target.label or "ssh", target = vim.deepcopy(target),
       })
@@ -728,15 +938,19 @@ function M.preview_target(target, opts, cb)
     end
     if resp.ok ~= true then
       cb({
-        status = resp.status or "error", visible = false, flashed = false,
+        status = resp.status or "error", visible = tty_target and nil or false, flashed = false,
+        metadata_only = tty_target,
         error = resp.code or resp.reason, reason = resp.code or resp.reason or "preview_failed",
         label = target.label or "ssh", target = vim.deepcopy(target),
       })
       return
     end
+    local metadata_only = tty_target or resp.metadata_only == true
     if resp.ready ~= true then
       cb({
-        status = resp.status or "error", visible = false, flashed = false,
+        status = resp.status or "error", visible = metadata_only and nil or false,
+        flashed = false, metadata_only = metadata_only,
+        screen_preview = metadata_only and false or nil,
         error = resp.code or resp.reason, reason = resp.reason or resp.code or "target_unavailable",
         next_step = resp.next_step,
         label = target.label or "ssh", target = vim.deepcopy(target),
@@ -745,18 +959,21 @@ function M.preview_target(target, opts, cb)
     end
     local fresh = resp.binding and target_from_binding(target, host_cfg, resp.binding)
       or vim.deepcopy(target)
-    local visible = resp.visible == true
+    local visible = not metadata_only and (resp.visible == true) or nil
     cb({
       status = "ok",
+      metadata_only = metadata_only,
+      screen_preview = metadata_only and false or nil,
       visible = visible,
-      flashed = resp.flashed == true,
-      background = not visible,
+      flashed = not metadata_only and (resp.flashed == true) or false,
+      background = not metadata_only and (visible ~= true) or false,
       reason = resp.reason,
-      flash_failed = resp.flash_failed == true,
+      flash_failed = not metadata_only and (resp.flash_failed == true) or false,
       flash_error = resp.flash_error,
       label = fresh.label,
       target = fresh,
       terminal = fresh.terminal,
+      foreground = fresh.foreground,
     })
   end)
 end
@@ -835,9 +1052,15 @@ function M.revalidate_target(target_snapshot, opts, cb)
         target = vim.deepcopy(target_snapshot) })
       return
     end
+    local tty_snapshot = is_ssh_tty_location(target_snapshot.location)
     if target_snapshot.generation ~= nil and binding.generation ~= nil
       and tostring(target_snapshot.generation) ~= tostring(binding.generation) then
       cb({ ok = false, status = "identity_stale", reason = "generation_changed",
+        target = vim.deepcopy(target_snapshot) })
+      return
+    end
+    if tty_snapshot and (target_snapshot.generation == nil or binding.generation == nil) then
+      cb({ ok = false, status = "identity_stale", reason = "generation_missing",
         target = vim.deepcopy(target_snapshot) })
       return
     end
@@ -963,8 +1186,17 @@ function M.request(req, cb, control)
     reject("host_not_configured", "SSH 主机未配置或别名无效，未发送")
     return
   end
-  if target.source ~= "ssh" or type(target.location) ~= "table" or target.location.type ~= "tmux" then
+  local req_loc = type(target.location) == "table" and target.location or nil
+  local loc_kind_ok = req_loc ~= nil and (req_loc.type == "tmux" or req_loc.type == "ssh_tty")
+  if target.source ~= "ssh" or not loc_kind_ok then
     reject("invalid_target", "SSH 目标信息不完整，未发送")
+    return
+  end
+  if req_loc.type == "ssh_tty"
+    and (type(req_loc.location_id) ~= "string" or req_loc.location_id == ""
+      or type(req_loc.tty) ~= "string" or req_loc.tty == ""
+      or target.generation == nil) then
+    reject("invalid_target", "SSH 普通终端目标缺少已核验位置标识或代次，未发送")
     return
   end
   local rid = req.request_id
@@ -1029,8 +1261,20 @@ function M.request(req, cb, control)
         pre_body_failure(state, "target_mismatch", "远端绑定与目标不一致，未发送")
         return
       end
+      if target.generation ~= nil or is_ssh_tty_location(target.location) then
+        if binding.generation == nil or target.generation == nil
+          or tostring(binding.generation) ~= tostring(target.generation) then
+          pre_body_failure(state, "generation_changed", "远端目标注册代次已变化，未发送；请重新选择目标")
+          return
+        end
+      end
       local actions = normalize_actions(binding.actions)
-      if actions and not actions[req.action] then
+      if is_ssh_tty_location(target.location) then
+        if not actions or not actions[req.action] then
+          pre_body_failure(state, "unsupported_action", "目标不支持该动作，未发送")
+          return
+        end
+      elseif actions and not actions[req.action] then
         pre_body_failure(state, "unsupported_action", "目标不支持该动作，未发送")
         return
       end
@@ -1063,12 +1307,10 @@ function M.request(req, cb, control)
         post_body_unknown(state, "receipt_mismatch", "远端回执关联不匹配，结果未知；请先核对接收端")
         return
       end
-      local definite_codes = {
-        target_changed = true, unsupported_action = true,
-        authorization_invalid = true, invalid_request = true,
-        not_verified = true, rid_mismatch = true, request_id_mismatch = true,
-      }
-      if frame.definite == true and definite_codes[frame.code] then
+      -- Every ok=false reply from helper deliver is an error_reply emitted
+      -- before any POST /request (post-POST outcomes are always ok=true with a
+      -- receipt). definite=true therefore proves no body reached the Hub.
+      if frame.definite == true then
         respond_once(state, {
           ok = false, status = "failed", definite = true,
           code = frame.code, message = frame.message or "远端拒绝了该请求，未发送",
@@ -1104,7 +1346,15 @@ function M.request(req, cb, control)
     receipt.source = "ssh"
     receipt.host = target.host
     if target.location then
-      receipt.pane_id = target.location.pane_id
+      if target.location.pane_id ~= nil then
+        receipt.pane_id = target.location.pane_id
+      else
+        receipt.pane_id = nil
+      end
+      if target.location.tty ~= nil then
+        receipt.tty = target.location.tty
+      end
+      receipt.location = vim.deepcopy(target.location)
     end
     receipt.request_id = rid
     respond_once(state, receipt)

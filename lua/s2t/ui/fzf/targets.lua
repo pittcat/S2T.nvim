@@ -6,6 +6,8 @@ local log = require("s2t.util.log")
 
 local M = {}
 
+local info_seq = {}
+
 local function echo_lines(lines)
   if type(lines) == "string" then
     lines = { lines }
@@ -98,6 +100,9 @@ local function candidate_source(candidate)
   if candidate.source == "tmux" or candidate.source == "ssh" then
     return candidate.source
   end
+  if type(candidate.location) == "table" and candidate.location.type == "ssh_tty" then
+    return "ssh"
+  end
   if type(candidate.location) == "table" and candidate.location.type == "tmux" then
     return candidate.host and "ssh" or "tmux"
   end
@@ -117,6 +122,13 @@ local function target_identity_key(target)
     }, "|")
   end
   local loc = type(target.location) == "table" and target.location or {}
+  if loc.type == "ssh_tty" then
+    return table.concat({
+      "ssh_tty", tostring(target.host or ""), tostring(loc.location_id or ""),
+      tostring(target.session_id or ""), tostring(target.agent or target.kind or ""),
+      tostring(target.generation or ""),
+    }, "|")
+  end
   return table.concat({
     source, tostring(target.host or "local"), tostring(loc.socket or ""),
     tostring(loc.server_pid or ""), tostring(loc.server_start or ""),
@@ -150,7 +162,11 @@ local function terminal_text(candidate)
     end
     return title
   end
-  local loc = candidate.location or {}
+  local loc = type(candidate.location) == "table" and candidate.location or {}
+  if loc.type == "ssh_tty" then
+    local tty = sanitize_text(tostring(loc.tty or candidate.tty or "?"):gsub("^/dev/", ""))
+    return "SSH · " .. tty .. "（普通 SSH 终端）"
+  end
   local session = sanitize_text(candidate.session_name or candidate.session_title or "?")
   local window = sanitize_text(candidate.window_name or candidate.window_title or "?")
   local pane = sanitize_text(loc.pane_id or candidate.pane_id or "?")
@@ -291,11 +307,20 @@ local function candidate_line(candidate, ctx)
     end
   else
     local label
+    local label_has_agent = false
     if source == "cmux" then
       label = sanitize_text(candidate.label or "")
       if label == "" then
         label = sanitize_text(cmux.format_label(candidate))
       end
+    elseif type(candidate.location) == "table" and candidate.location.type == "ssh_tty" then
+      local loc = candidate.location
+      local tty = sanitize_text(tostring(loc.tty or candidate.tty or "?"):gsub("^/dev/", ""))
+      local agent_name = ({ claude = "Claude", pi = "Pi", omp = "OMP" })[candidate.agent or ""]
+        or agent
+      label = string.format("%s · SSH · %s · %s · %s",
+        host, tty, agent_name, session_short(candidate.session_id))
+      label_has_agent = true
     else
       local session = sanitize_text(candidate.session_name or candidate.session_title or "?")
       local window = sanitize_text(candidate.window_name or candidate.window_title or "?")
@@ -305,7 +330,7 @@ local function candidate_line(candidate, ctx)
       label = "terminal"
     end
     parts = { label }
-    if agent ~= "?" then
+    if agent ~= "?" and not label_has_agent then
       parts[#parts + 1] = agent
     end
     if cwd_short ~= "" and not label:find(cwd_short, 1, true) then
@@ -329,14 +354,22 @@ end
 
 local function candidate_preview(candidate, bound)
   local source = candidate_source(candidate)
+  local loc = type(candidate.location) == "table" and candidate.location or {}
+  local tty_loc = loc.type == "ssh_tty"
   local lines = {
     "主机: " .. host_text(candidate),
     "来源: " .. source,
+    "终端类型: " .. (tty_loc and "普通 SSH 终端（ssh_tty）" or source == "cmux" and "cmux 终端" or "tmux 窗格"),
     "终端位置: " .. terminal_text(candidate),
     "工作目录: " .. (sanitize_text(candidate.cwd or "") ~= "" and sanitize_text(candidate.cwd) or "-"),
     "客户端: " .. (sanitize_text(candidate.agent or "") ~= "" and sanitize_text(candidate.agent) or "unknown"),
   }
-  if source == "cmux" then
+  if tty_loc then
+    lines[#lines + 1] = "TTY: " .. sanitize_text(tostring(loc.tty or candidate.tty or "?"))
+    if type(loc.location_id) == "string" and loc.location_id ~= "" then
+      lines[#lines + 1] = "位置标识: " .. sanitize_text(loc.location_id)
+    end
+  elseif source == "cmux" then
     lines[#lines + 1] = "工作区: " .. sanitize_text(candidate.workspace_title or "")
     lines[#lines + 1] = "终端: " .. sanitize_text(candidate.surface_title or "")
   else
@@ -371,7 +404,9 @@ local function candidate_preview(candidate, bound)
   if candidate.capability_reason then
     lines[#lines + 1] = "动作阻塞原因: " .. tostring(candidate.capability_reason)
   end
-  if candidate.visible then
+  if tty_loc then
+    lines[#lines + 1] = "预览方式: 元数据（普通 SSH 无屏幕预览，不代表会话丢失）"
+  elseif candidate.visible then
     lines[#lines + 1] = "可见性: 可见"
   elseif source == "cmux" then
     lines[#lines + 1] = "可见性: 隐藏（" .. cmux.hidden_reason_text(candidate.reason) .. "）"
@@ -727,6 +762,96 @@ local function info_report(binding, refreshed, inspect)
   return lines
 end
 
+local SSH_INFO_STATUS_TEXT = {
+  ok = "已连接（远端 Hub 已核验）",
+  backgrounded = "后台暂停（目标仍在，输入框暂不在前台）",
+  offline = "离线 / 未连接",
+  unregistered = "未注册",
+  identity_stale = "身份过期 / 已替换",
+  target_missing = "目标已消失",
+  capability_blocked = "版本或能力不支持",
+  upgrade_required = "远端组件版本过旧",
+  error = "状态查询失败",
+}
+
+local function ssh_info_report(info, fallback_binding)
+  info = type(info) == "table" and info or {}
+  if info.stale == true or info.reason == "stale_refresh" or info.status == "stale" then
+    return {
+      "S2T 目标信息",
+      "标签: " .. sanitize_text((fallback_binding and fallback_binding.label) or info.label or "-"),
+      "状态: 绑定已变化或已有更新查询，本次远端状态结果已过期，请重新执行 :S2TTargetInfo",
+    }
+  end
+  if info.bound == false or info.status == "unbound" then
+    return { "No target bound for this tab" }
+  end
+  local binding = info.binding or fallback_binding or {}
+  local status = tostring(info.status or "unknown")
+  local tty_loc = type(binding.location) == "table" and binding.location.type == "ssh_tty"
+  local status_text = SSH_INFO_STATUS_TEXT[status] or tostring(status)
+  local actions_line
+  if status == "offline" then
+    actions_line = "未知（远端 Hub 离线或不可达）"
+  elseif type(info.actions) == "table" then
+    actions_line = actions_text(info.actions, info.capability_reason)
+  else
+    actions_line = "未知（本次查询未返回动作）"
+  end
+  local lines = {
+    "S2T 目标信息",
+    "标签: " .. sanitize_text(info.label or binding.label or "-"),
+    "主机: " .. host_text(binding),
+    "来源: " .. tostring(candidate_source(binding)),
+    "终端类型: " .. (tty_loc and "普通 SSH 终端（ssh_tty）" or "tmux 窗格"),
+    "终端位置: " .. terminal_text(binding),
+    "客户端: " .. sanitize_text(binding.agent or binding.kind or "unknown"),
+  }
+  if tty_loc then
+    if type(binding.location) == "table" and binding.location.location_id then
+      lines[#lines + 1] = "位置标识: " .. sanitize_text(binding.location.location_id)
+    end
+  else
+    lines[#lines + 1] = "Pane: " .. tostring(binding.pane_id or binding.location and binding.location.pane_id or "-")
+  end
+  lines[#lines + 1] = "会话短标识: " .. session_short(binding.session_id)
+  lines[#lines + 1] = "注册代次: " .. tostring(info.generation or binding.generation or "-")
+  if info.observed_generation ~= nil
+    and tostring(info.observed_generation) ~= tostring(info.generation or binding.generation) then
+    lines[#lines + 1] = "远端当前代次: " .. tostring(info.observed_generation)
+  end
+  lines[#lines + 1] = "可用动作: " .. actions_line
+  if tty_loc then
+    lines[#lines + 1] = "预览方式: 元数据（普通 SSH 无屏幕预览，不代表会话丢失）"
+    if info.foreground == false then
+      lines[#lines + 1] = "前台状态: 当前不在前台（投递已暂停，切回前台后恢复）"
+    end
+  else
+    lines[#lines + 1] = "可见性: " .. (info.visible == true and "可见" or "后台或未确认")
+  end
+  lines[#lines + 1] = "接收状态: " .. status_text .. " [" .. status .. "]"
+  if info.reason and info.reason ~= "ok" then
+    local text = cmux.hidden_reason_text(info.reason)
+    lines[#lines + 1] = "阻断原因: " .. sanitize_text(text)
+  end
+  local next_step = info.next_step
+  if (next_step == nil or next_step == "") and info.capability_reason then
+    next_step = cmux.hidden_reason_text(info.capability_reason)
+  end
+  if next_step ~= nil and next_step ~= "" then
+    lines[#lines + 1] = "下一步: " .. sanitize_text(tostring(next_step))
+  elseif status == "ok" then
+    lines[#lines + 1] = "下一步: 可发送 Ctrl+S 填入 / Enter 提交"
+  end
+  if type(info.hub) == "table" and info.hub_online ~= false then
+    lines[#lines + 1] = string.format("远端 Hub: backend=%s version=%s",
+      tostring(info.hub.backend or "-"), tostring(info.hub.version or "-"))
+  end
+  return lines
+end
+
+M.ssh_info_report = ssh_info_report
+
 function M.info(tabpage, opts)
   tabpage = tabpage or vim.api.nvim_get_current_tabpage()
   opts = opts or {}
@@ -742,6 +867,45 @@ function M.info(tabpage, opts)
     local msg = "No target bound for this tab"
     echo_lines({ msg })
     notify.info(msg)
+    return
+  end
+  if candidate_source(binding) == "ssh" then
+    info_seq[tabpage] = (info_seq[tabpage] or 0) + 1
+    local my_seq = info_seq[tabpage]
+    local bound_version = binding.version
+    local function handle_ssh(info)
+      if info_seq[tabpage] ~= my_seq or (info and info.stale == true)
+        or (info and info.reason == "stale_refresh") then
+        return
+      end
+      local current = target.get(tabpage)
+      if not current or current.version ~= bound_version then
+        return
+      end
+      local lines = ssh_info_report(info, binding)
+      echo_lines(lines)
+      pcall(notify.info, table.concat(lines, " | "))
+    end
+    if opts.ssh_status ~= nil then
+      if type(opts.ssh_status) == "function" then
+        opts.ssh_status(handle_ssh)
+      else
+        vim.schedule(function() handle_ssh(opts.ssh_status) end)
+      end
+      return
+    end
+    if opts.no_refresh then
+      handle_ssh({
+        bound = true, status = binding.preview_status or "unknown",
+        binding = binding, label = binding.label,
+        actions = binding.actions, generation = binding.generation,
+        capability_reason = binding.capability_reason,
+        reason = binding.preview_reason or "no_refresh",
+        metadata_only = type(binding.location) == "table" and binding.location.type == "ssh_tty",
+      })
+      return
+    end
+    target.refresh(tabpage, opts.refresh_opts or {}, handle_ssh)
     return
   end
   local function with_receiver(refreshed)

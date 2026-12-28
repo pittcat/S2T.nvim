@@ -116,11 +116,129 @@ def host_candidate(host_id: str, host_alias: str, fault: dict) -> dict:
         "delivery_next_step": "ok",
     }
     if override:
+        ov_loc = override.get("location") if isinstance(override.get("location"), dict) else {}
+        if override.get("kind") == "ssh_tty" or ov_loc.get("type") == "ssh_tty":
+            tty = ov_loc.get("tty") or "/dev/pts/2"
+            tty_short = tty.replace("/dev/", "")
+            sess_id = override.get("session_id") or f"tty-sess-{host_id}"
+            agent = override.get("agent") or "claude"
+            agent_label = {"claude": "Claude", "pi": "Pi", "omp": "OMP"}.get(agent, agent)
+            sess_short = "".join(ch for ch in sess_id if ch.isalnum())[:8]
+            location = {
+                "type": "ssh_tty", "tty": tty,
+                "location_id": ov_loc.get("location_id") or f"loc-{host_id}-{tty.replace('/', '_')}",
+            }
+            cand = {
+                "source": "ssh",
+                "location": location,
+                "tty": tty,
+                "short_id": tty_short,
+                "session_id": sess_id,
+                "agent": agent,
+                "generation": override.get("generation", 3),
+                "actions": override.get("actions") or {"fill": True, "submit": True},
+                "capability_reason": override.get("capability_reason"),
+                "receiver_status": "connected",
+                "receiver_ready": True,
+                "delivery_status": "connected",
+                "delivery_status_text": "已连接",
+                "terminal": {"kind": "ssh_tty", "tty": tty},
+                "metadata_only": True,
+                "screen_preview": False,
+                "label": f"{host_alias} · SSH · {tty_short} · {agent_label} · {sess_short}",
+                "cwd": override.get("cwd") or "/remote/project",
+            }
+            for k, v in override.items():
+                if k not in ("kind", "location"):
+                    cand[k] = v
+            return cand
         merged = dict(default)
         merged.update(override)
         if isinstance(override.get("location"), dict):
             merged["location"] = {**default["location"], **override["location"]}
         return merged
+    return default
+
+
+def loc_match(a: dict, b: dict) -> bool:
+    if not isinstance(a, dict) or not isinstance(b, dict):
+        return False
+    if a.get("type") != b.get("type"):
+        return False
+    if a.get("type") == "ssh_tty":
+        return bool(a.get("location_id")) and a.get("location_id") == b.get("location_id") \
+            and a.get("tty") == b.get("tty")
+    if a.get("type") == "tmux":
+        return (str(a.get("pane_id")) == str(b.get("pane_id"))
+                and str(a.get("socket")) == str(b.get("socket"))
+                and str(a.get("server_pid")) == str(b.get("server_pid"))
+                and str(a.get("server_start")) == str(b.get("server_start")))
+    return False
+
+
+def make_binding(loc: dict, target: dict, host_id: str, actions=None, gen=None) -> dict:
+    actions = actions if actions is not None else target.get("actions") or {"fill": True, "submit": True}
+    gen = gen if gen is not None else target.get("generation")
+    if loc.get("type") == "ssh_tty":
+        tty = loc.get("tty")
+        clean_loc = {"type": "ssh_tty", "tty": tty, "location_id": loc.get("location_id")}
+        b = {
+            "session_id": target.get("session_id"),
+            "agent": target.get("agent") or "claude",
+            "generation": gen,
+            "location": clean_loc,
+            "actions": actions,
+            "tty": tty,
+            "terminal": {"kind": "ssh_tty", "tty": tty},
+            "host_instance": f"inst-{host_id}",
+            "metadata_only": True,
+            "screen_preview": False,
+            "foreground": True,
+        }
+        return b
+    return {
+        "session_id": target.get("session_id"),
+        "agent": target.get("agent") or "claude",
+        "generation": gen,
+        "location": loc,
+        "actions": actions,
+        "session_name": "remote", "window_name": "claude",
+        "window_index": 0, "pane_index": 0, "pane_tty": loc.get("pane_tty"),
+        "visible": True, "attached": True, "hidden_reason": None,
+        "terminal": {"kind": "tmux", "session": "remote", "window": "claude",
+                      "window_index": 0, "pane": loc.get("pane_id"), "pane_index": 0},
+        "host_instance": f"inst-{host_id}",
+    }
+
+
+def hub_state_for(host_id: str, fault: dict) -> dict:
+    path = state_dir() / f"{host_id}-hub.json"
+    default = {
+        "online": True,
+        "capabilities": ["tmux_v1", "multi_agent_v1", "ssh_tty_v1"],
+        "version": "2.2.0",
+        "backend": "go",
+        "sessions": [],
+        "candidates": None,
+    }
+    data = load_json(path, None)
+    if isinstance(data, dict):
+        merged = dict(default)
+        merged.update(data)
+        return merged
+    override = fault.get("hub")
+    if isinstance(override, dict):
+        merged = dict(default)
+        merged.update(override)
+        return merged
+    cand = host_candidate(host_id, f"fake-{host_id}", fault)
+    sess = [{
+        "location": cand["location"], "session_id": cand["session_id"],
+        "agent": cand["agent"], "generation": cand["generation"],
+        "actions": ["fill", "submit"] if cand.get("actions", {}).get("submit", True) else ["fill"],
+        "live": True, "foreground": True, "capability_reason": None,
+    }] if fault.get("hub_default_session", True) else []
+    default["sessions"] = sess
     return default
 
 
@@ -169,7 +287,9 @@ def handle_normal(host_id: str, host_alias: str, fault: dict, reader_fd: int) ->
         delay = int(fault.get("delay_ready_ms") or 0)
         if delay > 0 and op != "deliver":
             time.sleep(delay / 1000.0)
-        if op not in ("list", "verify", "preview", "deliver", "diagnose"):
+        with open(state_dir() / f"{host_id}-ops.jsonl", "a", encoding="utf-8") as of:
+            of.write(json.dumps({"op": op, "rid": rid}) + "\n")
+        if op not in ("list", "status", "verify", "preview", "deliver", "diagnose"):
             write_frame({"ok": False, "rid": rid, "op": op, "code": "unsupported_op",
                          "reason": "unsupported_op", "status": "failed", "definite": True})
             return 2
@@ -179,10 +299,151 @@ def handle_normal(host_id: str, host_alias: str, fault: dict, reader_fd: int) ->
                              "instance_id": f"inst-{host_id}", "candidates": [],
                              "provider_error": fault.get("list_error")})
                 return 0
-            candidates = [host_candidate(host_id, host_alias, fault)]
+            hub_file = state_dir() / f"{host_id}-hub.json"
+            if hub_file.exists():
+                hub_list = load_json(hub_file, {})
+                candidates = []
+                for s in (hub_list.get("sessions") or []) if hub_list.get("online", True) else []:
+                    loc = s.get("location") or {}
+                    sid = s.get("session_id") or ""
+                    al = {"claude": "Claude", "pi": "Pi", "omp": "OMP"}.get(s.get("agent"), s.get("agent"))
+                    ss = "".join(ch for ch in sid if ch.isalnum())[:8]
+                    acts = s.get("actions") or []
+                    if isinstance(acts, list):
+                        acts = {"fill": "fill" in acts, "submit": "submit" in acts}
+                    if loc.get("type") == "ssh_tty":
+                        tty = loc.get("tty") or ""
+                        tshort = tty.replace("/dev/", "")
+                        candidates.append({
+                            "source": "ssh", "location": loc, "tty": tty, "short_id": tshort,
+                            "session_id": sid, "agent": s.get("agent") or "claude",
+                            "generation": s.get("generation"), "actions": acts,
+                            "capability_reason": s.get("capability_reason"),
+                            "receiver_status": "connected" if s.get("live", True) else "unregistered",
+                            "delivery_status": "connected" if s.get("live", True) else "unregistered",
+                            "label": f"{host_alias} · SSH · {tshort} · {al} · {ss}",
+                            "terminal": {"kind": "ssh_tty", "tty": tty},
+                            "metadata_only": True, "screen_preview": False,
+                        })
+                    else:
+                        cand = host_candidate(host_id, host_alias, fault)
+                        cand["location"] = loc
+                        cand["session_id"] = sid
+                        cand["generation"] = s.get("generation")
+                        candidates.append(cand)
+            elif isinstance(fault.get("candidates"), list):
+                candidates = fault["candidates"]
+            else:
+                candidates = [host_candidate(host_id, host_alias, fault)]
+                if isinstance(fault.get("extra_candidates"), list):
+                    for ec in fault["extra_candidates"]:
+                        candidates.append(ec if isinstance(ec, dict) else {})
             write_frame({"ok": True, "rid": rid, "op": "list", "host": f"fake-{host_id}",
                          "instance_id": f"inst-{host_id}", "candidates": candidates,
-                         "hub_capabilities": ["tmux_v1", "multi_agent_v1"]})
+                         "helper_capabilities": ["ssh_tty_v1", "read_only_status_v1"],
+                         "hub_capabilities": ["tmux_v1", "multi_agent_v1", "ssh_tty_v1"]})
+            return 0
+        if op == "status":
+            if fault.get("status_unsupported"):
+                write_frame({"ok": False, "rid": rid, "op": "status", "code": "unsupported_op",
+                             "reason": "unsupported_op", "status": "failed", "definite": True})
+                return 2
+            sdelay = int(fault.get("status_delay_ms") or 0)
+            if sdelay > 0:
+                time.sleep(sdelay / 1000.0)
+            hub = hub_state_for(host_id, fault)
+            base_reply = {
+                "ok": True, "rid": rid, "op": "status", "host": f"fake-{host_id}",
+                "instance_id": f"inst-{host_id}",
+                "helper_capabilities": ["ssh_tty_v1", "read_only_status_v1"],
+                "hub_capabilities": hub.get("capabilities") or [],
+            }
+            if isinstance(fault.get("status_response"), dict):
+                base_reply.update(fault["status_response"])
+                if base_reply.get("status") == "ok" and isinstance(base_reply.get("binding"), dict):
+                    pass
+                write_frame(base_reply)
+                return 0
+            if not hub.get("online", True):
+                base_reply.update({
+                    "hub_online": False, "hub_error": "hub_unavailable",
+                    "hub_capabilities": [], "status": "offline", "ready": False,
+                    "reason": "hub_unavailable",
+                    "next_step": "远端 Hub 未运行（只读查询不会自动启动）",
+                })
+                write_frame(base_reply)
+                return 0
+            base_reply["hub_online"] = True
+            base_reply["hub"] = {
+                "instance_id": f"inst-{host_id}",
+                "version": hub.get("version") or "2.2.0",
+                "backend": hub.get("backend") or "go",
+            }
+            target = frame.get("target")
+            if not isinstance(target, dict):
+                write_frame(base_reply)
+                return 0
+            tloc = target.get("location") or {}
+            sessions = hub.get("sessions") or []
+            caps = hub.get("capabilities") or []
+            match = None
+            same_place_other = False
+            for s in sessions:
+                sloc = s.get("location") or {}
+                if s.get("session_id") == target.get("session_id") and loc_match(sloc, tloc):
+                    match = s
+                    break
+                if loc_match(sloc, tloc) or (sloc.get("type") == tloc.get("type") and sloc.get("type") == "ssh_tty"
+                        and sloc.get("tty") == tloc.get("tty")):
+                    same_place_other = True
+            st_status, st_reason, st_ready = "ok", "ok", True
+            next_step = None
+            if tloc.get("type") == "ssh_tty" and "ssh_tty_v1" not in caps:
+                st_status, st_reason, st_ready = "capability_blocked", "hub_ssh_tty_unsupported", False
+                next_step = "升级远端 Go Hub 后重试"
+            elif match is None:
+                if same_place_other:
+                    st_status, st_reason, st_ready = "identity_stale", "location_replaced", False
+                    next_step = "终端已登录新实例，请重新 :S2TTarget 选择目标"
+                else:
+                    st_status, st_reason, st_ready = "unregistered", "session_not_registered", False
+                    next_step = "确认目标 Agent 接收插件/扩展已加载后重试"
+            elif match.get("live") is False:
+                st_status, st_reason, st_ready = "unregistered", "session_not_live", False
+            elif match.get("generation") is not None and target.get("generation") is not None \
+                    and str(match.get("generation")) != str(target.get("generation")):
+                st_status, st_reason, st_ready = "identity_stale", "generation_changed", False
+                next_step = "目标已重连，请重新 :S2TTarget 选择目标"
+            elif match.get("capability_reason"):
+                st_status, st_reason, st_ready = "capability_blocked", match["capability_reason"], False
+            elif match.get("foreground") is False:
+                st_status, st_reason, st_ready = "backgrounded", "not_foreground", False
+                next_step = "目标当前不在前台，切回目标终端后重试"
+            acts_raw = match.get("actions") if match else None
+            if isinstance(acts_raw, list):
+                acts_dict = {"fill": "fill" in acts_raw, "submit": "submit" in acts_raw}
+            elif isinstance(acts_raw, dict):
+                acts_dict = acts_raw
+            else:
+                acts_dict = {"fill": True, "submit": True}
+            if st_ready and not (acts_dict.get("fill") or acts_dict.get("submit")):
+                st_status, st_reason, st_ready = "capability_blocked", "no_verified_action", False
+            base_reply.update({
+                "ready": st_ready, "status": st_status, "reason": st_reason,
+                "next_step": next_step, "actions": acts_dict,
+                "foreground": (match.get("foreground") if match else None),
+            })
+            if st_ready and match:
+                gen = match.get("generation")
+                loc_out = dict(match["location"])
+                b = make_binding(loc_out, target, host_id, actions=acts_dict, gen=gen)
+                b["foreground"] = match.get("foreground", True)
+                if tloc.get("type") != "ssh_tty":
+                    b["visible"] = True
+                base_reply["binding"] = b
+            else:
+                base_reply["observed_generation"] = match.get("generation") if match else None
+            write_frame(base_reply)
             return 0
         if op == "preview":
             target = frame.get("target")
@@ -208,27 +469,22 @@ def handle_normal(host_id: str, host_alias: str, fault: dict, reader_fd: int) ->
                 write_frame({"ok": True, "rid": rid, "op": "preview", "host": f"fake-{host_id}",
                              "instance_id": f"inst-{host_id}", "state": state})
                 return 0
-            binding = {
-                "session_id": target.get("session_id"),
-                "agent": target.get("agent") or "claude",
-                "generation": target.get("generation"),
-                "location": target.get("location"),
-                "actions": {"fill": True, "submit": True},
-                "session_name": "remote", "window_name": "claude",
-                "window_index": 0, "pane_index": 0,
-                "pane_tty": (target.get("location") or {}).get("pane_tty"),
-                "visible": True, "attached": True, "hidden_reason": None,
-                "terminal": {"kind": "tmux", "session": "remote", "window": "claude",
-                              "window_index": 0,
-                              "pane": (target.get("location") or {}).get("pane_id"),
-                              "pane_index": 0},
-                "host_instance": f"inst-{host_id}",
+            loc0 = target.get("location") or {}
+            binding = make_binding(loc0, target, host_id)
+            is_tty = loc0.get("type") == "ssh_tty"
+            reply = {
+                "ok": True, "rid": rid, "op": "preview", "host": f"fake-{host_id}",
+                "instance_id": f"inst-{host_id}", "ready": True, "status": "ok",
+                "flashed": (not is_tty) and frame.get("flash") is not False,
+                "background": False, "reason": None,
+                "label": frame.get("label"), "binding": binding,
             }
-            write_frame({"ok": True, "rid": rid, "op": "preview", "host": f"fake-{host_id}",
-                         "instance_id": f"inst-{host_id}", "ready": True, "status": "ok",
-                         "visible": True, "flashed": frame.get("flash") is not False,
-                         "background": False, "reason": None,
-                         "label": frame.get("label"), "binding": binding})
+            if is_tty:
+                reply["metadata_only"] = True
+                reply["screen_preview"] = False
+            else:
+                reply["visible"] = True
+            write_frame(reply)
             return 0
         if op == "diagnose":
             write_frame({"ok": True, "rid": rid, "op": "diagnose", "host": f"fake-{host_id}",
@@ -244,25 +500,53 @@ def handle_normal(host_id: str, host_alias: str, fault: dict, reader_fd: int) ->
                 return 0
             if fault.get("verify_not_ready"):
                 reason = fault.get("verify_not_ready")
+                vstatus = ("capability_blocked" if "unsupported" in str(reason)
+                           else "identity_stale" if reason in ("generation_changed", "session_replaced", "location_replaced")
+                           else "backgrounded" if reason == "not_foreground" else "failed")
                 write_frame({"ok": True, "rid": rid, "op": "verify", "host": f"fake-{host_id}",
                              "instance_id": f"inst-{host_id}", "ready": False,
-                             "status": "capability_blocked" if "unsupported" in str(reason) else "failed",
+                             "status": vstatus,
                              "reason": reason, "code": reason, "next_step": "升级远端接收端或重选目标"})
                 return 0
             loc = target.get("location") or {}
-            binding = {
-                "session_id": target.get("session_id"),
-                "agent": target.get("agent") or "claude",
-                "generation": target.get("generation"),
-                "location": loc,
-                "actions": {"fill": True, "submit": True},
-                "session_name": "remote", "window_name": "claude",
-                "window_index": 0, "pane_index": 0, "pane_tty": loc.get("pane_tty"),
-                "visible": True, "attached": True, "hidden_reason": None,
-                "terminal": {"kind": "tmux", "session": "remote", "window": "claude",
-                              "window_index": 0, "pane": loc.get("pane_id"), "pane_index": 0},
-                "host_instance": f"inst-{host_id}",
-            }
+            acts_ov = fault.get("verify_actions")
+            gen_v = target.get("generation")
+            loc_v = loc
+            if loc.get("type") == "ssh_tty":
+                hub = hub_state_for(host_id, fault)
+                caps = hub.get("capabilities") or []
+                sessions = hub.get("sessions") or []
+                match = None
+                for s in sessions:
+                    if s.get("session_id") == target.get("session_id") and loc_match(s.get("location") or {}, loc):
+                        match = s
+                        break
+                vstat, vreas = None, None
+                if not hub.get("online", True):
+                    vstat, vreas = "offline", "hub_unavailable"
+                elif "ssh_tty_v1" not in caps:
+                    vstat, vreas = "capability_blocked", "hub_ssh_tty_unsupported"
+                elif match is None:
+                    vstat, vreas = "identity_stale", "location_replaced"
+                elif match.get("live") is False:
+                    vstat, vreas = "unregistered", "session_not_live"
+                elif gen_v is None or str(match.get("generation")) != str(gen_v):
+                    vstat, vreas = "identity_stale", "generation_changed"
+                elif match.get("foreground") is False:
+                    vstat, vreas = "backgrounded", "not_foreground"
+                if vstat:
+                    write_frame({"ok": True, "rid": rid, "op": "verify", "host": f"fake-{host_id}",
+                                 "instance_id": f"inst-{host_id}", "ready": False,
+                                 "status": vstat, "reason": vreas, "code": vreas,
+                                 "next_step": "重新选择目标或检查远端接收端"})
+                    return 0
+                if acts_ov is None:
+                    ma = match.get("actions") or ["fill", "submit"]
+                    acts_ov = ({"fill": "fill" in ma, "submit": "submit" in ma}
+                               if isinstance(ma, list) else ma)
+                gen_v = match.get("generation")
+                loc_v = match.get("location") or loc
+            binding = make_binding(loc_v, target, host_id, actions=acts_ov, gen=gen_v)
             resp_rid = "wrong-rid" if fault.get("ready_wrong_rid") else rid
             reply = {
                 "ok": True, "rid": resp_rid, "op": "verify", "ready": True,
@@ -274,7 +558,7 @@ def handle_normal(host_id: str, host_alias: str, fault: dict, reader_fd: int) ->
                 reply.pop("instance_id", None)
             write_frame(reply)
             context = {"rid": rid, "host": f"fake-{host_id}", "instance_id": f"inst-{host_id}",
-                       "auth_token": "tok-" + str(rid), "target": target}
+                       "auth_token": "tok-" + str(rid), "target": target, "binding": binding}
             continue
         if op == "deliver":
             if not context:
@@ -298,7 +582,12 @@ def handle_normal(host_id: str, host_alias: str, fault: dict, reader_fd: int) ->
                 write_frame({"ok": False, "rid": rid, "op": "deliver", "code": "invalid_request",
                              "reason": "invalid_request", "status": "failed", "definite": True})
                 return 2
-            if action not in (context.get("binding", {}).get("actions") or {"fill": True, "submit": True}):
+            cur_acts = fault.get("deliver_actions") or context.get("binding", {}).get("actions") or {"fill": True, "submit": True}
+            if isinstance(cur_acts, dict):
+                act_ok = cur_acts.get(action) is True
+            else:
+                act_ok = action in cur_acts
+            if not act_ok:
                 write_frame({"ok": False, "rid": rid, "op": "deliver", "code": "unsupported_action",
                              "reason": "unsupported_action", "status": "failed", "definite": True})
                 return 0
@@ -316,6 +605,7 @@ def handle_normal(host_id: str, host_alias: str, fault: dict, reader_fd: int) ->
             messages.append({
                 "request_id": request_id, "action": action, "text": text,
                 "target_version": target_version, "session_id": context["target"].get("session_id"),
+                "location": context["target"].get("location"),
                 "at_ms": int(time.time() * 1000),
             })
             write_json(hosts_file, host_state)

@@ -321,6 +321,45 @@ func isTmuxLocation(location map[string]any) bool {
 	return location != nil && strVal(location["type"]) == "tmux"
 }
 
+func isSSHTTYLocation(location map[string]any) bool {
+	return location != nil && strVal(location["type"]) == "ssh_tty"
+}
+
+type sshTTYEvidence struct {
+	TTYPath        string
+	TTYDev         uint64
+	TTYIno         uint64
+	AgentStartTime string
+	SidPID         int
+	SidStartTime   string
+	LoginPID       int
+	LoginStartTime string
+	UID            int
+}
+
+type sshTTYProbeResult struct {
+	Observable bool
+	Live       bool
+	Foreground bool
+}
+
+func computeSSHTTYLocationID(agentPID int, ev *sshTTYEvidence) string {
+	if ev == nil {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(strings.Join([]string{
+		"s2t-ssh-tty-v1\n",
+		ev.TTYPath,
+		strconv.FormatUint(ev.TTYIno, 10),
+		strconv.FormatUint(ev.TTYDev, 10),
+		strconv.Itoa(ev.SidPID),
+		ev.SidStartTime,
+		strconv.Itoa(agentPID),
+		ev.AgentStartTime,
+	}, "\x00")))
+	return hex.EncodeToString(sum[:])[:24]
+}
+
 // verifyTmuxLocation verifies a tmux target identity from live OS/tmux
 // observation: server PID/start and socket ownership, pane TTY unique match,
 // process ancestry to the pane shell and foreground process group membership.
@@ -525,10 +564,11 @@ func tmuxLocationLive(s *Session) bool {
 
 // Extension/template versions are diagnostic metadata. Incompatible mechanism
 // changes must bump agentExtensionProtocolVersion so older clients are gated.
-const agentExtensionVersion = "1.2.0"
+const agentExtensionVersion = "1.3.0"
 const agentExtensionProtocolVersion = "2"
 
 const capMultiAgent = "multi_agent_v1"
+const capSSHTTY = "ssh_tty_v1"
 
 // declaredActions intersects a plugin/extension's declared capabilities with
 // the actions the hub can verify for that protocol. Client, extension and
@@ -564,7 +604,11 @@ func claudeRegistrationCapabilities(handshake map[string]any, legacy bool) (map[
 // older Python hubs Claude-only: Lua only merges Hub-registered agent targets when
 // this capability is present.
 func hubCapabilities() []string {
-	return []string{"signed_auth", "long_poll", "drain", "challenge", capMultiAgent, "tmux_v1"}
+	caps := []string{"signed_auth", "long_poll", "drain", "challenge", capMultiAgent, "tmux_v1"}
+	if sshTTYPlatformSupported() {
+		caps = append(caps, capSSHTTY)
+	}
+	return caps
 }
 
 func (h *Hub) identifyAgentClient(clientPort int, agent string) (*Identity, string) {
@@ -806,6 +850,7 @@ type Session struct {
 	Location            map[string]any
 	LocationKey         string
 	TmuxCheck           map[string]any
+	SshTTY              *sshTTYEvidence `json:"-"`
 	EnvObserved         bool
 	Name                string
 	Cwd                 string
@@ -851,6 +896,22 @@ type Hub struct {
 	testBeforeRegisterLock func(agent string)
 	testLiveHook           func(*Session) bool
 	testStartHook          func(pid int) string
+	testSSHTTYVerifyHook   func(agentPID int, reported map[string]any) (bool, string, map[string]any, *sshTTYEvidence)
+	testSSHTTYProbeHook    func(s *Session) sshTTYProbeResult
+}
+
+func (h *Hub) verifySSHTTY(agentPID int, reported map[string]any) (bool, string, map[string]any, *sshTTYEvidence) {
+	if h.testSSHTTYVerifyHook != nil {
+		return h.testSSHTTYVerifyHook(agentPID, reported)
+	}
+	return verifySSHTTYLocation(agentPID, reported)
+}
+
+func (h *Hub) probeSSHTTY(s *Session) sshTTYProbeResult {
+	if h.testSSHTTYProbeHook != nil {
+		return h.testSSHTTYProbeHook(s)
+	}
+	return probeSSHTTY(s)
 }
 
 func newHub(cfg StateConfig, statePath string, testFaults, managed, legacyCompat bool) *Hub {
@@ -991,6 +1052,9 @@ func (h *Hub) sessionLiveLocked(s *Session, now time.Time, full bool) bool {
 	if h.testLiveHook != nil {
 		return h.testLiveHook(s)
 	}
+	if isSSHTTYLocation(s.Location) {
+		return h.sshTTYSessionLiveLocked(s, now, full)
+	}
 	if !pidAlive(s.PID) {
 		return false
 	}
@@ -1022,6 +1086,34 @@ func (h *Hub) sessionLiveLocked(s *Session, now time.Time, full bool) bool {
 			return false
 		}
 		if agent != "claude" && !processMatchesAgent(s.PID, agent) {
+			return false
+		}
+	}
+	return true
+}
+
+func (h *Hub) sshTTYSessionLiveLocked(s *Session, now time.Time, full bool) bool {
+	probe := h.probeSSHTTY(s)
+	if !probe.Observable {
+		return true
+	}
+	if !probe.Live {
+		return false
+	}
+	if now.Sub(s.LastPoll) > time.Duration(h.cfg.SessionExpiryMs)*time.Millisecond {
+		return false
+	}
+	agent := s.Agent
+	if agent == "" {
+		agent = "claude"
+	}
+	if agent == "claude" {
+		reg := readRegistry(h.cfg.ClaudeSessionsDir, s.PID)
+		if reg == nil || reg.SessionID != s.SessionID {
+			return false
+		}
+	} else if full && h.testSSHTTYProbeHook == nil {
+		if !processMatchesAgent(s.PID, agent) {
 			return false
 		}
 	}
@@ -1212,6 +1304,7 @@ func (h *Hub) register(bootstrapToken string, clientPort int, legacy bool, hands
 	reportedLocation := mapVal(handshake["location"])
 	var location map[string]any
 	var tmuxCheck map[string]any
+	var sshTTYEv *sshTTYEvidence
 	if isTmuxLocation(reportedLocation) {
 		okLoc, locReason, verified, check := verifyTmuxLocation(identity.PID, reportedLocation)
 		if !okLoc {
@@ -1221,7 +1314,24 @@ func (h *Hub) register(bootstrapToken string, clientPort int, legacy bool, hands
 		tmuxCheck = check
 		identity.SurfaceID = ""
 		identity.WorkspaceID = ""
+	} else if isSSHTTYLocation(reportedLocation) {
+		okLoc, locReason, verified, ev := h.verifySSHTTY(identity.PID, reportedLocation)
+		if !okLoc {
+			return 403, map[string]any{"ok": false, "error": locReason}
+		}
+		if identity.SurfaceID != "" {
+			return 403, map[string]any{"ok": false, "error": "location_mismatch"}
+		}
+		location = verified
+		sshTTYEv = ev
+		identity.SurfaceID = ""
+		identity.WorkspaceID = ""
 	} else {
+		if reportedLocation != nil {
+			if t := strVal(reportedLocation["type"]); t != "" && t != "cmux" {
+				return 403, map[string]any{"ok": false, "error": "invalid_location"}
+			}
+		}
 		if identity.SurfaceID == "" {
 			return 403, map[string]any{"ok": false, "error": "not_in_cmux"}
 		}
@@ -1280,6 +1390,7 @@ func (h *Hub) register(bootstrapToken string, clientPort int, legacy bool, hands
 		s.Location = location
 		s.LocationKey = locKey
 		s.TmuxCheck = tmuxCheck
+		s.SshTTY = sshTTYEv
 		s.SurfaceID = identity.SurfaceID
 		s.WorkspaceID = identity.WorkspaceID
 		h.sessionsByKey[keyID] = s
@@ -1303,6 +1414,7 @@ func (h *Hub) register(bootstrapToken string, clientPort int, legacy bool, hands
 			Location:            location,
 			LocationKey:         locKey,
 			TmuxCheck:           tmuxCheck,
+			SshTTY:              sshTTYEv,
 			Name:                identity.Name,
 			Cwd:                 identity.Cwd,
 			ClaudeVersion:       identity.ClaudeVersion,
@@ -1386,6 +1498,7 @@ func (h *Hub) registerAgent(agent string, agentSecret string, body map[string]an
 	reportedLocation := mapVal(body["location"])
 	var location map[string]any
 	var tmuxCheck map[string]any
+	var sshTTYEv *sshTTYEvidence
 	if isTmuxLocation(reportedLocation) {
 		okLoc, locReason, verified, check := verifyTmuxLocation(identity.PID, reportedLocation)
 		if !okLoc {
@@ -1395,7 +1508,29 @@ func (h *Hub) registerAgent(agent string, agentSecret string, body map[string]an
 		tmuxCheck = check
 		identity.SurfaceID = ""
 		identity.WorkspaceID = ""
+	} else if isSSHTTYLocation(reportedLocation) {
+		okLoc, locReason, verified, ev := h.verifySSHTTY(identity.PID, reportedLocation)
+		if !okLoc {
+			return 403, map[string]any{"ok": false, "error": locReason}
+		}
+		if observedSurface != "" {
+			return 403, map[string]any{"ok": false, "error": "location_mismatch"}
+		}
+		location = verified
+		sshTTYEv = ev
+		tmuxCheck = nil
+		surfaceID = ""
+		workspaceID = ""
+		observedWorkspace = ""
+		envObserved = false
+		identity.SurfaceID = ""
+		identity.WorkspaceID = ""
 	} else {
+		if reportedLocation != nil {
+			if t := strVal(reportedLocation["type"]); t != "" && t != "cmux" {
+				return 403, map[string]any{"ok": false, "error": "invalid_location"}
+			}
+		}
 		surfaceID = strings.TrimSpace(strVal(body["surface_id"]))
 		workspaceID = strings.TrimSpace(strVal(body["workspace_id"]))
 		if observedSurface != "" || observedWorkspace != "" {
@@ -1479,6 +1614,7 @@ func (h *Hub) registerAgent(agent string, agentSecret string, body map[string]an
 		s.Location = location
 		s.LocationKey = locKey
 		s.TmuxCheck = tmuxCheck
+		s.SshTTY = sshTTYEv
 		h.sessionsByKey[keyID] = s
 	} else {
 		s = &Session{
@@ -1498,6 +1634,7 @@ func (h *Hub) registerAgent(agent string, agentSecret string, body map[string]an
 			Location:            location,
 			LocationKey:         locKey,
 			TmuxCheck:           tmuxCheck,
+			SshTTY:              sshTTYEv,
 			EnvObserved:         envObserved,
 			KeyID:               keyID,
 			KeyAliases:          []string{keyID},
@@ -1559,6 +1696,24 @@ func nextNilResponse() map[string]any {
 	return map[string]any{"ok": true, "next": nil}
 }
 
+// pendingDeliverableLocked returns (deliver, closeSession). When closeSession is
+// false and deliver is false, the pending item stays queued without closing s.
+func (h *Hub) pendingDeliverableLocked(s *Session, now time.Time) (bool, bool) {
+	if isSSHTTYLocation(s.Location) {
+		probe := h.probeSSHTTY(s)
+		if probe.Observable && !probe.Live {
+			return false, true
+		}
+		if !probe.Observable || !probe.Foreground {
+			return false, false
+		}
+	}
+	if !h.sessionLiveLocked(s, now, true) {
+		return false, true
+	}
+	return true, false
+}
+
 func (h *Hub) poll(keyID string, waitMs int, legacy bool, disconnect <-chan struct{}) (int, map[string]any) {
 	now := time.Now()
 	h.mu.Lock()
@@ -1596,10 +1751,15 @@ func (h *Hub) poll(keyID string, waitMs int, legacy bool, disconnect <-chan stru
 		return 200, nextNilResponse()
 	}
 	if s.Pending != nil && !s.Pending.Delivered {
-		if !h.sessionLiveLocked(s, now, true) {
+		deliver, closeSess := h.pendingDeliverableLocked(s, now)
+		if !deliver && closeSess {
 			h.removeSessionRecordLocked(s, "identity_invalid")
 			h.mu.Unlock()
 			return 401, map[string]any{"ok": false, "error": "session_closed"}
+		}
+		if !deliver {
+			h.mu.Unlock()
+			return 200, nextNilResponse()
 		}
 		item := h.deliverPendingLocked(s.Pending)
 		h.mu.Unlock()
@@ -1643,16 +1803,28 @@ func (h *Hub) poll(keyID string, waitMs int, legacy bool, disconnect <-chan stru
 			return waitingResult(200, nextNilResponse())
 		}
 		if s.Pending != nil && !s.Pending.Delivered {
-			if !h.sessionLiveLocked(s, now, true) {
+			deliver, closeSess := h.pendingDeliverableLocked(s, now)
+			if !deliver && closeSess {
 				h.removeSessionRecordLocked(s, "identity_invalid")
 				s.Waiting = false
 				h.mu.Unlock()
 				return 401, map[string]any{"ok": false, "error": "session_closed"}
 			}
-			item := h.deliverPendingLocked(s.Pending)
-			s.Waiting = false
-			h.mu.Unlock()
-			return 200, map[string]any{"ok": true, "next": item}
+			if !deliver {
+				// Keep the long-poll open (bounded by deadline and timer slices)
+				// instead of returning an immediate empty result that would make
+				// the receiver hot-poll while backgrounded or unobservable. The
+				// session stays fresh via LastPoll and pending delivers once the
+				// exact same identity returns to foreground, or controlRequest
+				// times out with a definite undelivered result.
+				s.LastPoll = time.Now()
+				s.UpdatedAt = s.LastPoll
+			} else {
+				item := h.deliverPendingLocked(s.Pending)
+				s.Waiting = false
+				h.mu.Unlock()
+				return 200, map[string]any{"ok": true, "next": item}
+			}
 		}
 		if s.Pending != nil && s.Pending.Delivered {
 			return waitingResult(200, nextNilResponse())
@@ -1760,12 +1932,17 @@ func (h *Hub) result(keyID string, body map[string]any) (int, map[string]any) {
 
 // ---------- control request ----------
 func requestFingerprint(target map[string]any, targetVersion any, action, text string) string {
+	loc := mapVal(target["location"])
 	return bodySHA256([]byte(strings.Join([]string{
 		strVal(target["session_id"]),
 		strVal(target["surface_id"]),
 		strVal(target["workspace_id"]),
 		strVal(target["agent"]),
 		strVal(target["generation"]),
+		strVal(loc["type"]),
+		strVal(loc["location_id"]),
+		strVal(loc["pane_id"]),
+		locationKey(loc),
 		strVal(targetVersion),
 		action,
 		text,
@@ -1786,9 +1963,15 @@ func (h *Hub) findLiveSessionLocked(target map[string]any, now time.Time) (*Sess
 	}
 	reqLocation := mapVal(target["location"])
 	reqIsTmux := isTmuxLocation(reqLocation)
+	reqIsSSHTTY := isSSHTTYLocation(reqLocation)
 	if reqIsTmux {
 		if strVal(reqLocation["pane_id"]) == "" || strVal(reqLocation["socket"]) == "" ||
 			intVal(reqLocation["server_pid"]) <= 0 || strVal(reqLocation["server_start"]) == "" {
+			return nil, "invalid_target"
+		}
+	}
+	if reqIsSSHTTY {
+		if strVal(reqLocation["location_id"]) == "" || strVal(reqLocation["tty"]) == "" {
 			return nil, "invalid_target"
 		}
 	}
@@ -1814,6 +1997,7 @@ func (h *Hub) findLiveSessionLocked(target map[string]any, now time.Time) (*Sess
 		}
 		seen[s] = true
 		sessIsTmux := isTmuxLocation(s.Location)
+		sessIsSSHTTY := isSSHTTYLocation(s.Location)
 		if s.Closed || !h.sessionLiveLocked(s, now, sessIsTmux) {
 			continue
 		}
@@ -1836,14 +2020,30 @@ func (h *Hub) findLiveSessionLocked(target map[string]any, now time.Time) (*Sess
 			mismatch = true
 			continue
 		}
+		if reqIsSSHTTY {
+			if !sessIsSSHTTY || reqGeneration == "" ||
+				strVal(s.Location["location_id"]) != strVal(reqLocation["location_id"]) ||
+				strVal(s.Location["tty"]) != strVal(reqLocation["tty"]) {
+				mismatch = true
+				continue
+			}
+			probe := h.probeSSHTTY(s)
+			if !probe.Observable {
+				return nil, "identity_unobservable"
+			}
+			if !probe.Foreground {
+				return nil, "not_foreground"
+			}
+			return s, ""
+		}
 		if reqIsTmux {
-			if !sessIsTmux || !locationMatches(s.Location) {
+			if !sessIsTmux || sessIsSSHTTY || !locationMatches(s.Location) {
 				mismatch = true
 				continue
 			}
 			return s, ""
 		}
-		if sessIsTmux {
+		if sessIsTmux || sessIsSSHTTY {
 			mismatch = true
 			continue
 		}
@@ -1960,12 +2160,16 @@ func (h *Hub) controlRequest(body map[string]any, disconnect <-chan struct{}) (i
 	}
 	s, reason := h.findLiveSessionLocked(target, now)
 	if s == nil {
+		msg := codeMessages[reason]
+		if msg == "" {
+			msg = "目标会话不可用或身份不匹配，已停止写入"
+		}
 		h.mu.Unlock()
 		return 200, map[string]any{
 			"ok": false, "status": "failed", "definite": true,
 			"code": reason, "request_id": requestID,
 			"target_version": targetVersion, "action": action,
-			"message": "目标会话不可用或身份不匹配，已停止写入",
+			"message": msg,
 		}
 	}
 	if !s.Actions[action] {
@@ -2085,7 +2289,7 @@ func (h *Hub) status() map[string]any {
 		if agent == "" {
 			agent = "claude"
 		}
-		sessions = append(sessions, map[string]any{
+		row := map[string]any{
 			"pid":                s.PID,
 			"session_id":         s.SessionID,
 			"surface_id":         s.SurfaceID,
@@ -2108,7 +2312,16 @@ func (h *Hub) status() map[string]any {
 			"pending_request_id": pendingID,
 			"pending_action":     pendingAction,
 			"pending_delivered":  pendingDelivered,
-		})
+		}
+		if isSSHTTYLocation(s.Location) {
+			probe := h.probeSSHTTY(s)
+			if probe.Observable {
+				row["foreground"] = probe.Foreground
+			} else {
+				row["foreground"] = nil
+			}
+		}
+		sessions = append(sessions, row)
 	}
 	return map[string]any{
 		"ok":                 true,
@@ -2329,23 +2542,25 @@ func (h *Hub) beginDrain(drainMs int, delay time.Duration) {
 
 // ---------- canonical responses ----------
 var codeMessages = map[string]string{
-	"busy":                 "目标忙碌、对话进行中或等待授权，已拒绝写入",
-	"draft_present":        "目标输入框已有草稿，已拒绝覆盖",
-	"composer_unavailable": "目标输入框当前不可用（对话框占用或未就绪）",
-	"fill_failed":          "填入失败，未确认写入",
-	"fill_unverified":      "填入后校验不一致，结果未知；请先核对接收端",
-	"submit_error":         "提交结果未知，请先核对接收端；禁止自动重试",
-	"submit_unverified":    "提交结果未知，请先核对接收端；禁止自动重试",
-	"submit_dropped":       "提交被接收端拒绝，未发送",
-	"unsupported_action":   "接收端不支持该动作",
-	"receipt_lost":         "等待接收回执超时，结果未知；请先核对接收端，禁止自动重试",
-	"target_timeout":       "等待目标会话接收超时，未确认写入",
-	"in_flight":            "该目标已有发送中的请求，已屏蔽重复确认",
-	"hub_draining":         "本地接收端正在切换或停止，未发送",
-	"identity_invalid":     "目标会话身份校验失败，已停止写入",
-	"accepted":             "目标已受理但未确认完成，请先核对接收端；禁止自动重试",
-	"agent_revoked":        "目标扩展已停用，请求未发送",
-	"request_id_conflict":  "同一请求编号已用于不同的目标或正文，已拒绝",
+	"busy":                  "目标忙碌、对话进行中或等待授权，已拒绝写入",
+	"draft_present":         "目标输入框已有草稿，已拒绝覆盖",
+	"composer_unavailable":  "目标输入框当前不可用（对话框占用或未就绪）",
+	"fill_failed":           "填入失败，未确认写入",
+	"fill_unverified":       "填入后校验不一致，结果未知；请先核对接收端",
+	"submit_error":          "提交结果未知，请先核对接收端；禁止自动重试",
+	"submit_unverified":     "提交结果未知，请先核对接收端；禁止自动重试",
+	"submit_dropped":        "提交被接收端拒绝，未发送",
+	"unsupported_action":    "接收端不支持该动作",
+	"receipt_lost":          "等待接收回执超时，结果未知；请先核对接收端，禁止自动重试",
+	"target_timeout":        "等待目标会话接收超时，未确认写入",
+	"in_flight":             "该目标已有发送中的请求，已屏蔽重复确认",
+	"hub_draining":          "本地接收端正在切换或停止，未发送",
+	"identity_invalid":      "目标会话身份校验失败，已停止写入",
+	"accepted":              "目标已受理但未确认完成，请先核对接收端；禁止自动重试",
+	"agent_revoked":         "目标扩展已停用，请求未发送",
+	"request_id_conflict":   "同一请求编号已用于不同的目标或正文，已拒绝",
+	"not_foreground":        "目标终端当前不在前台，未写入；请切回目标终端后重试",
+	"identity_unobservable": "目标身份暂时无法核实，未写入；请稍后重试",
 }
 
 func canonicalResponse(p *Pending, ok bool, status string, definite bool, code, message string) map[string]any {

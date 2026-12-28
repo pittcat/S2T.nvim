@@ -14,9 +14,14 @@ const PROTOCOL_VERSION = '2'
 // process ancestry itself; these env values are only locators. Real Claude
 // Code function-hook workers run without Node globals, so TMUX/TMUX_PANE are
 // read through $.env.get (literal names) at the session.start call site; the
-// Node test harness path falls back to process.env.
+// Node test harness path falls back to process.env. Plain SSH sessions report a
+// bare ssh_tty locator hint only when neither tmux nor cmux identity is present.
 let tmuxEnvRaw = null
 let tmuxPaneRaw = null
+let sshTtyRaw = null
+let sshConnectionRaw = null
+let cmuxTerminalRaw = null
+let cmuxSurfaceRaw = null
 
 function parseTmuxLocation(tmuxValue, paneValue) {
   if (typeof tmuxValue !== 'string' || typeof paneValue !== 'string') return null
@@ -26,15 +31,48 @@ function parseTmuxLocation(tmuxValue, paneValue) {
   return { type: 'tmux', pane_id: paneValue, socket: parts[0], server_pid: serverPid }
 }
 
+function processEnvSnapshot() {
+  try {
+    return (typeof process !== 'undefined' && process && process.env) ? process.env : {}
+  } catch (err) {
+    return {}
+  }
+}
+
+function nonEmptyEnvString(value) {
+  return typeof value === 'string' && value.length > 0 ? value : null
+}
+
 function detectTmuxLocation() {
   try {
     const fromHost = parseTmuxLocation(tmuxEnvRaw, tmuxPaneRaw)
     if (fromHost) return fromHost
-    const env = (typeof process !== 'undefined' && process && process.env) ? process.env : {}
+    const env = processEnvSnapshot()
     return parseTmuxLocation(env.TMUX, env.TMUX_PANE)
   } catch (err) {
     return null
   }
+}
+
+function detectSshTTYLocation() {
+  try {
+    const env = processEnvSnapshot()
+    const cmuxSurface = nonEmptyEnvString(cmuxTerminalRaw) || nonEmptyEnvString(cmuxSurfaceRaw)
+      || nonEmptyEnvString(env.CMUX_TUI_TERMINAL_ID) || nonEmptyEnvString(env.CMUX_SURFACE_ID)
+    if (cmuxSurface) return null
+    const tty = nonEmptyEnvString(sshTtyRaw) || nonEmptyEnvString(env.SSH_TTY)
+    const conn = nonEmptyEnvString(sshConnectionRaw) || nonEmptyEnvString(env.SSH_CONNECTION)
+    if (!tty && !conn) return null
+    return tty ? { type: 'ssh_tty', tty: tty } : { type: 'ssh_tty' }
+  } catch (err) {
+    return null
+  }
+}
+
+function resolveLocationHint() {
+  const tmuxLocation = detectTmuxLocation()
+  if (tmuxLocation) return tmuxLocation
+  return detectSshTTYLocation()
 }
 
 // ---------- self-contained SHA-256 / HMAC-SHA256 (no Node imports required) ----------
@@ -199,6 +237,10 @@ export const register = on => {
   on('session.start', async ($, e, next) => {
       tmuxEnvRaw = null
       tmuxPaneRaw = null
+      sshTtyRaw = null
+      sshConnectionRaw = null
+      cmuxTerminalRaw = null
+      cmuxSurfaceRaw = null
       try {
         const hostTmux = await $.env.get('TMUX')
         const hostPane = await $.env.get('TMUX_PANE')
@@ -206,6 +248,18 @@ export const register = on => {
         if (typeof hostPane === 'string') tmuxPaneRaw = hostPane
       } catch (err) {
         // Test harness hosts without $.env fall back to process.env below.
+      }
+      try {
+        const hostSshTty = await $.env.get('SSH_TTY')
+        const hostSshConnection = await $.env.get('SSH_CONNECTION')
+        const hostCmuxTerminal = await $.env.get('CMUX_TUI_TERMINAL_ID')
+        const hostCmuxSurface = await $.env.get('CMUX_SURFACE_ID')
+        if (typeof hostSshTty === 'string') sshTtyRaw = hostSshTty
+        if (typeof hostSshConnection === 'string') sshConnectionRaw = hostSshConnection
+        if (typeof hostCmuxTerminal === 'string') cmuxTerminalRaw = hostCmuxTerminal
+        if (typeof hostCmuxSurface === 'string') cmuxSurfaceRaw = hostCmuxSurface
+      } catch (err) {
+        // Hosts without $.env fall back to process.env.
       }
       const fetchWithTimeout = async (path, payload, role, keyId, secret, timeoutMs) => {
         const rawBody = JSON.stringify(payload)
@@ -398,11 +452,12 @@ export const register = on => {
               template_version: TEMPLATE_VERSION,
               capabilities: await probePromptCapability(),
             }
-            const tmuxLocation = detectTmuxLocation()
-            if (tmuxLocation) registerBody.location = tmuxLocation
+            const locationHint = resolveLocationHint()
+            if (locationHint) registerBody.location = locationHint
             const reg = await fetchWithTimeout('/register', registerBody, 'bootstrap', '', BOOTSTRAP_TOKEN, 4000)
-            if (reg.status === 403 && reg.data && reg.data.error === 'not_in_cmux') {
-              // Non-cmux session: stop registration attempts for this session.
+            if (reg.status === 403 && reg.data
+                && (reg.data.error === 'not_in_cmux' || reg.data.error === 'ssh_tty_unsupported')) {
+              // Non-cmux session or hub without ssh_tty support: stop trying.
               stopped = true
               break
             }

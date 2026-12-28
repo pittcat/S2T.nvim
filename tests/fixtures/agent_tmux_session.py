@@ -124,7 +124,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--session-id", required=True)
     parser.add_argument("--instance-id", default=None)
     parser.add_argument("--client-version", default=None)
-    parser.add_argument("--extension-version", default="1.2.0")
+    parser.add_argument("--extension-version", default="1.3.0")
     parser.add_argument("--events", default=None)
     parser.add_argument("--info-file", default=None)
     parser.add_argument("--register-body-json", default=None)

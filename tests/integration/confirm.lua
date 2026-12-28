@@ -628,6 +628,56 @@ local function main()
     fd_cap_fill.respond(1, { ok = true, status = "filled" })
     support.wait(function() return h_cap_fill.get_state() == "filled" end, 1000)
 
+    -- ssh_tty metadata-only preview: border shows metadata marker (no ?:?.? or background),
+    -- Ctrl-S fills only its target and Enter submits only its own target.
+    local function make_tty_cand(id_suffix, tty, sid, loc_id)
+      return {
+        source = "ssh", host = "NucHost", host_label = "Nuc",
+        location = { type = "ssh_tty", tty = tty, location_id = loc_id },
+        tty = tty, short_id = tty:gsub("^/dev/", ""),
+        session_id = sid, agent = "claude", generation = 3, version = 1,
+        actions = { fill = true, submit = true },
+        label = "Nuc · SSH · " .. tty:gsub("^/dev/", "") .. " · Claude · " .. sid:sub(1, 8),
+        metadata_only = true,
+      }
+    end
+    local tty_c1 = make_tty_cand("1", "/dev/pts/2", "aaaaaaaa-1111", "loc-tty-a")
+    local tty_c2 = make_tty_cand("2", "/dev/pts/3", "bbbbbbbb-2222", "loc-tty-b")
+    local ft_tty1 = make_fake_target({ tty_c1, tty_c2 })
+    ft_tty1.preview_override = function(target)
+      return {
+        status = "ok", metadata_only = true, screen_preview = false,
+        flashed = false, label = target.label, target = vim.deepcopy(target),
+      }
+    end
+    local fd_tty1 = make_fake_dispatch()
+    local h_tty1 = open_remote({ text = "tty-one-text", target = tty_c1, dispatch = fd_tty1, target_mod = ft_tty1 })
+    focus(h_tty1)
+    support.wait(function() return h_tty1.get_target_info() ~= nil end, 1500)
+    settle(30)
+    local top_tty1 = h_tty1.get_border_text().top
+    support.truthy(top_tty1:find("%[元数据预览%]") ~= nil, "ssh_tty confirm border shows metadata preview marker")
+    support.truthy(top_tty1:find("?:?.?", 1, true) == nil, "ssh_tty confirm border never shows ?:?.? placeholder")
+    support.truthy(top_tty1:find("后台", 1, true) == nil, "ssh_tty metadata preview not labeled background")
+    keys("i<C-s>")
+    support.wait(function() return #fd_tty1.requests == 1 end, 1000)
+    support.eq(fd_tty1.requests[1].opts.action, "fill", "ssh_tty Ctrl-S sends fill action")
+    support.eq(fd_tty1.requests[1].opts.target.session_id, tty_c1.session_id, "ssh_tty Ctrl-S targets only tty1 session")
+    close_if_alive(h_tty1)
+
+    local ft_tty2 = make_fake_target({ tty_c1, tty_c2 })
+    ft_tty2.preview_override = ft_tty1.preview_override
+    local fd_tty2 = make_fake_dispatch()
+    local h_tty2 = open_remote({ text = "tty-two-text", target = tty_c2, dispatch = fd_tty2, target_mod = ft_tty2 })
+    focus(h_tty2)
+    support.wait(function() return h_tty2.get_target_info() ~= nil end, 1500)
+    settle(30)
+    keys("<CR>")
+    support.wait(function() return #fd_tty2.requests == 1 end, 1000)
+    support.eq(fd_tty2.requests[1].opts.action, "submit", "ssh_tty Enter sends submit action")
+    support.eq(fd_tty2.requests[1].opts.target.session_id, tty_c2.session_id, "ssh_tty Enter targets only tty2 session")
+    close_if_alive(h_tty2)
+
     -- Scenario E4: pre-send revalidation failure blocks delivery and retains text;
     -- success allows the frozen target to proceed once.
     local ft_rv = make_fake_target({ t1, t2 })

@@ -4,7 +4,7 @@ Source directory for S2T.nvim skills and their standalone installer. Installed s
 
 ## Skills
 
-- `s2t-remote-target` — S2T.nvim SSH remote target troubleshooting (`doctor`, read-only), end-to-end verification (`verify`), and full setup (`setup`). Given an SSH IP/alias (and optional user), it checks `output.tmux.hosts`, wired/Wi-Fi interface routing, SSH key/host-key identity, remote helper/Hub, remote tmux socket and Claude function-hook plugin registration, then configures `hosts`, runs remote install, prepares a Claude session in remote tmux, and proves `fill`/`submit` receipts with independent remote screen evidence.
+- `s2t-remote-target` — S2T.nvim SSH remote target troubleshooting (`doctor`, read-only), delivery verification (`verify`), and configuration/binding (`setup`) for Claude Code, Pi, and OMP in **both plain interactive SSH terminals** (`location.type == "ssh_tty"`) and **remote tmux panes** (`location.type == "tmux"`). Given an SSH IP/alias (and optional user), it checks `output.tmux.hosts`/`tmux.enabled`, wired/Wi-Fi routing, SSH key/host-key identity, remote helper/Hub read-only status and capabilities (`ssh_tty_v1`/`tmux_v1`/`multi_agent_v1`), receiver install markers and sanitized processes, then merges full `hosts` without wiping other entries, runs remote install only when needed and authorized, and discovers/reuses already-running Agents — never creating tmux sessions/windows/panes, attaching, restarting Agents, sending keys, clearing drafts, or auto-confirming trust prompts. `verify` separates Hub dispatch receipts from independent evidence (verified local pane or human observation) and marks insufficient evidence as 未验证.
 
 ## Install, verify, uninstall
 
@@ -48,7 +48,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s skills/tests -v
 In an agent session, mention the skill or give a natural request with an SSH IP/alias (and user if non-default), e.g.:
 
 - `排查一下 S2T 在 192.168.31.67 连不到 remote` → `doctor` (read-only)
-- 配置到 `192.168.31.67`，用户 `pittcat`，帮我装好并验收 → `setup` (config + install + remote tmux Claude + verify + bind)
+- 配置到 `192.168.31.67`，用户 `pittcat`，帮我装好并验收 → `setup` (full `hosts` merge + needed install only + discover/reuse running plain-SSH or remote-tmux Agent + explicit choice if multiple + bind + verify)
 - `校验一下当前 Neovim 的 S2T 远端投递（只 fill，不要 submit）` → `verify`
 
 For live Neovim binding/dispatch, pass `@nvim-pilot` (`:NvimPilotCopy`) or the Neovim pid/socket so the skill pins the exact instance. Without it, the skill only selects a Neovim when the tmux-pane evidence points to a unique instance.

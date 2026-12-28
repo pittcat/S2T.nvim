@@ -103,10 +103,18 @@ local function target_source(target)
   if target.source == "tmux" or target.source == "ssh" then
     return target.source
   end
+  if type(target.location) == "table" and target.location.type == "ssh_tty" then
+    return "ssh"
+  end
   if type(target.location) == "table" and target.location.type == "tmux" then
     return target.host and "ssh" or "tmux"
   end
   return "cmux"
+end
+
+local function is_ssh_tty_target(target)
+  return type(target) == "table" and type(target.location) == "table"
+    and target.location.type == "ssh_tty"
 end
 
 local function target_identity_key(target)
@@ -122,6 +130,13 @@ local function target_identity_key(target)
     }, "|")
   end
   local loc = type(target.location) == "table" and target.location or {}
+  if loc.type == "ssh_tty" then
+    return table.concat({
+      "ssh_tty", tostring(target.host or ""), tostring(loc.location_id or ""),
+      tostring(target.session_id or ""), tostring(target.agent or target.kind or ""),
+      tostring(target.generation or ""),
+    }, "|")
+  end
   return table.concat({
     source, tostring(target.host or "local"), tostring(loc.socket or ""),
     tostring(loc.server_pid or ""), tostring(loc.server_start or ""),
@@ -916,7 +931,7 @@ function M._open_remote(opts, remote)
         table.insert(parts, 1, host)
       end
       local loc = type(target.terminal) == "table" and target.terminal or nil
-      if loc then
+      if loc and not is_ssh_tty_target(target) and loc.kind ~= "ssh_tty" then
         local location = sanitize_text(string.format("%s:%s.%s",
           tostring(loc.session or target.session_name or "?"),
           tostring(loc.window or target.window_name or "?"),
@@ -927,11 +942,11 @@ function M._open_remote(opts, remote)
       end
     end
     local agent = sanitize_text(target.agent or target.kind)
-    if agent ~= "" then
+    if agent ~= "" and (not is_ssh_tty_target(target) or not base:lower():find(agent:lower(), 1, true)) then
       parts[#parts + 1] = agent
     end
     local sid = short_session(target.session_id)
-    if sid ~= "" then
+    if sid ~= "" and (not is_ssh_tty_target(target) or not base:find(sid, 1, true)) then
       parts[#parts + 1] = sid
     end
     return table.concat(parts, " · ")
@@ -941,14 +956,15 @@ function M._open_remote(opts, remote)
     local actions, why = target_action_info(target)
     local submit_hint = actions.submit and "Enter 提交" or "Enter 提交不可用"
     local fill_hint = actions.fill and "C-s 填入" or "C-s 填入不可用"
+    local refresh_hint = is_ssh_tty_target(target) and "f 刷新状态" or "f 重闪"
     if not actions.submit and not actions.fill then
       local reason = tostring(why or "no_verified_action")
       if #reason > 24 then
         reason = reason:sub(1, 24) .. "…"
       end
-      return " 仅诊断（动作已禁用：" .. reason .. "） | Tab 切换目标 | f 重闪 | y 复制 | p 润色 | q 取消 "
+      return " 仅诊断（动作已禁用：" .. reason .. "） | Tab 切换目标 | " .. refresh_hint .. " | y 复制 | p 润色 | q 取消 "
     end
-    local parts = { submit_hint, fill_hint, "Tab 切换目标", "f 重闪", "y 复制", "p 润色", "q 取消" }
+    local parts = { submit_hint, fill_hint, "Tab 切换目标", refresh_hint, "y 复制", "p 润色", "q 取消" }
     if (not actions.submit or not actions.fill) and why then
       local reason = tostring(why)
       if #reason > 24 then
@@ -964,6 +980,29 @@ function M._open_remote(opts, remote)
   local function marker_for(info)
     if not info then
       return ""
+    end
+    if info.metadata_only or is_ssh_tty_target(selected_target) then
+      if info.status == "ok" then
+        if info.foreground == false then
+          return " [元数据 · 后台暂停]"
+        end
+        return " [元数据预览]"
+      elseif info.status == "backgrounded" then
+        return " [后台暂停]"
+      elseif info.status == "offline" then
+        return " [远端离线]"
+      elseif info.status == "unregistered" then
+        return " [未注册]"
+      elseif info.status == "identity_stale" or info.status == "missing" then
+        return " [身份已变化]"
+      elseif info.status == "capability_blocked" then
+        return " [能力受限]"
+      elseif info.status == "upgrade_required" then
+        return " [需升级远端]"
+      elseif info.status == "error" then
+        return " [状态查询失败]"
+      end
+      return " [元数据预览]"
     end
     if info.status == "hidden" then
       return " [隐藏：" .. cmux_mod.hidden_reason_text(info.reason) .. "]"
@@ -1079,6 +1118,20 @@ function M._open_remote(opts, remote)
   end
 
   local function notify_preview_failure(res)
+    if (res.metadata_only or is_ssh_tty_target(selected_target)) then
+      if res.status == "ok" then
+        return
+      elseif res.status == "backgrounded" then
+        notify.info("目标暂时在后台，切回该 SSH 终端前台后可发送")
+        return
+      elseif res.status == "offline" then
+        notify.warn("远端 Hub 离线或主机不可达：请检查远端接收服务")
+        return
+      elseif res.status == "unregistered" then
+        notify.warn("目标未在远端 Hub 注册：请确认接收插件/扩展已加载")
+        return
+      end
+    end
     if res.background and res.status == "ok" then
       if res.reason and res.reason ~= "" then
         local reason = tostring(res.reason)
@@ -1473,7 +1526,7 @@ function M._open_remote(opts, remote)
         if rv.target then
           for _, field in ipairs({ "label", "host", "host_label", "location", "terminal",
             "session_name", "session_title", "window_name", "window_title",
-            "pane_id", "pane_tty", "attached", "visible", "hidden_reason", "window_index", "pane_index" }) do
+            "pane_id", "pane_tty", "tty", "attached", "visible", "hidden_reason", "window_index", "pane_index" }) do
             if rv.target[field] ~= nil then
               selected_target[field] = vim.deepcopy(rv.target[field])
               snapshot_target[field] = vim.deepcopy(rv.target[field])

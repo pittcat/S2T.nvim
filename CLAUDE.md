@@ -96,8 +96,8 @@ S2T.nvim is a Neovim plugin for speech-to-text transcription and text polishing.
 - Note: there is no `:S2TDictionary` command; term correction is built into `text/terms.lua`
 
 ### cmux Target Routing (disabled by default, `output.cmux.enabled = false`)
-- `:S2TTarget` - Bind a Claude Code / Pi / OMP cmux terminal target for the current tabpage (fzf-lua)
-- `:S2TTargetInfo` - Show current tabpage target, visibility and receiver status
+- `:S2TTarget` - Bind a Claude Code / Pi / OMP cmux, tmux or SSH target (remote tmux and plain SSH `ssh_tty`) for the current tabpage (fzf-lua)
+- `:S2TTargetInfo` - Show current tabpage target, visibility/preview mode and receiver status (SSH queries remote Hub read-only)
 - `:S2TTargetClear` - Clear binding and revoke unsubmitted remote authorization
 - `:S2TDoctor` - Read-only diagnostics (receiver state, blocking reason, hub instance, sessions)
 - `:S2TClaudeInstall` / `:S2TClaudeUpdate` / `:S2TClaudeRotate` / `:S2TClaudeUninstall` - Manage user-scope Claude receiver plugin

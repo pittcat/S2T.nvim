@@ -115,7 +115,7 @@ require("s2t").setup({
 nvim --headless -u tests/minimal_init.lua -l tests/run.lua
 ```
 
-## 本机与 SSH tmux 目标（默认关闭）
+## 本机与 SSH 目标（tmux 与普通 SSH 终端，默认关闭）
 
 设置 `output.tmux.enabled = true` 启用 tmux 目标（默认 `false`）。本机提供方由 `output.tmux.local_enabled` 控制（默认 `true`），默认使用用户默认 tmux server，也可用 `output.tmux.socket` 指定命名 socket 或绝对路径。SSH 主机必须显式配置为受信别名，不会自动扫描 SSH 配置：
 
@@ -134,9 +134,9 @@ output = {
 }
 ```
 
-- `:S2TTarget` 并列列出 cmux、本机 tmux 全部窗口/窗格（含非当前窗口与 detached 会话）和已配置 SSH 主机窗格；嵌套会话只出现一次并优先 tmux 行。确认窗始终显示主机、终端位置、客户端与状态；`Tab` 仅临时改投本次请求，下一次恢复默认绑定；`f` 在可见窗格给定位提示、后台只显示位置，不 attach 也不抢焦点。`Clear`/关页会撤销未提交授权。
-- 投递只走 Receiver（禁止 `send-keys`、剪贴板或终端兜底），支持 Ctrl-S 只填入与普通模式 Enter 提交一次。Hub 在注册和发放正文前重查 pane TTY、前台进程组、进程祖先和 tmux server 启动代次；Shell 接管、客户端替换或 server 重建都会使旧目标失效。草稿/忙碌/能力不足/身份失效明确拒绝并保留正文；正文可能写出后若超时、断线或回执不匹配，一律按未知处理并锁定自动重试，需先核对接收端再编辑重发。
-- 本机 tmux 复用本地接收端 Hub 与状态文件；SSH 通过固定 OpenSSH 命令启动用户级 helper（`BatchMode=yes`、严格主机密钥、无 PTY、有长度上限的标准流 JSON 帧、按目的端隔离的连接复用）。代理先返回与请求关联的目标就绪帧，同一通道复核后才写正文；正文与密钥不进入 argv、日志或诊断。Python Hub 仅支持 Claude，并明确提示不支持 Pi/OMP；Pi/OMP 需 Go Hub 的 `multi_agent_v1`。Claude 的 tmux 位置上报依赖 Claude Code 2.1.348+ 的 function hooks（本机 2.1.353 已验证）。
+- `:S2TTarget` 并列列出 cmux、本机 tmux 全部窗口/窗格（含非当前窗口与 detached 会话），以及已配置 SSH 主机上的两类目标：远端 tmux 窗格与普通交互式 SSH 终端中已注册的 Claude/Pi/OMP（`source = "ssh"`、`location.type = "ssh_tty"`）。普通 SSH 终端行显示 `<主机> · SSH · pts/N · Claude|Pi|OMP · <会话短标识>`，同目录多终端可区分；显式 tmux/cmux 身份优先，不会降级成裸 TTY。确认窗始终显示主机、终端位置、客户端与状态；`Tab` 仅临时改投本次请求，下一次恢复默认绑定；`f` 对 tmux 在可见窗格给定位提示，对普通 SSH 终端只刷新元数据（无屏幕预览，也不显示伪造的后台/离线），不 attach 也不抢焦点。`Clear`/关页会撤销未提交授权。`:S2TTargetInfo` 对 SSH 目标只走远端 helper 的只读 `status` 查询（不会启动远端 Hub，也不会用本机 Hub 分类或显示本机端口），明确区分已连接、离线、未注册、身份过期、暂时在后台和版本/能力不支持。
+- 投递只走 Receiver（禁止 `send-keys`、剪贴板或终端兜底），支持 Ctrl-S 只填入与普通模式 Enter 提交一次。tmux 目标由 Hub 在注册和发放正文前重查 pane TTY、前台进程组、进程祖先和 tmux server 启动代次；Shell 接管、客户端替换或 server 重建都会使旧目标失效。普通 SSH `ssh_tty` 目标由 Linux Go Hub（`ssh_tty_v1`）通过 `/proc` 核验 UID、进程启动时间、控制终端设备/inode、登录会话与 `sshd` 祖先关系并签发 `location_id`，要求绑定代次精确匹配；断开重登复用同一 TTY 号、进程或终端替换后旧绑定拒绝投递。暂时退到后台或短暂无法核实时暂停投递（明确拒绝且不置 unknown 锁，身份不被清除），恢复前台后仍只允许同一身份投递。草稿/忙碌/能力不足/身份失效明确拒绝并保留正文；正文可能写出后若超时、断线或回执不匹配，一律按未知处理并锁定自动重试，需先核对接收端再编辑重发。
+- 本机 tmux 复用本地接收端 Hub 与状态文件；SSH 通过固定 OpenSSH 命令启动用户级 helper（`BatchMode=yes`、严格主机密钥、无 PTY、有长度上限的标准流 JSON 帧、按目的端隔离的连接复用）。代理先返回与请求关联的目标就绪帧，同一通道复核后才写正文；正文与密钥不进入 argv、日志或诊断。Python Hub 仅支持 Claude，并明确提示不支持 Pi/OMP；Pi/OMP 需 Go Hub 的 `multi_agent_v1`。普通 SSH `ssh_tty` 投递还需支持 `ssh_tty_v1` 的 Go Hub 与升级后的远端 helper；旧 Hub 仍列出 tmux 目标并明确提示升级缺口。Claude 的 tmux 位置上报依赖 Claude Code 2.1.348+ 的 function hooks（本机 2.1.353 已验证）。
 - 远端维护命令（可选带主机别名；否则从已配置主机选择）：
   - `:S2TRemoteInstall [host]` 按目标系统/架构构建安装包（Go Hub 交叉编译），经 SSH 标准流传入私有临时目录，校验清单与哈希后暂存、切换、健康检查；失败自动恢复旧版本。
   - `:S2TRemoteUpdate [host]` 执行同样的校验更新并保留接收端凭据与 `agent_secrets`；`:S2TRemoteDoctor [host]` 为只读诊断（系统、架构、Python、tmux、Hub、插件能力、是否需重启）；`:S2TRemoteUninstall [host]` 先撤销/停止仅由本安装管理的 Hub（不破坏其他客户端），只移除自有文件并保留状态文件与凭据。

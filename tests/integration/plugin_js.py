@@ -19,6 +19,7 @@ import sys
 import tempfile
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -59,7 +60,7 @@ def wait_event(path: Path, name: str, count: int = 1, timeout: float = 5.0) -> l
 class Harness:
     def __init__(self, receiver: Path, sessions_dir: Path, tmp: Path, *,
                  name: str = "h", cmux: bool = True, initial_draft: str = "",
-                 env_extra: dict | None = None):
+                 env_extra: dict | None = None, host_env: dict | None = None):
         self.tmp = tmp
         self.events_path = tmp / f"events-{name}.jsonl"
         self.ready_file = tmp / f"ready-{name}.json"
@@ -80,11 +81,16 @@ class Harness:
             "--ready-file", str(self.ready_file),
             "--initial-draft", initial_draft,
         ]
+        if host_env is not None:
+            host_env_path = tmp / f"host-env-{name}.json"
+            host_env_path.write_text(json.dumps(host_env), encoding="utf-8")
+            cmd += ["--host-env-file", str(host_env_path)]
         env = dict(os.environ)
-        # Host tests may run inside tmux; the plugin would otherwise report the
-        # host pane as its location. Explicit tmux plugin tests set these back.
-        env.pop("TMUX", None)
-        env.pop("TMUX_PANE", None)
+        # Host tests may run inside tmux/SSH/cmux; the plugin would otherwise
+        # report the host terminal as its location. Explicit tests set these back.
+        for key in ("TMUX", "TMUX_PANE", "SSH_TTY", "SSH_CONNECTION",
+                    "CMUX_TUI_TERMINAL_ID"):
+            env.pop(key, None)
         if env_extra:
             env.update(env_extra)
         if cmux:
@@ -402,6 +408,7 @@ def test_non_cmux_stops_retrying() -> None:
         fetches = harness.fetches()
         assert len(fetches) == 1, f"non-cmux plugin kept retrying: {len(fetches)} fetches"
         assert fetches[0]["url"].endswith("/register")
+        assert "location" not in json.loads(fetches[0].get("body") or "{}")
         done = [e for e in harness.events() if e.get("event") == "fetch_done"]
         assert len(done) == 1 and done[0]["status"] == 403, done
         assert hub_sessions(hub) == [], "non-cmux session registered"
@@ -442,6 +449,164 @@ def test_tmux_location_env_report() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_ssh_tty_location_env_report() -> None:
+    hub = hc.HubProc("python")
+    tmp = Path(tempfile.mkdtemp(prefix="s2t-plugin-js-"))
+    harnesses = []
+    try:
+        receiver = hub.plugin_dir / "hooks" / "receiver.js"
+
+        def first_register_location(name: str, *, cmux: bool = False,
+                                    env_extra: dict | None = None,
+                                    host_env: dict | None = None):
+            h = Harness(receiver, hub.sessions_dir, tmp, name=name, cmux=cmux,
+                        env_extra=env_extra, host_env=host_env)
+            harnesses.append(h)
+            h.wait_ready()
+
+            def register_body():
+                for ev in h.fetches():
+                    if ev.get("url", "").endswith("/register"):
+                        return json.loads(ev.get("body") or "{}")
+                return None
+            hc.wait_until(lambda: register_body() is not None, 3.0, msg=f"{name} register body")
+            return h, register_body()
+
+        ssh_env = {"SSH_TTY": "/dev/pts/2", "SSH_CONNECTION": "192.0.2.1 40000 192.0.2.2 22"}
+        h, loc = first_register_location("ssh-both", env_extra=ssh_env)
+        assert loc.get("location") == {"type": "ssh_tty", "tty": "/dev/pts/2"}, loc
+
+        _, loc = first_register_location(
+            "ssh-conn-only", env_extra={"SSH_CONNECTION": "192.0.2.1 40000 192.0.2.2 22"})
+        assert loc.get("location") == {"type": "ssh_tty"}, loc
+
+        _, loc = first_register_location("ssh-tty-only", env_extra={"SSH_TTY": "/dev/pts/3"})
+        assert loc.get("location") == {"type": "ssh_tty", "tty": "/dev/pts/3"}, loc
+
+        _, loc = first_register_location("tmux-over-ssh", env_extra={
+            **ssh_env, "TMUX": "/tmp/tmux-1000/default,4321,0", "TMUX_PANE": "%7",
+        })
+        assert loc.get("location") == {
+            "type": "tmux", "pane_id": "%7",
+            "socket": "/tmp/tmux-1000/default", "server_pid": 4321,
+        }, loc
+
+        _, loc = first_register_location("cmux-over-ssh", cmux=True, env_extra=ssh_env)
+        assert "location" not in loc, loc
+
+        _, loc = first_register_location("cmux-terminal-over-ssh", cmux=False, env_extra={
+            **ssh_env, "CMUX_TUI_TERMINAL_ID": "cmux-term-123",
+        })
+        assert "location" not in loc, loc
+
+        # Values read from host $.env.get (literal call sites) are used directly.
+        _, loc = first_register_location(
+            "ssh-host-env", host_env={"SSH_TTY": "/dev/pts/9", "SSH_CONNECTION": "x"})
+        assert loc.get("location") == {"type": "ssh_tty", "tty": "/dev/pts/9"}, loc
+
+        # When $.env.get throws, process.env fallback still supplies the hint.
+        _, loc = first_register_location(
+            "ssh-host-throw", env_extra=ssh_env,
+            host_env={"SSH_TTY": {"__throw": True}, "SSH_CONNECTION": {"__throw": True}})
+        assert loc.get("location") == {"type": "ssh_tty", "tty": "/dev/pts/2"}, loc
+
+        # Old hub without ssh_tty_v1 falls back to cmux and answers 403 not_in_cmux;
+        # the receiver must stop registration permanently (no hot loop).
+        time.sleep(1.2)
+        ssh_fetches = [e for e in h.fetches() if e["url"].endswith("/register")]
+        assert len(ssh_fetches) == 1, f"ssh_tty hint kept retrying after 403: {len(ssh_fetches)}"
+        done = [e for e in h.events() if e.get("event") == "fetch_done"]
+        assert done and done[0]["status"] == 403, done
+    finally:
+        for h in harnesses:
+            h.stop()
+        hub.cleanup()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_ssh_tty_reregisters_after_session_closed() -> None:
+    lock = threading.Lock()
+    state = {"reg_count": 0, "bodies": [], "closed_once": False}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(length) if length else b"{}"
+            try:
+                body = json.loads(raw.decode("utf-8"))
+            except Exception:
+                body = {}
+            status, payload = 200, {}
+            with lock:
+                if self.path == "/register":
+                    state["reg_count"] += 1
+                    n = state["reg_count"]
+                    state["bodies"].append(body)
+                    status, payload = 200, {
+                        "ok": True,
+                        "key_id": f"key-{n}",
+                        "session_secret": f"secret-{n}",
+                        "credential_expires_at_ms": int(time.time() * 1000) + 300000,
+                        "server_wait_max_ms": 150,
+                        "session_expires_ms": 30000,
+                    }
+                elif self.path == "/poll":
+                    if state["reg_count"] == 1 and not state["closed_once"]:
+                        state["closed_once"] = True
+                        status, payload = 401, {"ok": False, "error": "session_closed"}
+                    else:
+                        status, payload = 200, {"ok": True, "next": None}
+                else:
+                    status, payload = 404, {"ok": False, "error": "not_found"}
+            raw_out = json.dumps(payload).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw_out)))
+            self.end_headers()
+            self.wfile.write(raw_out)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    tmp = Path(tempfile.mkdtemp(prefix="s2t-plugin-js-ssh-"))
+    harness = None
+    try:
+        state_file = tmp / "state.json"
+        plugin = tmp / "plugin"
+        sessions = tmp / "sessions"
+        sessions.mkdir()
+        proc = subprocess.run([
+            sys.executable, str(ROOT / "lua" / "s2t" / "output" / "claude_receiver_hub.py"),
+            "setup", "--state-file", str(state_file), "--plugin-dir", str(plugin),
+            "--port", str(server.server_address[1]), "--claude-sessions-dir", str(sessions),
+        ], cwd=str(ROOT), capture_output=True, text=True, timeout=20)
+        assert proc.returncode == 0, proc.stderr
+        harness = Harness(plugin / "hooks" / "receiver.js", sessions, tmp, name="sshrereg",
+                          cmux=False, env_extra={
+                              "SSH_TTY": "/dev/pts/2",
+                              "SSH_CONNECTION": "192.0.2.1 40000 192.0.2.2 22",
+                          })
+        harness.wait_ready()
+
+        def registered_twice():
+            with lock:
+                return state["reg_count"] >= 2 and state["closed_once"]
+        hc.wait_until(registered_twice, 6.0, msg="re-register after 401 session_closed")
+        with lock:
+            bodies = list(state["bodies"][:2])
+        for body in bodies:
+            assert body.get("location") == {"type": "ssh_tty", "tty": "/dev/pts/2"}, body
+    finally:
+        if harness:
+            harness.stop()
+        server.shutdown()
+        server.server_close()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser()
     parser.parse_args(argv)
@@ -454,6 +619,8 @@ def main(argv: list[str]) -> int:
         ("hung_server_timeout", test_hung_server_timeout),
         ("non_cmux_stops_retrying", test_non_cmux_stops_retrying),
         ("tmux_location_env_report", test_tmux_location_env_report),
+        ("ssh_tty_location_env_report", test_ssh_tty_location_env_report),
+        ("ssh_tty_reregisters_after_session_closed", test_ssh_tty_reregisters_after_session_closed),
     ]
     failed = False
     for name, fn in tests:

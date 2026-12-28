@@ -90,6 +90,21 @@ function M.hidden_reason_text(reason)
     target_missing = "目标已消失",
     workspace_changed = "目标工作区已变化，需要重选",
     identity_changed = "目标身份已变化，需要重选",
+    not_foreground = "目标终端当前不在前台",
+    identity_unobservable = "目标身份暂时无法核实",
+    hub_unavailable = "远端接收 Hub 离线或未运行",
+    session_not_registered = "目标未在远端 Hub 注册",
+    session_not_live = "目标会话已不活跃",
+    generation_changed = "目标注册代次已变化，需要重选",
+    generation_missing = "目标缺少注册代次，需要重选",
+    session_replaced = "原位置已被新会话替换，需要重选",
+    location_replaced = "终端位置已被新实例替换，需要重选",
+    location_mismatch = "目标位置标识不匹配，需要重选",
+    hub_ssh_tty_unsupported = "远端 Hub 不支持普通 SSH 终端目标（需升级）",
+    hub_tmux_unsupported = "远端 Hub 不支持 tmux 目标（需升级）",
+    helper_status_unsupported = "远端 helper 不支持只读状态查询（需升级）",
+    ssh_login_unavailable = "未核验到 SSH 登录会话",
+    host_timeout = "远端主机响应超时",
   }
   return map[reason] or tostring(reason or "未知原因")
 end

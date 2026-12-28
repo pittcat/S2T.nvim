@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Read-only local/remote probes for S2T.nvim SSH tmux target troubleshooting.
+"""Read-only local/remote probes for S2T.nvim SSH targets (plain SSH TTY and remote tmux).
 
-Never writes local or remote files, never starts or stops Hub/tmux/Claude,
-and never emits tokens, API keys or raw settings.json contents.
+Never writes local or remote files, never starts or stops Hub/tmux/Claude/Pi/OMP,
+and never emits tokens, API keys, raw command lines, process environments or
+terminal text.
 """
 import argparse
 import json
@@ -15,9 +16,71 @@ import sys
 PANE_FORMAT = "#{pane_id}\t#{session_name}\t#{window_name}\t#{pane_index}\t#{pane_current_command}\t#{pane_current_path}\t#{pane_tty}\t#{pane_pid}"
 
 
+def clean_env(base=None):
+    env = dict(os.environ if base is None else base)
+    env.pop("TMUX", None)
+    env.pop("TMUX_PANE", None)
+    return env
+
+
+def tmux_socket_flags(socket):
+    if socket:
+        s = str(socket)
+        return ["-S", s] if s.startswith("/") else ["-L", s]
+    return ["-L", "default"]
+
+
+def tmux_list_panes_argv(socket=None, binary="tmux", fmt=PANE_FORMAT):
+    return [binary] + tmux_socket_flags(socket) + ["list-panes", "-a", "-F", fmt]
+
+
+def sanitize_ssh_argv(argv_text):
+    tokens = (argv_text or "").split()
+    out = ["ssh"]
+    i = 1 if tokens and os.path.basename(tokens[0]) == "ssh" else 0
+    value_opts = {"-p", "-l", "-i", "-F", "-J", "-b", "-c", "-D", "-E", "-I", "-L", "-m", "-O", "-Q", "-R", "-S", "-W", "-w"}
+    safe_o_keys = ("BatchMode", "ConnectTimeout", "StrictHostKeyChecking", "User", "HostName", "Port")
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok in value_opts:
+            if tok in ("-p", "-l") and i + 1 < len(tokens):
+                out.extend([tok, tokens[i + 1]])
+            i += 2
+            continue
+        if tok == "-o":
+            if i + 1 < len(tokens):
+                opt = tokens[i + 1]
+                key = opt.split("=", 1)[0]
+                if key in safe_o_keys:
+                    out.extend(["-o", opt])
+            i += 2
+            continue
+        if tok.startswith("-"):
+            out.append(tok if re.match(r"^-[46AaCcfGgKkMNnqsTtVvXxYy]+$", tok) else "-<flag>")
+            i += 1
+            continue
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok):
+            i += 1
+            continue
+        out.append(tok)
+        break
+    return out
+
+
+def match_agent_name(base):
+    b = (base or "").strip()
+    if b.startswith("claude"):
+        return "claude"
+    if b in ("pi", "pi-coding-agent"):
+        return "pi"
+    if b == "omp":
+        return "omp"
+    return None
+
+
 def run_local(argv, timeout=8):
     try:
-        proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+        proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=clean_env())
         return {"code": proc.returncode, "stdout": proc.stdout or "", "stderr": (proc.stderr or "")[-600:]}
     except subprocess.TimeoutExpired:
         return {"code": -1, "stdout": "", "stderr": "timeout", "timeout": True}
@@ -196,34 +259,84 @@ def local_probe(args):
                 "raw": parsed.get("raw"),
             }
 
-    tmux_argv = ["tmux"]
-    if args.tmux_socket:
-        sock = args.tmux_socket
-        tmux_argv += ["-S", sock] if sock.startswith("/") else ["-L", sock]
-    panes_out = run_local(tmux_argv + ["list-panes", "-a", "-F", PANE_FORMAT], timeout=5)
+    tmux_argv = tmux_list_panes_argv(args.tmux_socket)
+    panes_out = run_local(tmux_argv, timeout=5)
+    ssh_rows = []
+    ps_out = run_local(["ps", "-eo", "pid=,ppid=,tty=,comm=,args="], timeout=5)
+    if ps_out["code"] == 0:
+        for line in ps_out["stdout"].splitlines():
+            parts = line.strip().split(None, 4)
+            if len(parts) < 5:
+                continue
+            comm_base = os.path.basename(parts[3])
+            argv0_base = os.path.basename(parts[4].split(None, 1)[0]) if parts[4].split() else ""
+            if comm_base != "ssh" and argv0_base != "ssh":
+                continue
+            ssh_rows.append({
+                "pid": int(parts[0]), "ppid": int(parts[1]),
+                "tty": parts[2], "argv": sanitize_ssh_argv(parts[4]),
+            })
+    children_by_ppid = {}
+    for line in ps_out["stdout"].splitlines():
+        parts = line.strip().split(None, 2)
+        if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+            children_by_ppid.setdefault(int(parts[1]), []).append(int(parts[0]))
+
+    def pane_descendants(root_pid):
+        seen, frontier, found = {int(root_pid)}, [int(root_pid)], set()
+        for _ in range(6):
+            nxt = []
+            for p in frontier:
+                for ch in children_by_ppid.get(p, []):
+                    if ch not in seen:
+                        seen.add(ch)
+                        found.add(ch)
+                        nxt.append(ch)
+            frontier = nxt
+            if not frontier:
+                break
+        return found
+
     panes = []
     for line in panes_out["stdout"].splitlines():
         cols = line.split("\t")
         if len(cols) >= 8:
+            pids = pane_descendants(int(cols[7])) if cols[7].isdigit() else set()
+            pane_ssh = [
+                {"pid": s["pid"], "ppid": s["ppid"], "tty": s["tty"], "ssh_argv": s["argv"]}
+                for s in ssh_rows
+                if s["tty"] == cols[6] or s["pid"] in pids
+            ]
             panes.append({
                 "pane_id": cols[0], "session_name": cols[1], "window_name": cols[2],
                 "pane_index": cols[3], "command": cols[4], "cwd": cols[5],
-                "tty": cols[6], "pane_pid": cols[7],
+                "tty": cols[6], "pane_pid": cols[7], "ssh": pane_ssh,
             })
-    result["tmux"] = {"code": panes_out["code"], "panes": panes, "stderr": panes_out["stderr"][:200] if panes_out["code"] != 0 else ""}
+    result["tmux"] = {
+        "code": panes_out["code"],
+        "socket_args": tmux_socket_flags(args.tmux_socket),
+        "panes": panes,
+        "stderr": panes_out["stderr"][:200] if panes_out["code"] != 0 else "",
+    }
     return result
 
 
 REMOTE_PY = r'''
-import hashlib, hmac, json, os, platform, pwd, re, secrets, shutil, stat, subprocess, sys, urllib.request
+import hashlib, hmac, http.client, json, os, platform, pwd, re, secrets, shutil, stat, subprocess, sys, time, urllib.parse, urllib.request
 from pathlib import Path
+
+def clean_env():
+    env = dict(os.environ)
+    env.pop("TMUX", None)
+    env.pop("TMUX_PANE", None)
+    return env
 
 def sh(argv, timeout=4):
     try:
-        p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=clean_env())
         return p.returncode, p.stdout or "", (p.stderr or "")[-400:]
     except Exception as e:
-        return -1, "", str(e)[:200]
+        return -1, "", type(e).__name__
 
 def cls_iface(name, operstate=None, wireless=False):
     base = (name or "").split("@", 1)[0]
@@ -246,6 +359,64 @@ def norm_tty(t):
     if t.startswith("pts/") or t.startswith("tty"):
         return "/dev/" + t
     return t
+
+def match_agent_name(base):
+    b = (base or "").strip()
+    if b.startswith("claude"):
+        return "claude"
+    if b in ("pi", "pi-coding-agent"):
+        return "pi"
+    if b == "omp":
+        return "omp"
+    return None
+
+def http_json(port, method, path, raw=None, headers=None, timeout=2.0):
+    conn = http.client.HTTPConnection("127.0.0.1", int(port), timeout=timeout)
+    try:
+        conn.request(method, path, body=raw, headers=headers or {})
+        resp = conn.getresponse()
+        data = resp.read()
+        try:
+            parsed = json.loads(data.decode("utf-8")) if data else None
+        except Exception:
+            parsed = None
+        return resp.status, parsed
+    except Exception:
+        return 0, None
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+def signed_post(state, path, payload, timeout=3.0):
+    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    nonce = secrets.token_hex(16)
+    ts = str(int(time.time() * 1000))
+    canonical = "\n".join(["s2t-receiver-v2", "POST", path, "control", nonce, ts, hashlib.sha256(raw).hexdigest()])
+    mac = hmac.new(str(state.get("control_token", "")).encode("utf-8"), canonical.encode("utf-8"), hashlib.sha256).hexdigest()
+    headers = {
+        "Content-Type": "application/json",
+        "Connection": "close",
+        "X-S2T-Protocol": "2",
+        "X-S2T-Role": "control",
+        "X-S2T-Nonce": nonce,
+        "X-S2T-Ts": ts,
+        "X-S2T-Mac": mac,
+    }
+    return http_json(state["port"], "POST", path, raw=raw, headers=headers, timeout=timeout)
+
+def safe_str(val, limit=64):
+    if not isinstance(val, str) or not val:
+        return None
+    return val[:limit] if re.match(r"^[\w.@:/+-]+$", val) else None
+
+def norm_actions(raw):
+    if isinstance(raw, list):
+        return [a for a in raw if a in ("fill", "submit")]
+    if isinstance(raw, dict):
+        return {"fill": raw.get("fill") is True, "submit": raw.get("submit") is True}
+    return None
 
 out = {}
 out["hostname"] = platform.node()
@@ -299,13 +470,19 @@ try:
 except Exception:
     cfg = {}
 tmux_cfg = (cfg.get("output") or {}).get("tmux") or {}
-sock_cfg = tmux_cfg.get("socket") if isinstance(tmux_cfg, dict) else None
+sock_cfg = os.environ.get("S2T_REMOTE_TMUX_SOCKET") or (tmux_cfg.get("socket") if isinstance(tmux_cfg, dict) else None)
 tbin = shutil.which("tmux") or next((p for p in ("/usr/bin/tmux", "/usr/local/bin/tmux", "/opt/homebrew/bin/tmux") if os.access(p, os.X_OK)), None)
-t_argv = [tbin] if tbin else ["tmux"]
-if sock_cfg:
-    s = str(sock_cfg)
-    t_argv += ["-S", s] if s.startswith("/") else ["-L", s]
-out["tmux"] = {"binary": tbin, "configured_socket": sock_cfg, "server_running": False, "version": None, "panes": []}
+sock_args = (["-S", str(sock_cfg)] if str(sock_cfg).startswith("/") else ["-L", str(sock_cfg)]) if sock_cfg else ["-L", "default"]
+t_argv = [tbin] + sock_args if tbin else None
+out["tmux"] = {
+    "binary": tbin,
+    "available": tbin is not None,
+    "configured_socket": sock_cfg,
+    "socket_args": sock_args,
+    "server_running": False,
+    "version": None,
+    "panes": [],
+}
 if tbin:
     rc, ver, _ = sh([tbin, "-V"])
     out["tmux"]["version"] = ver.strip() or None
@@ -320,10 +497,10 @@ if tbin:
                 vis = att and c[8] == "1" and c[9] == "1"
                 panes.append({"pane_id": c[0], "session_name": c[1], "window_name": c[2], "command": c[3], "cwd": c[4], "pane_tty": norm_tty(c[5]), "pane_pid": c[6], "visible": vis})
     else:
-        out["tmux"]["error"] = terr[:200] if terr else "tmux_unavailable"
+        out["tmux"]["error"] = "no_server_or_socket_error"
 out["tmux"]["panes"] = panes
 tty_map = {}
-for p in panes:
+for p in out["tmux"]["panes"]:
     tty_map.setdefault(p["pane_tty"], []).append(p["pane_id"])
 
 claude_bin_local = Path.home() / ".local" / "bin" / "claude"
@@ -338,26 +515,109 @@ try:
     symlink_target = str(claude_bin_local.resolve())
 except Exception:
     pass
+
+comm_by_pid = {}
+rc_c, comm_out, _ = sh(["ps", "-eo", "pid=,comm="])
+if rc_c == 0:
+    for line in comm_out.splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) == 2 and parts[0].isdigit():
+            comm_by_pid[int(parts[0])] = os.path.basename(parts[1])
+
 rc, ps_out, _ = sh(["ps", "-eo", "pid=,ppid=,tty=,args="])
-claude_procs = []
+ppid_map = {}
+ps_rows = []
 if rc == 0:
     for line in ps_out.splitlines():
         parts = line.strip().split(None, 3)
-        if len(parts) < 4:
+        if len(parts) < 4 or not parts[0].isdigit() or not parts[1].isdigit():
             continue
-        pid_s, ppid_s, tty_s, cmd = parts
-        first = cmd.split()[0] if cmd.split() else ""
-        if not os.path.basename(first).startswith("claude"):
-            continue
-        pid = int(pid_s)
-        tty = norm_tty(tty_s)
-        exe = None
+        pid, ppid = int(parts[0]), int(parts[1])
+        ppid_map[pid] = ppid
+        ps_rows.append((pid, ppid, parts[2], parts[3]))
+
+def has_sshd_ancestor(ppid):
+    cur = ppid
+    seen = set()
+    for _ in range(12):
+        if cur <= 1 or cur in seen:
+            break
+        seen.add(cur)
+        cname = comm_by_pid.get(cur, "")
+        if cname == "sshd" or cname.startswith("sshd"):
+            return True
+        cur = ppid_map.get(cur, 0)
+    return False
+
+def has_ssh_tty_env(pid):
+    try:
+        with open(f"/proc/{pid}/environ", "rb") as f:
+            data = f.read(65536)
+        for item in data.split(b"\x00"):
+            if item.startswith(b"SSH_TTY=") and len(item) > 8:
+                return True
+    except Exception:
+        pass
+    return False
+
+agents = {"claude": [], "pi": [], "omp": []}
+for pid, ppid, tty_s, cmd in ps_rows:
+    comm_base = comm_by_pid.get(pid, "")
+    toks = cmd.split()
+    argv0_base = os.path.basename(toks[0]) if toks else ""
+    agent = match_agent_name(comm_base) or match_agent_name(argv0_base)
+    if agent is None and argv0_base in ("node", "bun", "deno") and len(toks) > 1:
+        for tok in toks[1:3]:
+            agent = match_agent_name(os.path.basename(tok))
+            if agent is None and "pi-coding-agent" in tok.split("/"):
+                agent = "pi"
+            if agent:
+                break
+    if agent is None:
+        continue
+    tty = norm_tty(tty_s)
+    exe = None
+    try:
+        exe = os.readlink(f"/proc/{pid}/exe")
+    except Exception:
+        pass
+    cwd = None
+    try:
+        cwd = os.readlink(f"/proc/{pid}/cwd")
+    except Exception:
+        pass
+    ssh_ctx = has_sshd_ancestor(ppid) or has_ssh_tty_env(pid)
+    rec = {
+        "agent": agent, "pid": pid, "ppid": ppid, "tty": tty,
+        "in_tmux": tty in tty_map, "tmux_pane_ids": tty_map.get(tty, []),
+        "ssh_context": ssh_ctx, "exe": exe, "cwd": cwd,
+        "name": comm_base or argv0_base,
+    }
+    agents[agent].append(rec)
+
+out["agents"] = agents
+claude_procs = agents["claude"]
+out["claude"] = {"binary_path": probe_bin, "symlink_target": symlink_target, "version": claude_ver, "processes": claude_procs}
+
+def read_marker(path, agent):
+    p = Path(path)
+    out_m = {"present": p.is_file(), "owned": False, "owned_by": None, "version": None, "template_version": None, "agent": agent}
+    if out_m["present"]:
         try:
-            exe = os.readlink(f"/proc/{pid}/exe")
+            data = json.loads(p.read_text())
+            if isinstance(data, dict):
+                ob = data.get("owned_by")
+                out_m["owned_by"] = ob if isinstance(ob, str) else None
+                out_m["owned"] = ob == "s2t-nvim"
+                tv = data.get("template_version")
+                ver = data.get("version") or data.get("client_version")
+                out_m["template_version"] = tv if isinstance(tv, str) else None
+                out_m["version"] = ver if isinstance(ver, str) else None
+                if isinstance(data.get("agent"), str):
+                    out_m["agent"] = data["agent"]
         except Exception:
             pass
-        claude_procs.append({"pid": pid, "ppid": int(ppid_s), "tty": tty, "in_tmux": tty in tty_map, "tmux_pane_ids": tty_map.get(tty, []), "exe": exe, "args_prefix": cmd[:120]})
-out["claude"] = {"binary_path": probe_bin, "symlink_target": symlink_target, "version": claude_ver, "processes": claude_procs}
+    return out_m
 
 installed = []
 try:
@@ -378,6 +638,20 @@ try:
             enabled_plugin = v is True
 except Exception:
     pass
+
+claude_marker_path = Path(os.environ.get("S2T_REMOTE_DATA_DIR") or (Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local/share/nvim")) / "s2t")) / "claude-receiver-plugin" / ".s2t-install.json"
+claude_recv_marker = read_marker(claude_marker_path, "claude")
+if not claude_recv_marker.get("present") and installed:
+    claude_recv_marker["present"] = True
+    claude_recv_marker["owned"] = True
+    claude_recv_marker["version"] = installed[0].get("version")
+    claude_recv_marker["template_version"] = installed[0].get("version")
+    claude_recv_marker["source"] = "installed_plugins.json"
+claude_recv_marker["installed_plugins_count"] = len(installed)
+claude_recv_marker["plugin_enabled"] = enabled_plugin
+pi_marker = read_marker(Path.home() / ".pi/agent/extensions/s2t-receiver/.s2t-install.json", "pi")
+omp_marker = read_marker(Path.home() / ".omp/agent/extensions/s2t-receiver/.s2t-install.json", "omp")
+
 out["s2t"] = {
     "data_dir": str(data_dir),
     "helper_present": (data_dir / "bin/s2t-remote.py").is_file(),
@@ -387,10 +661,11 @@ out["s2t"] = {
     "state_file_present": (data_dir / "claude-receiver.json").is_file(),
     "claude_plugin_installed": installed,
     "claude_plugin_enabled": enabled_plugin,
+    "receivers": {"claude": claude_recv_marker, "pi": pi_marker, "omp": omp_marker},
     "backend_config": (((cfg.get("output") or {}).get("cmux") or {}).get("claude_receiver") or {}).get("backend"),
 }
 
-hub = {"healthy": False, "error": "state_missing"}
+hub = {"healthy": False, "error": "state_missing", "capabilities": [], "sessions": []}
 state_file = data_dir / "claude-receiver.json"
 st_state = None
 try:
@@ -405,26 +680,211 @@ if st_state is not None and hub.get("error") != "state_insecure":
     try:
         port = int(st_state.get("port"))
         challenge = secrets.token_hex(16)
-        req = urllib.request.Request(f"http://127.0.0.1:{port}/health?challenge={challenge}", method="GET")
-        with urllib.request.urlopen(req, timeout=0.8) as resp:
-            body = json.loads(resp.read().decode("utf-8"))
+        code_h, body_h = http_json(port, "GET", "/health?challenge=" + challenge, timeout=0.8)
         expect = hmac.new(str(st_state.get("control_token", "")).encode("utf-8"), ("s2t-health-v2\n" + challenge).encode("utf-8"), hashlib.sha256).hexdigest()
-        if body.get("service") == "s2t-claude-receiver" and body.get("protocol") == 2 and body.get("instance_id") == st_state.get("instance_id") and hmac.compare_digest(str(body.get("proof", "")), expect):
-            hub = {"healthy": True, "backend": body.get("backend"), "version": body.get("version"), "template_version": body.get("template_version"), "capabilities": body.get("capabilities") or []}
+        if code_h == 200 and isinstance(body_h, dict) and body_h.get("service") == "s2t-claude-receiver" and body_h.get("protocol") == 2 and body_h.get("instance_id") == st_state.get("instance_id") and hmac.compare_digest(str(body_h.get("proof", "")), expect):
+            caps = body_h.get("capabilities") if isinstance(body_h.get("capabilities"), list) else []
+            hub = {
+                "healthy": True,
+                "backend": body_h.get("backend"),
+                "version": body_h.get("version"),
+                "template_version": body_h.get("template_version"),
+                "agent_extension_version": body_h.get("agent_extension_version"),
+                "instance_id": body_h.get("instance_id"),
+                "capabilities": [str(c) for c in caps if isinstance(c, str)],
+                "sessions": [],
+            }
+            if hub["capabilities"]:
+                code_s, body_s = signed_post(st_state, "/status", {}, timeout=3.0)
+                if code_s == 200 and isinstance(body_s, dict) and body_s.get("ok") is True:
+                    hub["status_ok"] = True
+                    if not hub["capabilities"] and isinstance(body_s.get("capabilities"), list):
+                        hub["capabilities"] = [str(c) for c in body_s["capabilities"] if isinstance(c, str)]
+                    for s in body_s.get("sessions") or []:
+                        if not isinstance(s, dict):
+                            continue
+                        loc = s.get("location") if isinstance(s.get("location"), dict) else {}
+                        ltype = loc.get("type") if isinstance(loc.get("type"), str) else None
+                        tty = norm_tty(loc.get("tty") or loc.get("pane_tty"))
+                        pane_id = loc.get("pane_id") if isinstance(loc.get("pane_id"), str) else None
+                        sid_raw = str(s.get("session_id") or "")
+                        sid_alnum = re.sub(r"[^A-Za-z0-9]", "", sid_raw)[:8]
+                        cr = s.get("capability_reason")
+                        hub["sessions"].append({
+                            "agent": safe_str(s.get("agent") or "claude", 32) or "claude",
+                            "session_short": sid_alnum or None,
+                            "location_type": ltype,
+                            "location_id": safe_str(loc.get("location_id"), 64),
+                            "tty": tty or None,
+                            "pane_id": pane_id,
+                            "generation": s.get("generation"),
+                            "live": s.get("live") is True,
+                            "foreground": s.get("foreground") if isinstance(s.get("foreground"), bool) else None,
+                            "actions": norm_actions(s.get("actions")),
+                            "capability_reason": safe_str(cr, 80),
+                        })
+                else:
+                    hub["status_ok"] = False
+                    hub["status_error"] = "hub_status_failed"
         else:
-            hub = {"healthy": False, "error": "identity_mismatch"}
+            hub = {"healthy": False, "error": "identity_mismatch", "capabilities": [], "sessions": []}
     except Exception as e:
-        hub = {"healthy": False, "error": type(e).__name__}
+        hub = {"healthy": False, "error": type(e).__name__, "capabilities": [], "sessions": []}
 out["hub"] = hub
 sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
 '''
+
+
+def _receiver_marker_ok(facts, agent):
+    s2t = facts.get("s2t") or {}
+    if agent == "claude":
+        installed = s2t.get("claude_plugin_installed") or []
+        enabled = s2t.get("claude_plugin_enabled")
+        recv = ((s2t.get("receivers") or {}).get("claude")) or {}
+        present = bool(installed) or bool(recv.get("present"))
+        owned = bool(installed) or bool(recv.get("owned"))
+        return bool(present and owned and enabled is not False)
+    marker = ((s2t.get("receivers") or {}).get(agent)) or {}
+    return bool(marker.get("present") and marker.get("owned"))
+
+
+def _safe_code(val, default="unknown"):
+    s = str(val or default)
+    return re.sub(r"[^A-Za-z0-9_.:-]", "_", s)[:64]
+
+
+def remote_hints(facts):
+    facts = facts or {}
+    hints = []
+    tmux = facts.get("tmux") or {}
+    hub = facts.get("hub") or {}
+    s2t = facts.get("s2t") or {}
+    caps = hub.get("capabilities") or []
+    hub_healthy = hub.get("healthy") is True
+    sessions = [s for s in (hub.get("sessions") or []) if isinstance(s, dict)]
+
+    if not s2t.get("helper_present"):
+        hints.append("helper_missing: remote s2t-remote.py helper not installed; run S2TRemoteInstall / remote_install only when user authorizes setup")
+
+    if not tmux.get("available") and tmux.get("binary") is None:
+        hints.append("tmux_missing: tmux binary not found on remote (informational for tmux path only; plain SSH ssh_tty targets do not need tmux)")
+    elif not tmux.get("server_running"):
+        hints.append("remote_tmux_missing: no running tmux server on remote configured/default socket (informational for tmux path only; plain SSH ssh_tty targets unaffected)")
+
+    if tmux.get("server_running") and hub_healthy and "tmux_v1" not in caps:
+        hints.append("hub_capability_gap: Hub healthy but missing tmux_v1 capability — remote tmux targets may be blocked (ssh_tty targets unaffected when ssh_tty_v1 present)")
+
+    live_tty_sessions = [s for s in sessions if s.get("location_type") == "ssh_tty" and s.get("live") is True]
+    if live_tty_sessions:
+        by_agent = {}
+        for s in live_tty_sessions:
+            a = str(s.get("agent") or "claude")
+            by_agent.setdefault(a, []).append(s)
+        parts = []
+        for a in sorted(by_agent):
+            items = by_agent[a]
+            ttys = sorted({str(x.get("tty") or "?") for x in items})
+            idents = [str(x.get("location_id") or x.get("session_short") or "?") for x in items]
+            parts.append(f"{a} count={len(items)} ttys={','.join(ttys)} ids={','.join(idents)}")
+        hints.append("ssh_tty_registered: live plain-SSH Hub sessions ready as :S2TTarget candidates when host configured in output.tmux.hosts with tmux.enabled=true (" + "; ".join(parts) + ")")
+
+    agents = facts.get("agents") or {}
+    if not agents and isinstance((facts.get("claude") or {}).get("processes"), list):
+        agents = {"claude": facts["claude"]["processes"]}
+    procs = []
+    for a in ("claude", "pi", "omp"):
+        for p in (agents.get(a) or []):
+            if isinstance(p, dict):
+                rec = dict(p)
+                rec.setdefault("agent", a)
+                procs.append(rec)
+
+    registered_ttys = {s.get("tty") for s in live_tty_sessions if s.get("tty")}
+    unmatched = {}
+    for p in procs:
+        tty = p.get("tty")
+        if p.get("in_tmux") is False and p.get("ssh_context") is True and tty and tty not in registered_ttys:
+            unmatched[(str(p.get("agent") or "unknown"), tty)] = p
+
+    emitted_hub_gap = False
+    emitted_hub_offline = False
+    for (agent, tty) in sorted(unmatched):
+        if not hub_healthy:
+            if not emitted_hub_offline:
+                err_code = _safe_code(hub.get("error"), "offline")
+                hints.append(f"hub_offline: Hub 未运行或不可达（healthy=false, error={err_code}）— 非 SSH 网络配置问题；Hub 离线时探测不自动启动，请检查远端 Hub 服务状态/版本后再验证普通 SSH 目标")
+                emitted_hub_offline = True
+            continue
+        if "ssh_tty_v1" not in caps:
+            if not emitted_hub_gap:
+                hints.append("hub_ssh_tty_unsupported: Hub 健康但缺少 ssh_tty_v1 能力（Hub 版本过旧不支持普通 SSH TTY）；远端 tmux 路径仍按 tmux_v1 能力可用，普通 SSH 目标需升级远端 Go Hub 与接收端插件/扩展")
+                emitted_hub_gap = True
+            continue
+        if not _receiver_marker_ok(facts, agent):
+            hints.append(f"receiver_not_installed:{agent}: {agent} 在 {tty} 的 SSH 会话中运行但接收器安装标记缺失或插件未启用（不读取扩展代码/密钥）— 需在用户授权的安装窗口安装接收端")
+        else:
+            hints.append(f"receiver_not_loaded:{agent}: {agent} 在 {tty} 运行且接收器标记已安装，但 Hub 无匹配的 live ssh_tty 会话 — 插件/扩展未加载、版本过旧或 Claude 需用户自行重启会话加载新插件（探测不重启 Agent）")
+
+    if (facts.get("claude") or {}).get("processes") and s2t.get("claude_plugin_enabled") is False:
+        hints.append("claude_receiver_plugin_disabled: enable s2t-claude-receiver in ~/.claude/settings.json (manual step by user)")
+
+    for s in sessions:
+        reason = s.get("capability_reason")
+        if reason and (str(reason) in ("agent_disabled", "protocol_version_unverified") or s.get("live") is True):
+            rcode = _safe_code(reason)
+            hints.append(f"receiver_capability_blocked: agent={s.get('agent') or 'claude'} tty={s.get('tty') or '?'} location_type={s.get('location_type') or '?'} reason={rcode} — 接收端被禁用或协议/模板版本未通过核验，请升级或启用对应接收插件/扩展")
+
+    srv_iface = facts.get("serving_interface")
+    ret = facts.get("return_route") or {}
+    if srv_iface and srv_iface.get("kind") == "wireless":
+        hints.append("target_ip_is_wifi: destination IP belongs to wireless interface; probe wired IPs in facts.interfaces if preferring wired")
+    if srv_iface and ret.get("kind") and srv_iface.get("kind") != ret.get("kind"):
+        hints.append("asymmetric_link_medium: inbound interface medium differs from return route medium")
+    return hints
+
+
+def verify_verdict(receipt=None, independent=None, composer_empty=True):
+    receipt = receipt or {}
+    status = str(receipt.get("status") or ("failed" if receipt.get("ok") is False else "unknown"))
+    receipt_ok = receipt.get("ok") is True and status in ("filled", "submitted") and receipt.get("definite", True) is not False
+    if status in ("unknown", "accepted") or receipt.get("timeout") is True:
+        return {
+            "verified": False, "verification_status": "unknown",
+            "receipt_status": status, "receipt_confirmed": False,
+            "reason": "结果未知或已接收但未确认，保留 unknown 锁且绝不重试", "retry": False,
+        }
+    if composer_empty is False:
+        return {
+            "verified": False, "verification_status": "skipped",
+            "receipt_status": status, "receipt_confirmed": False,
+            "reason": "输入框草稿状态非空或未确认，跳过写入", "retry": False,
+        }
+    indep = independent or {}
+    evidence_ok = (
+        indep.get("confirmed") is True
+        and indep.get("kind") in ("human_observation", "verified_local_ssh_pane", "verified_local_tmux_pane")
+        and (indep.get("kind") == "human_observation" or (indep.get("matched_host") is True and indep.get("matched_location") is True))
+        and (indep.get("found_marker") is True or status == "submitted")
+    )
+    if receipt_ok and evidence_ok:
+        return {
+            "verified": True, "verification_status": "verified",
+            "receipt_status": status, "receipt_confirmed": True,
+            "reason": "Hub 回执与独立证据一致", "retry": False,
+        }
+    return {
+        "verified": False, "verification_status": "unverified",
+        "receipt_status": status, "receipt_confirmed": receipt_ok,
+        "reason": "回执与独立证据分离：当前缺少有效独立证据确认标记已进入目标输入框/会话" if receipt_ok else "回执本身未确认成功投递",
+        "retry": False,
+    }
 
 
 def remote_probe(args):
     argv = ssh_base_argv(args.ssh, user=args.user, connect_timeout=args.connect_timeout) + ["python3 -I -B -"]
     try:
         proc = subprocess.run(
-            argv, input=REMOTE_PY.encode("utf-8"), capture_output=True, timeout=args.timeout
+            argv, input=REMOTE_PY.encode("utf-8"), capture_output=True, timeout=args.timeout, env=clean_env()
         )
     except subprocess.TimeoutExpired:
         return {"mode": "remote", "ok": False, "error": "ssh_timeout", "target": args.ssh, "user": args.user}
@@ -449,7 +909,6 @@ def remote_probe(args):
     g = run_local(g_argv, timeout=5)
     if g["code"] == 0:
         resolved = parse_ssh_g(g["stdout"])
-    hints = []
     if proc.returncode != 0 or facts is None:
         if "Host key verification failed" in stderr:
             code = "host_key_failed"
@@ -463,24 +922,7 @@ def remote_probe(args):
             "mode": "remote", "ok": False, "error": code, "ssh_exit_code": proc.returncode,
             "stderr": stderr, "resolved_ssh_config": resolved, "target": args.ssh, "user": args.user,
         }
-    s2t_facts = facts.get("s2t") or {}
-    if not s2t_facts.get("helper_present"):
-        hints.append("helper_missing: run S2TRemoteInstall (remote helper not installed)")
-    if not facts.get("tmux", {}).get("server_running"):
-        hints.append("remote_tmux_missing: no running tmux server on remote helper's socket")
-    claude = facts.get("claude") or {}
-    procs = claude.get("processes") or []
-    in_tmux_procs = [p for p in procs if p.get("in_tmux")]
-    if procs and not in_tmux_procs:
-        hints.append("claude_outside_tmux: running Claude is on a plain SSH pts, not inside remote tmux")
-    if in_tmux_procs and s2t_facts.get("claude_plugin_enabled") is False:
-        hints.append("claude_receiver_plugin_disabled: enable s2t-claude-receiver in ~/.claude/settings.json")
-    srv_iface = facts.get("serving_interface")
-    ret = facts.get("return_route") or {}
-    if srv_iface and srv_iface.get("kind") == "wireless":
-        hints.append("target_ip_is_wifi: destination IP belongs to wireless interface; probe wired IPs in facts.interfaces if preferring wired")
-    if srv_iface and ret.get("kind") and srv_iface.get("kind") != ret.get("kind"):
-        hints.append("asymmetric_link_medium: inbound interface medium differs from return route medium")
+    hints = remote_hints(facts)
     return {
         "mode": "remote", "ok": True, "target": args.ssh, "user": args.user,
         "resolved_ssh_config": resolved, "facts": facts, "hints": hints,

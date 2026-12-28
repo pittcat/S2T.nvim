@@ -742,3 +742,53 @@ support.truthy(dispatch.target_key(gen6) ~= dispatch.target_key(tmux_target_full
 target_mod.reset()
 dispatch.reset()
 print("PASS dispatch unit suite (tmux identity)")
+
+-- ssh_tty dispatch unit checks: location_id key isolation, generation required,
+-- snapshot auth mismatch blocked before transport.
+do
+  support.configure({
+    output = {
+      cmux = { enabled = false, dispatch_timeout_ms = 300 },
+      tmux = {
+        enabled = true, local_enabled = false, dispatch_timeout_ms = 300,
+        hosts = { { ssh = "HostA", alias = "HostA" } },
+      },
+    },
+  })
+  target_mod.reset()
+  dispatch.reset()
+  local base_tty = {
+    source = "ssh", host = "HostA", session_id = "ssh-tty-s1", agent = "claude",
+    generation = 4, version = 1,
+    location = { type = "ssh_tty", tty = "/dev/pts/2", location_id = "kk1" },
+    actions = { fill = true, submit = true },
+  }
+  local same_tty_other_inst = vim.deepcopy(base_tty)
+  same_tty_other_inst.location.location_id = "kk2"
+  support.truthy(dispatch.target_key(base_tty) ~= dispatch.target_key(same_tty_other_inst),
+    "dispatch unknown-lock key differs by location_id even on same TTY")
+  local missing_gen = vim.deepcopy(base_tty)
+  missing_gen.generation = nil
+  local mg_res = await_request({ target = missing_gen, action = "fill", text = "x", transport = hold_transport, timeout_ms = 50 })
+  support.eq(mg_res.ok, false, "ssh_tty missing generation rejected pre-send")
+  support.eq(mg_res.definite, true, "ssh_tty missing generation failure definite")
+
+  local bound_tty = target_mod.bind(0, base_tty)
+  assert(bound_tty)
+  local tsnap = assert(target_mod.snapshot(0))
+  local forged = vim.deepcopy(tsnap)
+  forged.location = { type = "ssh_tty", tty = "/dev/pts/2", location_id = "kk-replaced" }
+  local hold_before_forged = hold_transport.count or 0
+  local f_res = await_request({ target = forged, action = "fill", text = "x", tabpage = 0, transport = hold_transport, timeout_ms = 50 })
+  support.eq(f_res.code, "authorization_revoked", "forged location on valid auth_id rejected before transport")
+  support.eq(hold_transport.count or 0, hold_before_forged, "forged auth never touched transport")
+  target_mod.reset()
+  dispatch.reset()
+  support.configure({
+    output = {
+      cmux = { enabled = false, dispatch_timeout_ms = 300 },
+      tmux = { enabled = false, local_enabled = true, hosts = {}, dispatch_timeout_ms = 300 },
+    },
+  })
+  print("PASS dispatch unit suite (ssh_tty keys and auth)")
+end

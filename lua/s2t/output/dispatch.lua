@@ -30,6 +30,9 @@ local function target_source(target)
   if target.source == "tmux" or target.source == "ssh" then
     return target.source
   end
+  if type(target.location) == "table" and target.location.type == "ssh_tty" then
+    return "ssh"
+  end
   if type(target.location) == "table" and target.location.type == "tmux" then
     return target.host and "ssh" or "tmux"
   end
@@ -37,8 +40,8 @@ local function target_source(target)
 end
 
 --- Full target identity key: source/host/server instance/pane/session/agent/
---- generation for tmux-family targets; historical workspace/surface/session for
---- cmux targets (kept compatible with existing locks and tests).
+--- generation for tmux-family targets; location_id for Hub-verified ssh_tty;
+--- historical workspace/surface/session for cmux targets.
 local function target_key(target)
   if type(target) ~= "table" then
     return "?"
@@ -52,6 +55,16 @@ local function target_key(target)
     }, ":")
   end
   local loc = type(target.location) == "table" and target.location or {}
+  if loc.type == "ssh_tty" then
+    return table.concat({
+      "ssh_tty",
+      tostring(target.host or ""),
+      tostring(loc.location_id or ""),
+      tostring(target.session_id or ""),
+      tostring(target.agent or target.kind or ""),
+      tostring(target.generation or ""),
+    }, ":")
+  end
   return table.concat({
     source,
     tostring(target.host or "local"),
@@ -70,7 +83,8 @@ local function target_log_id(target)
     return "00000000"
   end
   local loc = type(target.location) == "table" and target.location or nil
-  local raw = (loc and loc.pane_id) or target.pane_id or target.surface_id
+  local raw = (loc and (loc.pane_id or loc.location_id)) or target.pane_id
+    or target.surface_id or (loc and loc.tty)
   return short(raw)
 end
 
@@ -242,7 +256,7 @@ local function is_authorized(opts, target)
   if not ok or type(target_mod) ~= "table" or type(target_mod.is_authorized) ~= "function" then
     return false
   end
-  return target_mod.is_authorized(opts.tabpage, target.auth_id) == true
+  return target_mod.is_authorized(opts.tabpage, target.auth_id, target) == true
 end
 
 local function clean_target(target)
@@ -263,6 +277,7 @@ local function clean_target(target)
 		window_title = target.window_title,
 		window_name = target.window_name,
 		pane_id = target.pane_id,
+		tty = target.tty or (loc and loc.tty),
 		short_id = target.short_id,
 		label = target.label,
 		version = target.version,
@@ -286,12 +301,24 @@ local function valid_target(target)
 		return true, nil
 	end
 	local loc = target.location
-	if type(loc) ~= "table" or loc.type ~= "tmux"
-		or type(loc.pane_id) ~= "string" or loc.pane_id == ""
-		or type(loc.socket) ~= "string" or loc.socket == ""
-		or type(loc.server_pid) ~= "number"
-		or type(loc.server_start) ~= "string" or loc.server_start == "" then
+	if type(loc) ~= "table" then
 		return false, "invalid_target"
+	end
+	if loc.type == "ssh_tty" then
+		if source ~= "ssh"
+			or type(loc.location_id) ~= "string" or loc.location_id == ""
+			or type(loc.tty) ~= "string" or loc.tty == ""
+			or target.generation == nil or target.generation == "" then
+			return false, "invalid_target"
+		end
+	else
+		if loc.type ~= "tmux"
+			or type(loc.pane_id) ~= "string" or loc.pane_id == ""
+			or type(loc.socket) ~= "string" or loc.socket == ""
+			or type(loc.server_pid) ~= "number"
+			or type(loc.server_start) ~= "string" or loc.server_start == "" then
+			return false, "invalid_target"
+		end
 	end
 	if type(target.session_id) ~= "string" or target.session_id == "" then
 		return false, "invalid_target"
@@ -302,6 +329,12 @@ local function valid_target(target)
 			or type(target_mod.is_valid_ssh_alias) ~= "function"
 			or not target_mod.is_valid_ssh_alias(target.host) then
 			return false, "invalid_host"
+		end
+		if loc.type == "ssh_tty" and type(target_mod.provider_enabled_for) == "function" then
+			local enabled = target_mod.provider_enabled_for(target)
+			if not enabled then
+				return false, "invalid_host"
+			end
 		end
 	end
 	return true, nil
@@ -644,7 +677,8 @@ function M.request(opts, cb)
 		return reject("unsupported_action", message, "failed", true)
 	end
 	local agent = target.agent or target.kind
-	if (agent == "pi" or agent == "omp")
+	local is_tty = type(target.location) == "table" and target.location.type == "ssh_tty"
+	if (agent == "pi" or agent == "omp" or is_tty)
 		and (target.generation == nil or target.generation == "") then
 		return reject("identity_invalid", "目标缺少注册代次，已停止写入；请重新选择目标", "failed", true)
 	end

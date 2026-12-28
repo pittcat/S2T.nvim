@@ -38,8 +38,10 @@
   输出 `ALREADY_RUNNING pid=… port=…` 并以 0 退出；锁被未知进程持有时以 3 退出并报告
   `lock_held`，不会杀进程。端口被占用时以 2 退出并报告 `port_in_use`。
 - 会话身份在注册时联合校验：连接客户端 PID（`lsof`）、当前 UID（`ps`）、Claude 会话登记
-  文件 `<sessions_dir>/<pid>.json`（`kind=interactive` 且 `sessionId` 匹配）、`ps eww` 中仅
-  读取的 `CMUX_SURFACE_ID` / `CMUX_WORKSPACE_ID`。非 cmux/tmux 终端返回 `not_in_cmux`，
+  文件 `<sessions_dir>/<pid>.json`（`kind=interactive` 且 `sessionId` 匹配）。cmux 读取
+  `CMUX_SURFACE_ID` / `CMUX_WORKSPACE_ID`；普通交互式 SSH 终端在显式上报
+  `location.type="ssh_tty"` 提示且非 tmux/cmux 身份时进入 Linux `/proc` SSH TTY 校验（见下）。
+  其余无 cmux/tmux/SSH 终端返回 `not_in_cmux`（或旧 Hub 对 `ssh_tty` 提示回退 cmux 报 `not_in_cmux`），
   插件停止本会话后续注册重试。长时间等待被唤醒投递正文前再次核验身份。
 - **tmux 定位对象**（`location`）：`{"type":"tmux","pane_id":"%3","tmux_session_id":"$1",
   "window_id":"@2","pane_tty":"/dev/pts/3","socket":"/tmp/tmux-1000/default",
@@ -57,6 +59,28 @@
   4. 注册记录的 `location` 与 `generation` 绑定到会话；投递目标必须同时匹配 `type=tmux`、
      pane、socket、server PID/启动标识、agent、native session ID 与 generation，跨目标/跨
      pane/跨 agent 返回 `target_mismatch`。旧的 `type=cmux` 客户端与目标路径保持不变。
+- **普通 SSH 终端定位对象**（Go Hub 能力 `ssh_tty_v1`，Linux）：客户端仅在无有效 tmux 位置且无
+  cmux surface 时，若环境存在 `SSH_TTY` 或 `SSH_CONNECTION` 则上报定位提示
+  `{"type":"ssh_tty","tty":"/dev/pts/2"}`（仅 `SSH_CONNECTION` 时 `tty` 可省略；`tty` 只作辅助核验）。
+  显式位置优先级为 tmux → cmux → `ssh_tty`；进程位于 tmux/cmux 内或同时观测到 cmux surface 时
+  拒绝按裸 TTY 注册，绝不降级已有身份。Hub 用纯 `/proc` 与 `stat`（无外部子进程探测）核验：
+  1. 同 UID、进程存活非僵尸、`/proc/<pid>/stat` `tty_nr` 非 0 且与 `/dev/pts/N` 的 `st_rdev` 一致；
+     若提示含 `tty` 则规范化后必须与真实控制终端一致。
+  2. 会话首进程（session leader）位于进程祖先链且 `tty_nr` 相同，其父进程为当前用户或 root 的
+     `sshd` 会话进程且命令行含 `@pts/N`（对应真实 TTY，非 `@notty`）；会话 shell `environ` 可读时
+     还需含 `SSH_CONNECTION`/`SSH_TTY` 等 SSH 登录证据并与 TTY 一致；祖先链不得含 tmux/cmux。
+  3. 注册时要求终端前台进程组（`tpgid == pgid`）且非停止态；后台/停止拒绝 `not_foreground`。
+  4. 核验通过后 `location` 仅含
+     `{"type":"ssh_tty","tty":"/dev/pts/2","location_id":"<24hex>"}`：不含 `pane_id`/`surface_id`/`socket`，
+     也不泄露原始 PID/设备号。`location_id` 由 Go 对 TTY 路径、`st_rdev`、PTY `st_ino`、会话首进程与
+     Agent 的 `starttime` 等派生：同一进程与终端生命周期跨重注册稳定（`sameIdentity` 保留代次），
+     进程替换、PTY 断开重建（inode 变化）或登录会话变化都会改变 `location_id`。
+  5. 投递匹配要求 `location.type == "ssh_tty"`、`location_id` 与 `tty` 一致、`session_id`/`agent` 一致
+     且 `generation` 非空精确相等（含 Claude），绝不按 TTY 字符串单独匹配。已注册后若进程暂时退到
+     后台（`live=true`、`foreground=false`）或短暂无法观测（`observable=false`），Hub 保留会话与代次、
+     暂停领取/排队正文（`/request` 返回 `failed, definite=true` 的 `not_foreground` / `identity_unobservable`），
+     恢复前台后仍只发给同一身份；进程消失、PTY inode 复用或登录断开则判定身份失效并移除旧记录。
+     `/status` 对 `ssh_tty` 会话返回 `live` 与 `foreground`。
 
 ## 2. 请求认证（无长期密钥明文）
 
@@ -116,7 +140,9 @@ s2t-receiver-v2
   managed, draining, capabilities, template_version, agent_extension_version`；带 challenge 时
   附加 `challenge, proof`。
 - `capabilities`：Python 与旧 Hub 为 `signed_auth, long_poll, drain, challenge`；当前 Python/Go
-  均声明 `tmux_v1`（tmux 目标位置校验）；Go 额外声明 `multi_agent_v1`。缺少 `multi_agent_v1`
+  均声明 `tmux_v1`（tmux 目标位置校验）；Go 额外声明 `multi_agent_v1`，且在支持 `/proc` 终端核验的
+  Linux Go Hub 上声明 `ssh_tty_v1`（普通 SSH TTY 位置核验与投递授权；Python Hub 不声明也不支持
+  `ssh_tty`）。缺少 `multi_agent_v1`
   的 Hub 不合并 Pi/OMP 目标，缺少 `tmux_v1` 的端点在 Lua 就绪检查中显示升级提示并阻止 tmux
   投递；Python 后端不支持 Pi/OMP（`/agents/register` 明确返回 HTTP 403
   `agent_backend_unsupported`）。`/status` 顶层同样返回 `capabilities`。
@@ -125,15 +151,17 @@ s2t-receiver-v2
 ### POST /register（bootstrap）
 
 - 请求体：`protocol_version`（当前 `"2"`）、`template_version`（当前 Claude 插件模板版本，
-  本文档对应 `0.4.1`，仅诊断元数据）、`capabilities`（`{fill?, submit?}` 运行时探测声明），以及可选
-  `location`（tmux 定位对象，见第 1 节；缺失时走旧 cmux 环境校验）。签名覆盖该 JSON 原始字节。
+  本文档对应 `0.5.0`，仅诊断元数据）、`capabilities`（`{fill?, submit?}` 运行时探测声明），以及可选
+  `location`（tmux 或 `ssh_tty` 定位提示，见第 1 节；缺失时走旧 cmux 环境校验）。签名覆盖该 JSON 原始字节。
 - 成功 200：`ok, protocol, agent, generation, key_id, session_secret,
   credential_expires_at_ms, server_wait_max_ms, session_expires_ms, location, actions,
   capability_reason`。
 - 同一存活且身份未变（pid/session_id/surface_id/workspace_id 相同且存活校验通过）的会话再次
   注册视为短期凭据刷新：保留在途 pending，追加新的 key 别名；身份变化或旧记录失效则旧记录
   移除，其在途请求按未知结果结算。
-- 错误：403 `not_in_cmux`（无 cmux 环境且无有效 tmux location）、403 `identity_unavailable`；
+- 错误：403 `not_in_cmux`（无 cmux 环境、无有效 tmux 且未通过 `ssh_tty` 校验）、403 `identity_unavailable`、
+  403 `ssh_tty_unsupported`（非 Linux 等不支持平台）；未知非空 `location.type` 返回 `invalid_location`；
+  `ssh_tty` 失败还可返回 403 `ssh_login_unavailable`、`location_mismatch`、`identity_mismatch`、`not_foreground`；
   tmux 校验失败：403 `invalid_location`、`invalid_socket`/`socket_missing`/`socket_insecure`/
   `socket_not_owned`、`server_unavailable`/`server_unobservable`/`server_mismatch`/
   `identity_changed`、`tty_unobservable`、`pane_not_found`/`pane_mismatch`/`ambiguous_pane`、
@@ -154,9 +182,9 @@ s2t-receiver-v2
   `replay_detected`。
 - 请求体：`session_id`（扩展在当前原生上下文读到的会话 ID）、`instance_id`（每次扩展加载
  实例随机值；重载/切换变化）、`protocol_version`（当前 `"2"`）、`client_version`
-  （仅诊断元数据）、`extension_version`（当前 `1.2.0`，仅诊断元数据）、`capabilities`
-  （`{fill?, submit?}` 声明），可选 `location`（tmux 定位对象；一旦提供则走 tmux 校验并忽略
-  cmux surface 字段），以及可选的 `surface_id` / `workspace_id`（cmux 模式下扩展从自身环境
+  （仅诊断元数据）、`extension_version`（当前 `1.3.0`，仅诊断元数据）、`capabilities`
+  （`{fill?, submit?}` 声明），可选 `location`（tmux 或 `ssh_tty` 定位提示；tmux 一旦提供则走 tmux 校验并忽略
+  cmux surface 字段，`ssh_tty` 在无 cmux surface 时走第 1 节 Linux `/proc` 校验），以及可选的 `surface_id` / `workspace_id`（cmux 模式下扩展从自身环境
   读取的 `CMUX_SURFACE_ID` / `CMUX_WORKSPACE_ID`）。字段缺失/空返回 400 `invalid_request`；
   身份字段含空白/控制字符或超过 128 字节返回 400 `invalid_request`。
 - 身份：连接客户端 PID 用 `lsof` 定位并沿进程祖先匹配 `pi`/`omp` 进程命令名，校验当前 UID、
@@ -300,7 +328,7 @@ hub_draining, identity_invalid, accepted, agent_revoked, request_id_conflict`。
 - 注册密钥隔离：状态文件只把 `agent_secrets.omp` 渲染进 OMP 扩展副本，把 `agent_secrets.pi`
   渲染进 Pi 扩展副本；两者都拿不到 `control_token` 或 Claude 的 `bootstrap_token`。扩展副本与
   安装目录权限收紧为目录 `0700`/文件 `0600`，卸载或不符时拒绝覆盖。
-- 服务端动作与兼容策略（扩展模板 `1.2.0`，当前协议 `2`）：
+- 服务端动作与兼容策略（扩展模板 `1.3.0`，当前协议 `2`）：
   - Pi / OMP 扩展：按实际 `ctx.ui`、编辑器读写、`sendUserMessage`、`isIdle`/`hasPendingMessages`
     探测声明 `fill`/`submit`，与 Hub 支持动作取交集；客户端版本只作诊断，不作为允许列表。
   - Claude 插件：注册时声明 `protocol_version`、`template_version` 与运行时探测的
@@ -318,12 +346,24 @@ hub_draining, identity_invalid, accepted, agent_revoked, request_id_conflict`。
   `~/.local/share/nvim/s2t/bin/s2t-remote.py`），使用 OpenSSH `BatchMode=yes`、
   `StrictHostKeyChecking=yes`、`ConnectTimeout`、`-T`（无 PTY）与按目的端隔离的
   `ControlPath` 连接复用；host 别名只来自受信配置并校验不含选项前缀、空白或控制字符。
-- `serve` 只接受 `list / verify / preview / deliver / diagnose` 五种操作；消息为换行分隔 JSON，
+- `serve` 只接受 `list / status / verify / preview / deliver / diagnose` 六种操作；消息为换行分隔 JSON，
   单帧上限 65536 字节，超限/非法帧/未知操作直接返回错误并退出。helper 读取本机 `0600`
-  私有状态，经健康挑战与同连接证明验证本地回环 Hub（仅绑定 `127.0.0.1`），按需启动同用户
-  Hub 并脱离 SSH 子进程生命周期。正文与长期密钥不进入 argv、日志、错误回显或诊断响应。
-- 投递边界：发送端先发送不含正文的 `verify` 帧；helper 复核远端 tmux pane 存在、server
-  代次一致与 Hub 会话 live 后返回 `ready`（含 `host`、`instance_id`、请求关联 `rid`、
+  私有状态，经健康挑战与同连接证明验证本地回环 Hub（仅绑定 `127.0.0.1`）。只有 `list`（初始发现）
+  会按需启动远端 Hub；`status`（目标详情/刷新用的只读操作）、`verify` 与带目标的 `preview` 均只探测
+  运行中的 Hub（`probe_hub` + 签名 `POST /status`），绝不隐式启动 Hub。所有响应携带
+  `helper_capabilities`（含 `ssh_tty_v1`、`read_only_status_v1`）。`status` 在远端 Hub 不可达时返回
+  `hub_online=false, status="offline"` 且省略 `hub` 元数据；带 `target` 时返回 `ready`、`status`
+  （`ok`/`offline`/`unregistered`/`identity_stale`/`backgrounded`/`capability_blocked`）、`reason`、`next_step`、
+  最新 `actions`（dict）以及仅在完全匹配 `status=="ok"` 时的 `binding`（绝不把替换实例的绑定自动套给旧目标）。
+  正文与长期密钥不进入 argv、日志、错误回显或诊断响应。
+- `list` 与 `status` 对普通 SSH TTY 候选直接由 Hub 已核验的 `ssh_tty` 会话构建（`source="ssh"`，
+  `location` 为上述三键，无 `pane_id`、无 `visible`），远端没有 tmux 二进制/server/socket 或 tmux 拓扑
+  失败只限制 tmux 分支（返回 `partial=true, tmux_error=...`），不影响普通 SSH 目标列出。
+  `preview` 对 `ssh_tty` 只返回元数据预览（`metadata_only=true, screen_preview=false`），不调用 tmux、
+  不闪窗格、不伪造 `visible=false`。旧版 Hub 缺少 `ssh_tty_v1` 时仍可列出 tmux，普通 SSH 目标给出
+  `hub_ssh_tty_unsupported` 升级提示；旧版 helper 不支持 `status` 时返回 `unsupported_op`，Neovim 显示需升级。
+- 投递边界：发送端先发送不含正文的 `verify` 帧；helper 按位置类型复核（tmux 查 pane/server 代次与 Hub
+  会话；`ssh_tty` 直接查 Hub `location_id`/`tty`/`session_id`/`generation`/`live`/`foreground` 与动作，绕过 pane 拓扑）后返回 `ready`（含 `host`、`instance_id`、请求关联 `rid`、
   已核验 `binding`、一次性 `auth_token`）。发送端校验实例/关联/会话/位置/动作并在本地长度
   限制内编码 `deliver` 帧后才标记“正文可能写出”；helper 在同一通道收到 `deliver` 后再次
   复核授权与目标身份，再以 control 角色调用 Hub `/request`。就绪前失败/超时/断线/帧错误为
@@ -356,7 +396,9 @@ hub_draining, identity_invalid, accepted, agent_revoked, request_id_conflict`。
 | 目标会话未注册/替换 | `/request` | `failed, definite=true, target_unavailable` / `target_mismatch` |
 | 目标忙/草稿/提交器不可用 | 插件回执 | `failed, definite=true, busy` / `draft_present` / `composer_unavailable` |
 | 切换/停止中 | `ensure_ready` 或 `/request` | `failed, definite=true, hub_switching` / `hub_draining` |
-| 非 cmux | `/register` | HTTP 403 `not_in_cmux`，插件停止重试 |
+| 非 cmux 且非 SSH TTY（或旧 Hub 不支持 `ssh_tty`） | `/register` 或 `/agents/register` | HTTP 403 `not_in_cmux` / `ssh_tty_unsupported`，插件停止重试 |
+| 普通 SSH TTY 不在前台 / 身份暂时无法核实 | `/request` / 排队后发放前 | 暂停投递，不删除会话记录（`not_foreground` / `identity_unobservable` 明确失败）；恢复后仅同一身份可投 |
+| 普通 SSH TTY 代次/`location_id` 不符 | `/request` | `failed, definite=true, target_mismatch`，绝不投给同 TTY 新实例 |
 | tmux pane/前台进程组/祖先/代次不匹配 | 注册/`/request`/`/poll` | `failed, definite=true`，旧目标不写入；无有效 location 时 403 |
 | 旧 Hub/插件缺少 tmux 能力 | Lua 就绪检查 | `capability_blocked, hub_tmux_unsupported`，提示更新并重启 |
 | SSH 就绪前故障（主机密钥/不可达/乱码/超长帧/断线） | 远端 verify 前 | `failed, definite=true`，零正文写出 |

@@ -1,7 +1,8 @@
 {
   "mcpServers": {
     "nvim": {
-      "command": "nvim-mcp",
+      "type": "stdio",
+      "command": "nvim-pilot",
       "args": ["--connect", "auto"],
       "env": {}
     }

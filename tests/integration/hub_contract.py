@@ -170,7 +170,7 @@ class Agent:
             "--url", hub.url,
             "--protocol", protocol,
             "--bootstrap-token", hub.state["bootstrap_token"],
-            "--template-version", hub.state.get("plugin_template_version", "0.4.1"),
+            "--template-version", hub.state.get("plugin_template_version", "0.5.0"),
             "--sessions-dir", str(hub.sessions_dir),
             "--session-id", session_id,
             "--surface-id", surface_id,
@@ -523,7 +523,7 @@ class HubProc:
                         surface_id: str | None = None,
                         workspace_id: str | None = None,
                         client_version: str | None = None,
-                        extension_version: str = "1.2.0",
+                        extension_version: str = "1.3.0",
                         instance_id: str | None = None,
                         secret: str | None = None,
                         env_extra: dict | None = None) -> "AgentExt":
@@ -803,7 +803,7 @@ class TmuxAgent:
             "--url", hub.url,
             "--protocol", "v2",
             "--bootstrap-token", hub.state["bootstrap_token"],
-            "--template-version", hub.state.get("plugin_template_version", "0.4.1"),
+            "--template-version", hub.state.get("plugin_template_version", "0.5.0"),
             "--sessions-dir", str(hub.sessions_dir),
             "--session-id", session_id,
             "--surface-id", "tmux-dummy-surface",
@@ -1540,8 +1540,8 @@ def test_go_binary_metadata(go_binary: str) -> None:
     assert proc.returncode == 0
     info = json.loads(proc.stdout.strip().splitlines()[-1])
     assert info.get("ok") is True and info.get("backend") == "go" and info.get("protocol") == 2
-    assert info.get("template_version") == "0.4.1", info
-    assert info.get("agent_extension_version") == "1.2.0", info
+    assert info.get("template_version") == "0.5.0", info
+    assert info.get("agent_extension_version") == "1.3.0", info
 
 
 
@@ -1566,7 +1566,7 @@ class TmuxExt:
             "--agent", agent,
             "--session-id", session_id,
             "--instance-id", instance_id,
-            "--extension-version", hub.state.get("agent_extension_version", "1.2.0"),
+            "--extension-version", hub.state.get("agent_extension_version", "1.3.0"),
             "--events", str(self.events_path),
             "--info-file", str(self.info_path),
             "--result-delay-ms", "250",
@@ -1776,7 +1776,7 @@ def test_multi_agent_capabilities_and_isolation(hub: HubProc, go_binary: str) ->
     nonce = secrets.token_hex(16)
     ts = str(now_ms())
     replay_body = {"session_id": "replay-session", "instance_id": "replay-inst",
-                   "client_version": "0.73.1", "extension_version": "1.2.0",
+                   "client_version": "0.73.1", "extension_version": "1.3.0",
                    "protocol_version": "2", "capabilities": {"fill": True}}
     first = pi.signed("/agents/register", replay_body, role="agent", secret=pi_secret,
                       agent="pi", nonce=nonce, ts=ts)
@@ -2106,7 +2106,7 @@ def test_multi_agent_capabilities_and_isolation(hub: HubProc, go_binary: str) ->
     # Old secret no longer accepted by the reloaded hub.
     old_after = pi.signed("/agents/register", {"session_id": "x", "instance_id": "i",
                                                "client_version": "19.7.0",
-                                               "extension_version": "1.2.0",
+                                               "extension_version": "1.3.0",
                                                "protocol_version": "2"},
                           role="agent", secret=omp_secret, agent="omp")
     assert old_after["status"] == 401 and old_after["data"]["error"] == "agent_auth_failed", old_after

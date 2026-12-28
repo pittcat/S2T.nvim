@@ -631,17 +631,34 @@ async function testAgent(agent) {
 }
 
 
+const LOCATION_ENV_KEYS = [
+  "TMUX", "TMUX_PANE",
+  "CMUX_TUI_TERMINAL_ID", "CMUX_SURFACE_ID", "CMUX_WORKSPACE_ID",
+  "SSH_TTY", "SSH_CONNECTION",
+];
+
+function snapshotEnv(keys: string[]): Record<string, string | undefined> {
+  const out: Record<string, string | undefined> = {};
+  for (const k of keys) out[k] = process.env[k];
+  return out;
+}
+
+function restoreEnv(saved: Record<string, string | undefined>): void {
+  for (const k of Object.keys(saved)) {
+    if (saved[k] === undefined) delete process.env[k];
+    else process.env[k] = saved[k];
+  }
+}
+
+function clearLocationEnv(): void {
+  for (const k of LOCATION_ENV_KEYS) delete process.env[k];
+}
+
 async function testTmuxLocationReporting() {
-  const savedTmux = process.env.TMUX;
-  const savedPane = process.env.TMUX_PANE;
-  const savedCmuxSurface = process.env.CMUX_SURFACE_ID;
-  const savedCmuxWs = process.env.CMUX_WORKSPACE_ID;
+  const saved = snapshotEnv(LOCATION_ENV_KEYS);
   try {
     for (const agent of ["pi", "omp"]) {
-      delete process.env.TMUX;
-      delete process.env.TMUX_PANE;
-      delete process.env.CMUX_SURFACE_ID;
-      delete process.env.CMUX_WORKSPACE_ID;
+      clearLocationEnv();
       const h = makeHarness(agent);
       await h.start();
       await waitFor(() => h.hub.registrations.length === 1, 1000, "non-tmux registration");
@@ -663,10 +680,98 @@ async function testTmuxLocationReporting() {
       delete process.env.TMUX_PANE;
     }
   } finally {
-    if (savedTmux === undefined) delete process.env.TMUX; else process.env.TMUX = savedTmux;
-    if (savedPane === undefined) delete process.env.TMUX_PANE; else process.env.TMUX_PANE = savedPane;
-    if (savedCmuxSurface === undefined) delete process.env.CMUX_SURFACE_ID; else process.env.CMUX_SURFACE_ID = savedCmuxSurface;
-    if (savedCmuxWs === undefined) delete process.env.CMUX_WORKSPACE_ID; else process.env.CMUX_WORKSPACE_ID = savedCmuxWs;
+    restoreEnv(saved);
+  }
+}
+
+async function testSshTtyLocationReporting() {
+  const saved = snapshotEnv(LOCATION_ENV_KEYS);
+  try {
+    for (const agent of ["pi", "omp"]) {
+      clearLocationEnv();
+      process.env.SSH_TTY = "/dev/pts/2";
+      process.env.SSH_CONNECTION = "192.0.2.1 40000 192.0.2.2 22";
+      const h = makeHarness(agent);
+      await h.start();
+      await waitFor(() => h.hub.registrations.length === 1, 1000, `${agent} ssh registration`);
+      eq(h.registration().body.location, { type: "ssh_tty", tty: "/dev/pts/2" },
+        `${agent} reports bare ssh_tty location`);
+      eq(h.registration().body.surface_id, "", `${agent} no cmux surface in ssh_tty`);
+      eq(h.registration().body.workspace_id, "", `${agent} no cmux workspace in ssh_tty`);
+      await h.shutdown();
+
+      clearLocationEnv();
+      process.env.SSH_CONNECTION = "192.0.2.1 40000 192.0.2.2 22";
+      const hConn = makeHarness(agent);
+      await hConn.start();
+      await waitFor(() => hConn.hub.registrations.length === 1, 1000, `${agent} ssh_connection-only`);
+      eq(hConn.registration().body.location, { type: "ssh_tty" },
+        `${agent} ssh_connection without SSH_TTY omits tty key`);
+      await hConn.shutdown();
+
+      clearLocationEnv();
+      process.env.TMUX = "/tmp/tmux-1000/default,4321,0";
+      process.env.TMUX_PANE = "%7";
+      process.env.SSH_TTY = "/dev/pts/2";
+      process.env.SSH_CONNECTION = "192.0.2.1 40000 192.0.2.2 22";
+      const hTmux = makeHarness(agent);
+      await hTmux.start();
+      await waitFor(() => hTmux.hub.registrations.length === 1, 1000, `${agent} tmux+ssh`);
+      eq(hTmux.registration().body.location, {
+        type: "tmux", pane_id: "%7", socket: "/tmp/tmux-1000/default", server_pid: 4321,
+      }, `${agent} tmux location wins over ssh_tty`);
+      await hTmux.shutdown();
+
+      for (const cmuxKey of ["CMUX_SURFACE_ID", "CMUX_TUI_TERMINAL_ID", "CMUX_WORKSPACE_ID"]) {
+        clearLocationEnv();
+        process.env[cmuxKey] = "cmux-value-1";
+        process.env.SSH_TTY = "/dev/pts/2";
+        process.env.SSH_CONNECTION = "192.0.2.1 40000 192.0.2.2 22";
+        const hCmux = makeHarness(agent);
+        await hCmux.start();
+        await waitFor(() => hCmux.hub.registrations.length === 1, 1000, `${agent} cmux+ssh ${cmuxKey}`);
+        assert(hCmux.registration().body.location === undefined,
+          `${agent} cmux ${cmuxKey} must not downgrade to ssh_tty`);
+        await hCmux.shutdown();
+      }
+
+      clearLocationEnv();
+      const hLocal = makeHarness(agent);
+      await hLocal.start();
+      await waitFor(() => hLocal.hub.registrations.length === 1, 1000, `${agent} non-ssh`);
+      assert(hLocal.registration().body.location === undefined,
+        `${agent} no ssh env must omit location`);
+      await hLocal.shutdown();
+
+      // Unsupported ssh_tty (403 ssh_tty_unsupported) stops permanently.
+      clearLocationEnv();
+      process.env.SSH_TTY = "/dev/pts/2";
+      const hUnsup = makeHarness(agent);
+      hUnsup.hub.registerStatus = 403;
+      hUnsup.hub.registerError = "ssh_tty_unsupported";
+      await hUnsup.start();
+      await waitFor(() => hUnsup.hub.registrations.length === 1, 1000, `${agent} unsupported reg`);
+      await sleep(80);
+      eq(hUnsup.hub.registrations.length, 1, `${agent} ssh_tty_unsupported stops retrying`);
+      await hUnsup.shutdown();
+
+      // Transient identity errors (not_foreground) back off and retry with same hint.
+      clearLocationEnv();
+      process.env.SSH_TTY = "/dev/pts/2";
+      const hFg = makeHarness(agent);
+      hFg.hub.registerStatus = 403;
+      hFg.hub.registerError = "not_foreground";
+      await hFg.start();
+      await waitFor(() => hFg.hub.registrations.length >= 2, 1500, `${agent} not_foreground retry`);
+      hFg.hub.registerStatus = 200;
+      hFg.hub.registerError = null;
+      await waitFor(() => hFg.hub.polls.length >= 1, 1500, `${agent} recovers after foreground`);
+      eq(hFg.registration().body.location, { type: "ssh_tty", tty: "/dev/pts/2" },
+        `${agent} retry keeps ssh_tty hint`);
+      await hFg.shutdown();
+    }
+  } finally {
+    restoreEnv(saved);
   }
 }
 
@@ -703,6 +808,8 @@ async function main() {
   console.log("PASS agent extension: omp");
   await testTmuxLocationReporting();
   console.log("PASS agent extension: tmux location");
+  await testSshTtyLocationReporting();
+  console.log("PASS agent extension: ssh_tty location");
   await testRenderedTemplates();
   console.log("PASS agent extension: rendered templates");
   console.log("PASS agent extensions integration suite");

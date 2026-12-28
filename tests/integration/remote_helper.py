@@ -8,15 +8,22 @@ autostart). Real cross-host OpenSSH acceptance is performed separately.
 """
 from __future__ import annotations
 
+import copy
+import hashlib
+import hmac
+import http.server
 import json
 import os
 import secrets
 import select
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import urllib.parse
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -124,7 +131,18 @@ def test_protocol_edges(tmp: Path) -> None:
     data = json.loads(diag.stdout)
     assert data["ok"] is True
     assert data["installed"]["hub_state"] is False
+    assert data["helper_version"] == "1.1.0"
+    assert data["helper_capabilities"] == ["ssh_tty_v1", "read_only_status_v1"]
     assert not (empty_home / ".local" / "share" / "nvim" / "s2t" / "claude-receiver.json").exists()
+    # Version CLI advertises helper capabilities/version without dropping old keys.
+    ver = subprocess.run([sys.executable, str(HELPER), "version"], env=env,
+                         capture_output=True, text=True, timeout=5)
+    assert ver.returncode == 0
+    vdata = json.loads(ver.stdout)
+    assert vdata["ok"] is True and vdata["protocol"] == 1 and vdata["service"] == "s2t-remote-helper"
+    assert vdata["helper_version"] == "1.1.0"
+    assert "ssh_tty_v1" in vdata["capabilities"] and "read_only_status_v1" in vdata["capabilities"]
+    assert vdata["helper_capabilities"] == ["ssh_tty_v1", "read_only_status_v1"]
 
 
 def test_real_helper_flow(tmp: Path) -> None:
@@ -200,7 +218,7 @@ def test_real_helper_flow(tmp: Path) -> None:
         fakehub = SimpleNamespace(
             tmp=tmp, url=state.get("url") or f"http://127.0.0.1:{port}",
             state={"bootstrap_token": state["bootstrap_token"],
-                   "plugin_template_version": state.get("plugin_template_version", "0.4.1")},
+                   "plugin_template_version": state.get("plugin_template_version", "0.5.0")},
             sessions_dir=sessions_dir,
         )
         agent = hc.TmuxAgent(fakehub, "remote-helper-session")
@@ -338,7 +356,7 @@ def _fake_go_script(template: str, extension: str, bad_template: str | None = No
 import json, os, secrets, sys, tempfile
 args = sys.argv[1:]
 if args and args[0] == "version":
-    print(json.dumps({{"ok": True, "backend": "go", "protocol": 2, "version": "2.1.0",
+    print(json.dumps({{"ok": True, "backend": "go", "protocol": 2, "version": "2.2.0",
                        "template_version": "{shown_template}", "agent_extension_version": "{extension}"}}))
     raise SystemExit(0)
 if not args or args[0] != "setup-agent":
@@ -399,6 +417,9 @@ def _lifecycle_env(home: Path, fake_claude: Path) -> dict:
                 "S2T_REMOTE_TMUX_SOCKET", "CLAUDE_CONFIG_DIR"):
         env.pop(key, None)
     env["S2T_CLAUDE_CLI"] = str(fake_claude)
+    tools_bin = fake_claude.parent / "fake-tools-bin"
+    if tools_bin.is_dir():
+        env["PATH"] = str(tools_bin) + os.pathsep + (env.get("PATH") or "")
     return env
 
 
@@ -463,6 +484,12 @@ def test_lifecycle(tmp: Path) -> None:
     fake_claude = tmp / "fake-claude"
     shutil.copyfile(ROOT / "tests" / "fixtures" / "fake_claude_cli.py", fake_claude)
     os.chmod(fake_claude, 0o700)
+    tools_bin = tmp / "fake-tools-bin"
+    tools_bin.mkdir(mode=0o700)
+    for tool_name in ("pi", "omp"):
+        script = tools_bin / tool_name
+        script.write_text('#!/bin/sh\necho "1.4.2"\n', encoding="utf-8")
+        os.chmod(script, 0o700)
     good_go = tmp / "fake-go-good"
     good_go.write_text(_fake_go_script(template, extension), encoding="utf-8")
     os.chmod(good_go, 0o700)
@@ -470,7 +497,12 @@ def test_lifecycle(tmp: Path) -> None:
     manifest = json.loads((pkg / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["template_version"] == template and manifest["extension_version"] == extension
     assert "scripts/s2t-remote.py" in manifest["files"]
+    assert "scripts/install-receiver-plugins.py" in manifest["files"]
     assert "lua/s2t/output/claude_plugin/hooks/receiver.js" in manifest["files"]
+    for ext_rel in ("receiver/extensions/shared.ts", "receiver/extensions/pi.ts",
+                    "receiver/extensions/omp.ts"):
+        assert ext_rel in manifest["files"], f"missing extension source {ext_rel}"
+        assert (pkg / ext_rel).is_file(), ext_rel
     home = tmp / "life-home"
     home.mkdir(mode=0o700)
     data = home / ".local" / "share" / "nvim" / "s2t"
@@ -497,6 +529,15 @@ def test_lifecycle(tmp: Path) -> None:
     assert state1.get("control_token") and state1.get("bootstrap_token")
     claude_plugins = json.loads((home / ".claude" / "plugins" / "fake-claude-state.json").read_text(encoding="utf-8"))
     assert claude_plugins.get("install_path") and Path(claude_plugins["install_path"]).is_dir()
+    for agent in ("pi", "omp"):
+        marker_file = home / f".{agent}" / "agent" / "extensions" / "s2t-receiver" / ".s2t-install.json"
+        assert marker_file.is_file(), f"{agent} extension marker missing"
+        m = json.loads(marker_file.read_text(encoding="utf-8"))
+        assert m.get("owned_by") == "s2t-nvim" and m.get("agent") == agent, m
+        assert m.get("template_version") == extension, m
+        secret_val = (state1.get("agent_secrets") or {}).get(agent)
+        assert isinstance(secret_val, str) and secret_val, f"{agent} secret not generated"
+        assert secret_val not in marker_file.read_text(encoding="utf-8"), "secret leaked into marker"
     snap_after_install = _tree_snapshot(home)
     doc1 = _run_lifecycle(home, fake_claude, "doctor", rid="doc-1")
     assert doc1["ok"] is True and doc1["installed"]["installed"] is True, doc1
@@ -504,9 +545,27 @@ def test_lifecycle(tmp: Path) -> None:
     assert inst_view["files_private"] is True and inst_view["helper_present"] is True
     assert inst_view["hub_binary_present"] is True and inst_view["hub_state_present"] is True
     assert inst_view["claude_plugin"] is True, inst_view
+    assert inst_view["pi_extension"] is True and inst_view["omp_extension"] is True, inst_view
     assert doc1["restart_required"] is False, doc1
     assert _tree_snapshot(home) == snap_after_install, "doctor must be read-only after install"
-    state1["agent_secrets"] = {**(state1.get("agent_secrets") or {}), "pi": "PRESERVE-PI-SECRET"}
+    # Helper diagnose (stdio op) reports extension markers read-only without secrets.
+    home_data = home / ".local" / "share" / "nvim" / "s2t"
+    diag_env = _lifecycle_env(home, fake_claude)
+    diag_env["S2T_REMOTE_DATA_DIR"] = str(home_data)
+    diag_proc = subprocess.run([sys.executable, str(HELPER), "diagnose"], env=diag_env,
+                              capture_output=True, text=True, timeout=10)
+    assert diag_proc.returncode == 0 and state1["control_token"] not in diag_proc.stdout
+    diag_json = json.loads(diag_proc.stdout)
+    assert diag_json["helper_version"] == "1.1.0" and "ssh_tty_v1" in diag_json["helper_capabilities"]
+    for agent in ("pi", "omp"):
+        info = diag_json["installed"]["extensions"][agent]
+        assert info["installed"] is True and info["owned_by"] == "s2t-nvim", info
+        assert info["template_version"] == extension, info
+        assert state1["agent_secrets"][agent] not in diag_proc.stdout
+    state1["agent_secrets"] = {
+        **(state1.get("agent_secrets") or {}),
+        "pi": "PRESERVE-PI-SECRET", "omp": "PRESERVE-OMP-SECRET",
+    }
     tmp_state = state_file.with_name(state_file.name + ".tmp")
     tmp_state.write_text(json.dumps(state1, indent=2) + "\n", encoding="utf-8")
     os.chmod(tmp_state, 0o600)
@@ -519,6 +578,7 @@ def test_lifecycle(tmp: Path) -> None:
     assert state2["control_token"] == state1["control_token"]
     assert state2["bootstrap_token"] == state1["bootstrap_token"]
     assert state2["agent_secrets"]["pi"] == "PRESERVE-PI-SECRET"
+    assert state2["agent_secrets"]["omp"] == "PRESERVE-OMP-SECRET"
     assert state2["agent_secrets"] == state1["agent_secrets"]
     marker_digest = json.loads((data / "remote-install" / ".s2t-install.json").read_text(encoding="utf-8"))["package_digest"]
     hub_hash_before = hashlib_hint(data / "bin" / "s2t-receiver-hub")
@@ -587,6 +647,508 @@ def test_lifecycle(tmp: Path) -> None:
     assert un2["ok"] is True and un2["uninstalled"] is False, un2
 
 
+class _FakeHubHTTPServer(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def _start_fake_hub(port: int, model: dict, token: str, instance_id: str):
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.0"
+
+        def log_message(self, *args):
+            pass
+
+        def _json(self, code: int, obj: dict):
+            raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(raw)
+            self.wfile.flush()
+
+        def do_GET(self):
+            parsed = urllib.parse.urlsplit(self.path)
+            if parsed.path != "/health":
+                self._json(404, {"ok": False, "error": "not_found"})
+                return
+            qs = urllib.parse.parse_qs(parsed.query)
+            challenge = (qs.get("challenge") or [""])[0]
+            with model["lock"]:
+                caps = list(model["caps"])
+            proof = hmac.new(token.encode(), ("s2t-health-v2\n" + challenge).encode(),
+                             hashlib.sha256).hexdigest()
+            self._json(200, {
+                "ok": True, "service": "s2t-claude-receiver", "protocol": 2,
+                "version": "2.3.0", "backend": "go", "managed": True,
+                "instance_id": instance_id, "challenge": challenge, "proof": proof,
+                "capabilities": caps,
+            })
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(length) if length else b""
+            path = urllib.parse.urlsplit(self.path).path
+            role = self.headers.get("X-S2T-Role") or ""
+            nonce = self.headers.get("X-S2T-Nonce") or ""
+            ts = self.headers.get("X-S2T-Ts") or ""
+            mac = self.headers.get("X-S2T-Mac") or ""
+            canonical = "\n".join([
+                "s2t-receiver-v2", "POST", path, role, nonce, ts,
+                hashlib.sha256(raw).hexdigest(),
+            ])
+            expected = hmac.new(token.encode(), canonical.encode(), hashlib.sha256).hexdigest()
+            if role != "control" or not hmac.compare_digest(mac, expected):
+                self._json(401, {"ok": False, "error": "unauthorized"})
+                return
+            body = json.loads(raw.decode("utf-8")) if raw else {}
+            if path == "/status":
+                with model["lock"]:
+                    model["status_calls"] += 1
+                    sessions = copy.deepcopy(model["sessions"])
+                    caps = list(model["caps"])
+                self._json(200, {
+                    "ok": True, "service": "s2t-claude-receiver", "protocol": 2,
+                    "version": "2.3.0", "backend": "go", "instance_id": instance_id,
+                    "capabilities": caps, "sessions": sessions,
+                })
+                return
+            if path == "/request":
+                with model["lock"]:
+                    model["requests"].append(copy.deepcopy(body))
+                    mode = model.get("request_mode", "ok")
+                if mode == "drop":
+                    # Close without writing any response: receipt is lost, never retried.
+                    self.close_connection = True
+                    return
+                action = body.get("action")
+                self._json(200, {
+                    "request_id": body.get("request_id"),
+                    "target_version": body.get("target_version"),
+                    "action": action,
+                    "ok": True,
+                    "status": "filled" if action == "fill" else "submitted",
+                    "definite": True, "code": "ok", "message": "ok",
+                })
+                return
+            self._json(404, {"ok": False, "error": "not_found"})
+
+    server = _FakeHubHTTPServer(("127.0.0.1", port), Handler)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    thread.start()
+    server._s2t_thread = thread  # type: ignore[attr-defined]
+    return server
+
+
+def _stop_fake_hub(server) -> None:
+    if server is None:
+        return
+    server.shutdown()
+    server.server_close()
+    thread = getattr(server, "_s2t_thread", None)
+    if thread is not None:
+        thread.join(timeout=3)
+
+
+def _port_closed(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(0.3)
+        return s.connect_ex(("127.0.0.1", port)) != 0
+
+
+def _run_one_shot(env: dict, frame: dict, timeout: float = 8.0) -> tuple[dict, bytes]:
+    proc = spawn_helper(env)
+    try:
+        send_frame(proc, frame)
+        reply, raw = read_json_line(proc, timeout=timeout)
+        assert reply is not None, f"helper closed without replying to {frame.get('op')}"
+        rc = proc.wait(timeout=5)
+        err = proc.stderr.read() if proc.stderr else b""
+        assert rc == 0, (rc, err, reply)
+        assert reply.get("helper_capabilities") == ["ssh_tty_v1", "read_only_status_v1"], reply
+        return reply, raw
+    finally:
+        stop_proc(proc)
+
+
+def test_ssh_tty_helper_flow(tmp: Path) -> None:
+    home = tmp / "tty-home"
+    home.mkdir(mode=0o700)
+    data = home / ".local" / "share" / "nvim" / "s2t"
+    data.mkdir(parents=True, mode=0o700)
+    tmux_log = tmp / "fake-tmux.log"
+    fake_tmux = tmp / "fake-tmux"
+    fake_tmux.write_text(
+        '#!/bin/sh\nprintf "%s\\n" "$*" >> "' + str(tmux_log) + '"\nexit 1\n',
+        encoding="utf-8",
+    )
+    os.chmod(fake_tmux, 0o700)
+    port = hc.free_port()
+    state = {
+        "protocol": 2, "port": port, "url": f"http://127.0.0.1:{port}",
+        "bootstrap_token": secrets.token_hex(16), "control_token": secrets.token_hex(16),
+        "instance_id": secrets.token_hex(8),
+        "agent_secrets": {"pi": "TTY-PI-SECRET", "omp": "TTY-OMP-SECRET"},
+    }
+    state_file = data / "claude-receiver.json"
+    state_file.write_text(json.dumps(state), encoding="utf-8")
+    os.chmod(state_file, 0o600)
+    env = helper_env(home, home / ".claude" / "sessions", str(fake_tmux))
+    env["S2T_REMOTE_DATA_DIR"] = str(data)
+    env["S2T_REMOTE_TMUX_SOCKET"] = str(tmp / "stale-tmux.sock")
+
+    def tmux_calls() -> int:
+        return len(tmux_log.read_text(encoding="utf-8").splitlines()) if tmux_log.exists() else 0
+
+    s_claude = {
+        "session_id": "aab4fad9-1111-2222-3333-444444444444", "agent": "claude",
+        "generation": 7, "live": True, "foreground": True,
+        "actions": ["fill", "submit"], "capability_reason": None,
+        "location": {"type": "ssh_tty", "tty": "/dev/pts/2", "location_id": "a" * 24},
+        "pid": 4321, "cwd": "/srv/work-a", "name": "alpha",
+    }
+    s_pi = {
+        "session_id": "pi000002-aaaa-bbbb-cccc-222222222222", "agent": "pi",
+        "generation": 2, "live": True, "foreground": True,
+        "actions": ["fill", "submit"], "capability_reason": None,
+        "location": {"type": "ssh_tty", "tty": "/dev/pts/3", "location_id": "b" * 24},
+        "pid": 4322, "cwd": "/srv/work-b", "name": "beta",
+    }
+    s_omp = {
+        "session_id": "omp00003-cccc-dddd-eeee-333333333333", "agent": "omp",
+        "generation": 5, "live": True, "foreground": True,
+        "actions": ["fill", "submit"], "capability_reason": None,
+        "location": {"type": "ssh_tty", "tty": "/dev/pts/4", "location_id": "c" * 24},
+        "pid": 4323, "cwd": "/srv/work-c", "name": "gamma",
+    }
+    model = {
+        "lock": threading.Lock(), "caps": ["multi_agent_v1", "ssh_tty_v1"],
+        "sessions": [s_claude, s_pi, s_omp], "requests": [],
+        "status_calls": 0, "request_mode": "ok",
+    }
+
+    def make_target(sess: dict) -> dict:
+        return {
+            "session_id": sess["session_id"], "agent": sess["agent"],
+            "generation": sess["generation"], "location": dict(sess["location"]),
+            "source": "ssh",
+        }
+
+    def find_sess(model_session_id: str) -> dict:
+        for row in model["sessions"]:
+            if row["session_id"] == model_session_id:
+                return row
+        raise AssertionError("session row missing")
+
+    def assert_no_leak(raw: bytes) -> None:
+        for secret in (state["control_token"], state["bootstrap_token"],
+                       state["agent_secrets"]["pi"], state["agent_secrets"]["omp"]):
+            assert secret.encode() not in raw, "secret leaked in reply"
+
+    t_claude = make_target(s_claude)
+    # Phase 1: Hub offline -> read-only ops never start Hub, never touch files or tmux.
+    snap_before = _tree_snapshot(data)
+    assert tmux_calls() == 0
+    r_off, _ = _run_one_shot(env, {"op": "status", "rid": "off-1", "protocol": 1, "target": t_claude})
+    assert r_off["ok"] is True and r_off["hub_online"] is False and r_off["status"] == "offline", r_off
+    assert "hub" not in r_off and r_off["instance_id"] == state["instance_id"], r_off
+    assert r_off["reason"] == "hub_unavailable" and r_off["hub_capabilities"] == []
+    assert r_off["next_step"] and "不会自动启动" in r_off["next_step"], r_off
+    r_off_all, _ = _run_one_shot(env, {"op": "status", "rid": "off-2", "protocol": 1})
+    assert r_off_all["ok"] is True and r_off_all["hub_online"] is False and "hub" not in r_off_all, r_off_all
+    assert r_off_all["candidates"] == []
+    r_ver_off, _ = _run_one_shot(env, {"op": "verify", "rid": "v-off", "protocol": 1, "target": t_claude})
+    assert r_ver_off["ok"] is True and r_ver_off["ready"] is False and r_ver_off["status"] == "offline", r_ver_off
+    assert r_ver_off["reason"] == "hub_unavailable", r_ver_off
+    r_prev_off, _ = _run_one_shot(env, {"op": "preview", "rid": "p-off", "protocol": 1, "target": t_claude})
+    assert r_prev_off["ok"] is True and r_prev_off["ready"] is False, r_prev_off
+    assert r_prev_off["reason"] == "hub_unavailable", r_prev_off
+    assert _port_closed(port), "read-only op auto-started Hub while offline"
+    assert _tree_snapshot(data) == snap_before, "read-only ops modified remote data dir"
+    assert tmux_calls() == 0, "ssh_tty status/verify/preview invoked tmux"
+
+    server = _start_fake_hub(port, model, state["control_token"], state["instance_id"])
+    try:
+        # list discovery: fake tmux fails, ssh_tty candidates still returned non-fatally.
+        r_list, raw_list = _run_one_shot(env, {"op": "list", "rid": "l1", "protocol": 1})
+        assert r_list["ok"] is True and r_list.get("partial") is True and r_list.get("tmux_error"), r_list
+        assert "provider_error" not in r_list, r_list
+        assert r_list.get("topology") is None, r_list
+        cands = r_list["candidates"]
+        assert len(cands) == 3, cands
+        assert_no_leak(raw_list)
+        by_agent = {c["agent"]: c for c in cands}
+        assert set(by_agent) == {"claude", "pi", "omp"}, by_agent.keys()
+        for agent, label_a, tty_s, sess in (
+                ("claude", "Claude", "pts/2", s_claude),
+                ("pi", "Pi", "pts/3", s_pi),
+                ("omp", "OMP", "pts/4", s_omp)):
+            c = by_agent[agent]
+            assert c["source"] == "ssh", c
+            assert "pane_id" not in c and "visible" not in c, c
+            assert c["metadata_only"] is True and c["screen_preview"] is False, c
+            assert c["location"] == sess["location"], c["location"]
+            assert c["terminal"] == {"kind": "ssh_tty", "tty": sess["location"]["tty"]}, c
+            assert c["short_id"] == tty_s and c["tty"] == sess["location"]["tty"], c
+            parts = c["label"].split(" · ")
+            assert len(parts) == 5 and parts[1:] == ["SSH", tty_s, label_a, sess["session_id"][:8]], c["label"]
+            assert parts[0], c["label"]
+            assert isinstance(c["actions"], dict) and c["actions"] == {"fill": True, "submit": True}, c
+            assert c["receiver_status"] == "connected" and c["receiver_ready"] is True, c
+
+        # status without target covers ssh_tty sessions with tmux partial error and one /status fetch.
+        sc_before = model["status_calls"]
+        r_st_all, _ = _run_one_shot(env, {"op": "status", "rid": "st-all", "protocol": 1})
+        assert model["status_calls"] - sc_before == 1, "status op must fetch Hub /status once"
+        assert r_st_all["hub_online"] is True and r_st_all["partial"] is True and r_st_all.get("tmux_error"), r_st_all
+        assert "provider_error" not in r_st_all and len(r_st_all["candidates"]) == 3, r_st_all
+        assert r_st_all["hub"]["version"] == "2.3.0" and r_st_all["hub"]["backend"] == "go", r_st_all
+        assert "port" not in r_st_all["hub"], r_st_all["hub"]
+
+        # status with ssh_tty target: ok + binding, never touches tmux, one /status fetch.
+        tmux_before = tmux_calls()
+        sc_before = model["status_calls"]
+        r_st, raw_st = _run_one_shot(env, {"op": "status", "rid": "st-ok", "protocol": 1, "target": t_claude})
+        assert model["status_calls"] - sc_before == 1, model["status_calls"]
+        assert tmux_calls() == tmux_before, "status on ssh_tty target called tmux"
+        assert r_st["ready"] is True and r_st["status"] == "ok" and r_st["hub_online"] is True, r_st
+        assert r_st["actions"] == {"fill": True, "submit": True} and isinstance(r_st["actions"], dict), r_st
+        assert "port" not in r_st["hub"] and r_st["instance_id"] == state["instance_id"], r_st
+        b = r_st["binding"]
+        assert b["session_id"] == s_claude["session_id"] and b["generation"] == 7, b
+        assert b["location"] == s_claude["location"] and "pane_id" not in b["location"], b
+        assert "pane_id" not in b and "visible" not in b and "session_name" not in b, b
+        assert b["metadata_only"] is True and b["screen_preview"] is False, b
+        assert b["terminal"] == {"kind": "ssh_tty", "tty": "/dev/pts/2"} and b["tty"] == "/dev/pts/2", b
+        assert isinstance(b["actions"], dict) and b["actions"]["fill"] is True, b
+        assert_no_leak(raw_st)
+
+        # Invalid target for status: clean ok=True ready=False status="invalid_target".
+        r_inv, _ = _run_one_shot(env, {
+            "op": "status", "rid": "st-inv", "protocol": 1,
+            "target": {"session_id": "x", "location": {"type": "unknown"}},
+        })
+        assert r_inv["ok"] is True and r_inv["ready"] is False and r_inv["status"] == "invalid_target", r_inv
+
+        # R5 distinctions: unregistered, identity_stale variants, capability_blocked, backgrounded.
+        t_unreg = make_target({**s_claude, "session_id": "never-seen", "location": {
+            "type": "ssh_tty", "tty": "/dev/pts/9", "location_id": "d" * 24}})
+        r_un, _ = _run_one_shot(env, {"op": "status", "rid": "st-un", "protocol": 1, "target": t_unreg})
+        assert r_un["status"] == "unregistered" and r_un["reason"] == "session_not_registered", r_un
+        assert not r_un.get("binding") and r_un["ready"] is False, r_un
+
+        t_gen_bad = {**t_claude, "generation": 999}
+        r_gb, _ = _run_one_shot(env, {"op": "status", "rid": "st-gb", "protocol": 1, "target": t_gen_bad})
+        assert r_gb["status"] == "identity_stale" and r_gb["reason"] == "generation_changed", r_gb
+        assert not r_gb.get("binding"), r_gb
+
+        t_gen_missing = {k: v for k, v in t_claude.items() if k != "generation"}
+        r_gm, _ = _run_one_shot(env, {"op": "status", "rid": "st-gm", "protocol": 1, "target": t_gen_missing})
+        assert r_gm["status"] == "identity_stale" and r_gm["reason"] == "generation_missing", r_gm
+
+        # Location replaced on same tty by different location_id: never adopt replacement.
+        orig_loc_id = s_claude["location"]["location_id"]
+        s_claude["location"]["location_id"] = "e" * 24
+        s_claude["session_id"] = "replacement-session-id"
+        try:
+            r_rep, _ = _run_one_shot(env, {"op": "status", "rid": "st-rep", "protocol": 1, "target": t_claude})
+            assert r_rep["status"] == "identity_stale" and r_rep["reason"] in ("location_replaced", "session_replaced"), r_rep
+            assert not r_rep.get("binding"), r_rep
+        finally:
+            s_claude["location"]["location_id"] = orig_loc_id
+            s_claude["session_id"] = "aab4fad9-1111-2222-3333-444444444444"
+
+        model["caps"] = ["multi_agent_v1"]
+        try:
+            r_cb, _ = _run_one_shot(env, {"op": "status", "rid": "st-cb", "protocol": 1, "target": t_claude})
+            assert r_cb["status"] == "capability_blocked" and r_cb["reason"] == "hub_ssh_tty_unsupported", r_cb
+            assert r_cb["actions"] == {"fill": False, "submit": False}, r_cb
+        finally:
+            model["caps"] = ["multi_agent_v1", "ssh_tty_v1"]
+
+        s_claude["capability_reason"] = "protocol_version_unverified"
+        try:
+            r_cr, _ = _run_one_shot(env, {"op": "status", "rid": "st-cr", "protocol": 1, "target": t_claude})
+            assert r_cr["status"] == "capability_blocked" and r_cr["reason"] == "protocol_version_unverified", r_cr
+        finally:
+            s_claude["capability_reason"] = None
+
+        s_claude["foreground"] = False
+        try:
+            r_bg, _ = _run_one_shot(env, {"op": "status", "rid": "st-bg", "protocol": 1, "target": t_claude})
+            assert r_bg["status"] == "backgrounded" and r_bg["reason"] == "not_foreground", r_bg
+            assert r_bg["ready"] is False and r_bg.get("foreground") is False, r_bg
+            assert r_bg["actions"] == {"fill": True, "submit": True}, r_bg
+            assert not r_bg.get("binding") and r_bg["next_step"], r_bg
+            assert s_claude["live"] is True
+            r_bg_v, _ = _run_one_shot(env, {"op": "verify", "rid": "v-bg", "protocol": 1, "target": t_claude})
+            assert r_bg_v["ready"] is False and r_bg_v["status"] == "backgrounded" and r_bg_v["reason"] == "not_foreground", r_bg_v
+        finally:
+            s_claude["foreground"] = True
+
+        # verify -> deliver for all three agents on a single stdio channel, no tmux.
+        for sess, action in ((s_claude, "fill"), (s_pi, "submit"), (s_omp, "fill")):
+            target = make_target(sess)
+            proc = spawn_helper(env)
+            try:
+                send_frame(proc, {"op": "verify", "rid": f"v-{sess['agent']}", "protocol": 1, "target": target})
+                vr, vraw = read_json_line(proc, timeout=8.0)
+                assert vr and vr.get("ok") is True and vr.get("ready") is True, vr
+                assert vr.get("helper_capabilities") == ["ssh_tty_v1", "read_only_status_v1"], vr
+                assert "ssh_tty_v1" in (vr.get("hub_capabilities") or []), vr
+                assert vr.get("hub", {}).get("version") == "2.3.0" and vr["hub"].get("backend") == "go", vr
+                assert tmux_calls() == tmux_before, "verify ssh_tty called tmux"
+                assert_no_leak(vraw)
+                req_before = len(model["requests"])
+                marker = f"tty-secret-body-{sess['agent']}-{secrets.token_hex(4)}"
+                send_frame(proc, {
+                    "op": "deliver", "rid": vr["rid"], "auth_token": vr["auth_token"],
+                    "request_id": vr["rid"], "target_version": 1, "action": action,
+                    "text": marker, "timeout_ms": 3000,
+                })
+                dr, draw = read_json_line(proc, timeout=8.0)
+                assert dr and dr.get("ok") is True and dr.get("request_id") == vr["rid"], dr
+                rcpt = dr.get("receipt") or {}
+                assert rcpt.get("ok") is True and rcpt.get("request_id") == vr["rid"], rcpt
+                assert rcpt.get("action") == action and rcpt.get("target_version") == 1, rcpt
+                assert marker.encode() not in draw, "prompt text echoed in deliver reply"
+                reqs = model["requests"][req_before:]
+                assert len(reqs) == 1, reqs
+                ht = reqs[0]["target"]
+                assert ht["source"] == "ssh" and ht["session_id"] == sess["session_id"], ht
+                assert ht["generation"] == sess["generation"] and ht["agent"] == sess["agent"], ht
+                assert ht["location"] == sess["location"], ht
+                for bad_key in ("pane_id", "surface_id", "socket"):
+                    assert bad_key not in ht["location"], ht
+                assert tmux_calls() == tmux_before, "deliver ssh_tty called tmux"
+                proc.wait(timeout=3)
+                assert proc.returncode == 0
+            finally:
+                stop_proc(proc)
+
+        # Single-action session: submit rejected before /request with unsupported_action.
+        orig_actions = list(s_claude["actions"])
+        s_claude["actions"] = ["fill"]
+        try:
+            proc = spawn_helper(env)
+            try:
+                send_frame(proc, {"op": "verify", "rid": "v-one", "protocol": 1, "target": t_claude})
+                vr, _ = read_json_line(proc, timeout=8.0)
+                assert vr and vr.get("ready") is True, vr
+                assert vr["binding"]["actions"] == {"fill": True, "submit": False}, vr["binding"]
+                req_before = len(model["requests"])
+                send_frame(proc, {
+                    "op": "deliver", "rid": "v-one", "auth_token": vr["auth_token"],
+                    "request_id": "v-one", "target_version": 1, "action": "submit",
+                    "text": "must not be sent", "timeout_ms": 2000,
+                })
+                dr, _ = read_json_line(proc, timeout=8.0)
+                assert dr and dr.get("ok") is False and dr.get("code") == "unsupported_action", dr
+                assert dr.get("definite") is True, dr
+                assert len(model["requests"]) == req_before, "unsupported submit reached Hub /request"
+                proc.wait(timeout=3)
+                assert proc.returncode == 0
+            finally:
+                stop_proc(proc)
+            # fill still succeeds on that session.
+            proc = spawn_helper(env)
+            try:
+                send_frame(proc, {"op": "verify", "rid": "v-fill", "protocol": 1, "target": t_claude})
+                vr, _ = read_json_line(proc, timeout=8.0)
+                assert vr and vr.get("ready") is True
+                req_before = len(model["requests"])
+                send_frame(proc, {
+                    "op": "deliver", "rid": "v-fill", "auth_token": vr["auth_token"],
+                    "request_id": "v-fill", "target_version": 1, "action": "fill",
+                    "text": "allowed fill", "timeout_ms": 2000,
+                })
+                dr, _ = read_json_line(proc, timeout=8.0)
+                assert dr and dr.get("ok") is True and dr["receipt"]["ok"] is True, dr
+                assert len(model["requests"]) == req_before + 1
+                proc.wait(timeout=3)
+            finally:
+                stop_proc(proc)
+        finally:
+            s_claude["actions"] = orig_actions
+
+        # Disconnect/replacement between verify and deliver: pre-body reject, zero /request.
+        orig_gen = s_claude["generation"]
+        orig_lid = s_claude["location"]["location_id"]
+        proc = spawn_helper(env)
+        try:
+            send_frame(proc, {"op": "verify", "rid": "v-race", "protocol": 1, "target": t_claude})
+            vr, _ = read_json_line(proc, timeout=8.0)
+            assert vr and vr.get("ready") is True
+            s_claude["generation"] = orig_gen + 1
+            s_claude["location"]["location_id"] = "9" * 24
+            req_before = len(model["requests"])
+            send_frame(proc, {
+                "op": "deliver", "rid": "v-race", "auth_token": vr["auth_token"],
+                "request_id": "v-race", "target_version": 1, "action": "fill",
+                "text": "stale binding body", "timeout_ms": 2000,
+            })
+            dr, _ = read_json_line(proc, timeout=8.0)
+            assert dr and dr.get("ok") is False and dr.get("definite") is True, dr
+            assert dr.get("code") in ("generation_changed", "location_replaced", "session_replaced",
+                                      "target_changed", "not_verified", "identity_stale"), dr
+            assert len(model["requests"]) == req_before, "stale deliver reached Hub /request"
+            proc.wait(timeout=3)
+            assert proc.returncode == 0
+        finally:
+            s_claude["generation"] = orig_gen
+            s_claude["location"]["location_id"] = orig_lid
+            stop_proc(proc)
+
+        # preview on ssh_tty: metadata_only, no visible=False, no flash, no tmux.
+        r_prev, _ = _run_one_shot(env, {
+            "op": "preview", "rid": "p-tty", "protocol": 1, "target": t_claude,
+            "label": "label-x", "flash": True,
+        })
+        assert r_prev["ok"] is True and r_prev["ready"] is True and r_prev["status"] == "ok", r_prev
+        assert r_prev["metadata_only"] is True and r_prev["screen_preview"] is False, r_prev
+        assert r_prev["flashed"] is False and r_prev["flash"] is False and r_prev["label"] == "label-x", r_prev
+        assert "visible" not in r_prev and "background" not in r_prev, r_prev
+        assert r_prev["binding"]["location"] == s_claude["location"] and r_prev["terminal"]["kind"] == "ssh_tty"
+        assert tmux_calls() == tmux_before, "preview ssh_tty called tmux"
+
+        # Unknown receipt: fake Hub drops /request connection -> receipt_lost, no retry.
+        proc = spawn_helper(env)
+        try:
+            send_frame(proc, {"op": "verify", "rid": "v-lost", "protocol": 1, "target": t_claude})
+            vr, _ = read_json_line(proc, timeout=8.0)
+            assert vr and vr.get("ready") is True
+            model["request_mode"] = "drop"
+            req_before = len(model["requests"])
+            send_frame(proc, {
+                "op": "deliver", "rid": "v-lost", "auth_token": vr["auth_token"],
+                "request_id": "v-lost", "target_version": 1, "action": "fill",
+                "text": "lost receipt body", "timeout_ms": 1000,
+            })
+            dr, _ = read_json_line(proc, timeout=10.0)
+            assert dr and dr.get("ok") is True and dr.get("request_id") == "v-lost", dr
+            rcpt = dr.get("receipt") or {}
+            assert rcpt.get("status") == "unknown" and rcpt.get("definite") is False, rcpt
+            assert rcpt.get("code") == "receipt_lost" and rcpt.get("request_id") == "v-lost", rcpt
+            assert len(model["requests"]) == req_before + 1, "receipt_lost retried /request"
+            proc.wait(timeout=3)
+            assert proc.returncode == 0
+        finally:
+            model["request_mode"] = "ok"
+            stop_proc(proc)
+        assert tmux_calls() == tmux_before, "ssh_tty flow invoked tmux outside list/status-all"
+    finally:
+        _stop_fake_hub(server)
+
+    # After stopping Hub, status/preview must not restart it even when sessions model existed.
+    r_after_stop, _ = _run_one_shot(env, {"op": "status", "rid": "after-stop", "protocol": 1, "target": t_claude})
+    assert r_after_stop["hub_online"] is False and r_after_stop["status"] == "offline" and "hub" not in r_after_stop
+    r_after_prev, _ = _run_one_shot(env, {"op": "preview", "rid": "after-prev", "protocol": 1, "target": t_claude})
+    assert r_after_prev["ready"] is False
+    assert _port_closed(port), "helper restarted Hub after it was stopped"
+
+
 def main() -> int:
     tmp = Path(tempfile.mkdtemp(prefix="s2t-remote-helper-test-"))
     try:
@@ -594,6 +1156,8 @@ def main() -> int:
         print("PASS remote helper: protocol_edges")
         test_real_helper_flow(tmp)
         print("PASS remote helper: real_helper_flow")
+        test_ssh_tty_helper_flow(tmp)
+        print("PASS remote helper: ssh_tty_helper_flow")
         life_tmp = tmp / "lifecycle"
         life_tmp.mkdir(mode=0o700)
         test_lifecycle(life_tmp)

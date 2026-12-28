@@ -51,14 +51,22 @@ COMMANDS                                                     *s2t-commands*
 :S2TConfig            Open credentials.json for editing.
 
                                                         *:S2TTarget*
-:S2TTarget            Bind a Claude Code/Pi/OMP cmux target for the current tabpage (Codex support dropped).
-                      Requires output.cmux.enabled = true. Shows workspace,
-                      terminal name and short id; hidden targets are marked.
-                      Each tabpage has an independent binding.
+:S2TTarget            Bind a Claude Code/Pi/OMP target for the current tabpage (Codex support
+                      dropped). Supports cmux (output.cmux.enabled), local tmux and
+                      configured SSH hosts (output.tmux.enabled + output.tmux.hosts).
+                      SSH hosts list both tmux panes and plain interactive SSH Agents
+                      (`source = "ssh"`, `location.type = "ssh_tty"`, shown as
+                      `host · SSH · pts/N · Agent · session-short`). Each tabpage has
+                      an independent binding; TTY targets never fake pane IDs.
 
                                                         *:S2TTargetInfo*
 :S2TTargetInfo        Refresh and show the current tabpage target, visibility and
                       hidden/invalid reason. Never changes focus or workspace.
+                      For SSH targets it queries the remote Hub via the remote helper's
+                      read-only `status` op (never starts Hub, never uses local Hub
+                      sessions or local port), distinguishing ok, offline, unregistered,
+                      identity_stale, backgrounded and capability_blocked. Plain SSH
+                      `ssh_tty` targets report metadata-only preview (no screen capture).
 
                                                         *:S2TTargetClear*
 :S2TTargetClear       Clear the current tabpage cmux target binding and revoke

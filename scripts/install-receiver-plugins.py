@@ -29,7 +29,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 HUB_SCRIPT = ROOT / "lua" / "s2t" / "output" / "claude_receiver_hub.py"
 EXT_SOURCE_DIR = ROOT / "receiver" / "extensions"
-EXTENSION_VERSION = "1.2.0"
+EXTENSION_VERSION = "1.3.0"
 PROTOCOL_VERSION = 2
 
 AGENT_SPECS = {
@@ -726,7 +726,17 @@ def select_agents(ctx: dict, args: argparse.Namespace, report: dict) -> list[str
             if agent not in ("claude", "pi", "omp"):
                 raise DeployError("invalid_agent", agent)
         return selected
-    selected = ["claude"]
+    selected: list[str] = []
+    claude_cli = ctx["claude_cli"]
+    if not cli_available(claude_cli):
+        fallback = Path.home() / ".local" / "bin" / "claude"
+        if cli_available(str(fallback)):
+            ctx["claude_cli"] = str(fallback)
+            claude_cli = ctx["claude_cli"]
+    if cli_available(claude_cli):
+        selected.append("claude")
+    else:
+        report.setdefault("skipped", {})["claude"] = {"reason": "cli_missing", "cli": claude_cli}
     for agent in ("pi", "omp"):
         settings = resolve_agent_settings(agent, args, ctx["ext_cfg"])
         ctx["agent_settings"][agent] = settings
