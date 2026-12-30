@@ -677,9 +677,19 @@ local function test_context_and_fixtures()
   vim.api.nvim_buf_set_lines(doc_buf, 0, -1, false, { "EventLoop（事件循环） and EventLoop and EventLoop" })
   support.configure({ agent = { context = { model_context = false, kinds = { "document" } } } })
   local r_ctx_doc = run_agent_once("CTXDOC document terms", { agent_window_key = "ctx-5", agent_bufnr = doc_buf })
-  vim.api.nvim_buf_delete(doc_buf, { force = true })
   support.truthy(r_ctx_doc.ok and contains_str(r_ctx_doc.result.output_text, "cand=EventLoop"),
     "document context terms served from buffer")
+  local r_doc_snapshot = run_agent_once("Cmax Tmax", {
+    agent_window_key = "ctx-5-snapshot",
+    agent_bufnr = doc_buf,
+    agent_memory = { mode = "active" },
+  })
+  support.truthy(r_doc_snapshot.ok, "document snapshot polish ok")
+  local doc_start_events = start_events()
+  local doc_start = doc_start_events[#doc_start_events].obj.msg
+  support.eq(doc_start.memory.document_terms[1].target, "EventLoop", "document terms included in agent memory snapshot")
+  support.eq(doc_start.memory.session_terms, nil, "document-only request excludes session terms")
+  vim.api.nvim_buf_delete(doc_buf, { force = true })
 
   local resp_events = context_response_events()
   support.truthy(#resp_events >= 4, "fake CLI logged context_response frames")
@@ -747,6 +757,8 @@ local function test_context_and_fixtures()
   local snap = {
     mode = "active",
     project_id = "prj-anon-0123456789abcdef",
+    document_terms = { { target = "cmux" }, { target = "tmux", alias = "Tmax" } },
+    session_terms = { { source = "Cmax", target = "cmux", age_seconds = 5 } },
     suggestions = { { source = "第二种", target = "事件回调", start = 6, ["end"] = 15, origin_kind = "session" } },
   }
   -- Use text where byte range 6..15 holds "第二种" (prefix "刚才" = 6 bytes).
@@ -762,6 +774,8 @@ local function test_context_and_fixtures()
   support.eq(type(built_start.grants.model_context), type(start_fx.grants.model_context), "model_context boolean type")
   support.eq(type(built_start.grants.memory_terms_model), "boolean", "memory_terms_model boolean")
   support.eq(type(built_start.grants.search), "boolean", "search boolean")
+  support.eq(built_start.memory.document_terms[2].alias, "Tmax", "document alias preserved in snapshot")
+  support.eq(built_start.memory.session_terms[1].source, "Cmax", "session term preserved in snapshot")
   local raw_line = fx_ev[1].raw
   support.truthy(not contains_str(raw_line, '"applied":{}'), "empty applied never encoded as JSON object {}")
   support.truthy(not contains_str(raw_line, '"suggestions":{}'), "empty suggestions never encoded as JSON object {}")

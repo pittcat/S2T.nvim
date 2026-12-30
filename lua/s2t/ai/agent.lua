@@ -390,6 +390,43 @@ local function sanitize_snapshot(snapshot, text)
   if type(snapshot.project_id) == "string" and snapshot.project_id ~= "" and #snapshot.project_id <= 128 then
     out.project_id = snapshot.project_id
   end
+  local document_terms = {}
+  if type(snapshot.document_terms) == "table" then
+    for _, item in ipairs(snapshot.document_terms) do
+      if #document_terms >= 32 then
+        break
+      end
+      if type(item) == "table" and valid_item_text(item.target) then
+        local copy = { target = item.target }
+        if item.alias ~= nil and valid_item_text(item.alias) then
+          copy.alias = item.alias
+        end
+        table.insert(document_terms, copy)
+      end
+    end
+  end
+  if #document_terms > 0 then
+    out.document_terms = document_terms
+  end
+  local session_terms = {}
+  if type(snapshot.session_terms) == "table" then
+    for _, item in ipairs(snapshot.session_terms) do
+      if #session_terms >= 64 then
+        break
+      end
+      if type(item) == "table" and valid_item_text(item.source) and valid_item_text(item.target)
+        and type(item.age_seconds) == "number" and item.age_seconds >= 0 then
+        table.insert(session_terms, {
+          source = item.source,
+          target = item.target,
+          age_seconds = item.age_seconds,
+        })
+      end
+    end
+  end
+  if #session_terms > 0 then
+    out.session_terms = session_terms
+  end
   local applied = {}
   if type(snapshot.applied) == "table" then
     for _, item in ipairs(snapshot.applied) do
@@ -478,7 +515,26 @@ local function build_start_message(task)
     start_msg.capabilities = { context = vim.deepcopy(task.allowed_kinds) }
     start_msg.grants.allowed_context_kinds = vim.deepcopy(task.allowed_kinds)
   end
-  local memory = sanitize_snapshot(task.memory_snapshot, task.text)
+  local snapshot = task.memory_snapshot
+  if type(snapshot) == "table" and (kind_allowed(task, "document") or kind_allowed(task, "session")) then
+    snapshot = vim.deepcopy(snapshot)
+    local ok_ctx, context_mod = pcall(require, "s2t.memory.context")
+    if ok_ctx then
+      if kind_allowed(task, "document") and task.bufnr and vim.api.nvim_buf_is_valid(task.bufnr) then
+        local ok_terms, terms = pcall(context_mod.document_terms, task.bufnr)
+        if ok_terms then
+          snapshot.document_terms = terms
+        end
+      end
+      if kind_allowed(task, "session") then
+        local ok_terms, terms = pcall(context_mod.session_terms)
+        if ok_terms then
+          snapshot.session_terms = terms
+        end
+      end
+    end
+  end
+  local memory = sanitize_snapshot(snapshot, task.text)
   if memory then
     start_msg.memory = memory
   end
