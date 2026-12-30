@@ -142,6 +142,14 @@ S2T.nvim is a Neovim plugin for speech-to-text transcription and text polishing.
     model = "deepseek-v4-pro",
     temperature = 0.7,
   },
+  ai = { provider = nil },   -- nil -> deepseek 默认；"agent" 选择 s2t-agent CLI
+  agent = {
+    enabled = false,         -- 可选 s2t-agent JSONL provider（`s2t-agent run`）
+    bin = "s2t-agent",
+    model = nil,             -- 不使用 deepseek.model；nil -> S2T_AGENT_MODEL -> deepseek-flash
+    timeout_ms = 10000, max_parallel = 2, queue_limit = 4,
+    search = false,          -- context.model_context/memory_terms_model/kinds 默认全关
+  },
   output = {
     insert = true,           -- Insert at cursor
     replace_selection = false, -- Replace visual selection
@@ -244,7 +252,7 @@ See `lua/s2t/health.lua` for `:checkhealth s2t` implementation. Checks:
 
 ### Polishing Workflow
 1. `:S2TPolish` → detect source (visual selection / current line / last transcription, in that order)
-2. Task is fixed to `vibe coding`; provider is chosen interactively (`ai/provider.lua`, DeepSeek)
+2. Task is fixed to `vibe coding`; provider is chosen via `ai/provider.lua` (DeepSeek default, or optional `agent` provider from `s2t-agent` when enabled and selected via `ai.provider` / `set_default_provider`)
 3. Call DeepSeek API with retry strategy
 4. Show confirm/compare window (original vs result)
 5. User accepts → apply to buffer / confirmation target, save to history

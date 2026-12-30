@@ -225,6 +225,68 @@ function M.validate_config(cfg)
     end
   end
 
+  if cfg.ai ~= nil then
+    if type(cfg.ai) ~= "table" then
+      table.insert(errors, "ai must be a table")
+    elseif cfg.ai.provider ~= nil and cfg.ai.provider ~= "deepseek" and cfg.ai.provider ~= "agent" then
+      table.insert(errors, "ai.provider must be 'deepseek', 'agent', or nil")
+    end
+  end
+
+  if cfg.agent ~= nil then
+    if type(cfg.agent) ~= "table" then
+      table.insert(errors, "agent must be a table")
+    else
+      local agent = cfg.agent
+      for _, key in ipairs({ "enabled", "search" }) do
+        if agent[key] ~= nil and type(agent[key]) ~= "boolean" then
+          table.insert(errors, "agent." .. key .. " must be a boolean")
+        end
+      end
+      if agent.bin ~= nil and type(agent.bin) ~= "string" then
+        table.insert(errors, "agent.bin must be a string")
+      end
+      if agent.bun_bin ~= nil and type(agent.bun_bin) ~= "string" then
+        table.insert(errors, "agent.bun_bin must be a string")
+      end
+      if agent.model ~= nil and not is_nonempty_string(agent.model) then
+        table.insert(errors, "agent.model must be a non-empty string or nil")
+      end
+      if agent.base_url ~= nil and not is_nonempty_string(agent.base_url) then
+        table.insert(errors, "agent.base_url must be a non-empty string or nil")
+      end
+      for _, key in ipairs({ "timeout_ms", "max_parallel", "queue_limit" }) do
+        if agent[key] ~= nil and (type(agent[key]) ~= "number" or agent[key] <= 0) then
+          table.insert(errors, "agent." .. key .. " must be a positive number")
+        end
+      end
+      if agent.context ~= nil then
+        if type(agent.context) ~= "table" then
+          table.insert(errors, "agent.context must be a table")
+        else
+          for _, key in ipairs({ "model_context", "memory_terms_model" }) do
+            if agent.context[key] ~= nil and type(agent.context[key]) ~= "boolean" then
+              table.insert(errors, "agent.context." .. key .. " must be a boolean")
+            end
+          end
+          if agent.context.kinds ~= nil then
+            if type(agent.context.kinds) ~= "table" then
+              table.insert(errors, "agent.context.kinds must be a table")
+            else
+              local known = { session = true, document = true, dictionary = true, project = true }
+              for _, kind in ipairs(agent.context.kinds) do
+                if not known[kind] then
+                  table.insert(errors, "agent.context.kinds contains invalid kind: " .. tostring(kind))
+                  break
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
   if cfg.system_notify then
     if cfg.system_notify.backend ~= nil and not is_nonempty_string(cfg.system_notify.backend) then
       table.insert(errors, "system_notify.backend must be a non-empty string")

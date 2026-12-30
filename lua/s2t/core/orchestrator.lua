@@ -232,6 +232,103 @@ local function map_suggestions_to_display(suggestions, applied)
   return out
 end
 
+local function target_change_key(target, origin)
+  if type(target) == "table" then
+    local loc = type(target.location) == "table" and target.location or {}
+    return table.concat({
+      tostring(target.surface_id or ""),
+      tostring(target.source or ""),
+      tostring(loc.type or target.type or ""),
+      tostring(loc.pane_id or target.pane_id or ""),
+      tostring(target.session_id or ""),
+    }, "|")
+  end
+  return string.format("local:%s:%s",
+    tostring(origin and origin.bufnr or 0), tostring(origin and origin.winid or 0))
+end
+
+local function agent_anon_target_id(target, origin)
+  return vim.fn.sha256("s2t-agent-target:" .. target_change_key(target, origin)):sub(1, 16)
+end
+
+local function build_agent_snapshot(ctx, final_text)
+  local mode = memory_config()
+  if mode ~= "observe" and mode ~= "active" then
+    return nil
+  end
+  final_text = type(final_text) == "string" and final_text or ""
+  local out = { mode = mode }
+  local project_id = ctx.project_id or (ctx.memory and ctx.memory.project_id)
+  if type(project_id) == "string" and project_id ~= "" then
+    out.project_id = project_id
+  end
+
+  local applied = {}
+  if ctx.memory then
+    local source = ctx.memory.current_applied
+    if type(source) ~= "table" and type(ctx.memory.pending_applied) == "table" then
+      source = ctx.memory.pending_applied
+    end
+    for _, ref in ipairs(type(source) == "table" and source or {}) do
+      if #applied >= 200 then
+        break
+      end
+      if type(ref) == "table" and type(ref.from) == "string" and type(ref.to) == "string"
+        and type(ref.display_bytes) == "table"
+        and type(ref.display_bytes[1]) == "number" and type(ref.display_bytes[2]) == "number" then
+        local s, e = ref.display_bytes[1], ref.display_bytes[2]
+        if s >= 0 and e > s and e <= #final_text and final_text:sub(s + 1, e) == ref.to then
+          local item = {
+            from = ref.from,
+            to = ref.to,
+            display_bytes = { s, e },
+            export_model = false,
+          }
+          if type(ref.source_bytes) == "table"
+            and type(ref.source_bytes[1]) == "number" and type(ref.source_bytes[2]) == "number" then
+            item.source_bytes = { ref.source_bytes[1], ref.source_bytes[2] }
+          end
+          table.insert(applied, item)
+        end
+      end
+    end
+  end
+
+  local suggestions = {}
+  for _, s in ipairs(type(ctx.suggestions) == "table" and ctx.suggestions or {}) do
+    if #suggestions >= 200 then
+      break
+    end
+    if type(s) == "table" and type(s.source) == "string" and type(s.target) == "string"
+      and type(s.start) == "number" and type(s["end"]) == "number" then
+      local start_pos, end_pos = s.start, s["end"]
+      if start_pos >= 0 and end_pos > start_pos and end_pos <= #final_text
+        and final_text:sub(start_pos + 1, end_pos) == s.source then
+        local item = {
+          source = s.source,
+          target = s.target,
+          start = start_pos,
+          ["end"] = end_pos,
+          export_model = false,
+        }
+        local origin_kind = s.origin_kind or s.kind
+        if type(origin_kind) == "string" then
+          item.origin_kind = origin_kind
+        end
+        table.insert(suggestions, item)
+      end
+    end
+  end
+
+  if #applied > 0 then
+    out.applied = applied
+  end
+  if #suggestions > 0 then
+    out.suggestions = suggestions
+  end
+  return out
+end
+
 local function valid_related_rules(value)
   local out = {}
   if type(value) ~= "table" then
@@ -1751,6 +1848,7 @@ local function do_open_confirm(ctx, text, opts)
         end
       end,
       on_polish = function(final_text)
+        local snapshot = build_agent_snapshot(ctx, final_text)
         debug_log("confirm", "polish", {
           text_len = #final_text,
           origin_tabpage = origin_tab or "nil",
@@ -1766,6 +1864,11 @@ local function do_open_confirm(ctx, text, opts)
           origin = origin,
           source_history_id = ctx.source_history_id,
           memory_session = ctx.memory,
+          pre_polish_text = final_text,
+          agent_snapshot = snapshot,
+          agent_window_key = tostring(ctx),
+          agent_target_id = agent_anon_target_id(ctx.target, origin),
+          agent_entry = "confirm_local",
         })
       end,
       on_cancel = function()
@@ -1820,6 +1923,7 @@ local function do_open_confirm(ctx, text, opts)
       if selected_target then
         ctx.target = vim.deepcopy(selected_target)
       end
+      local snapshot = build_agent_snapshot(ctx, final_text)
       if ctx.memory then
         ctx.memory:on_polish(final_text)
       end
@@ -1829,6 +1933,10 @@ local function do_open_confirm(ctx, text, opts)
         source_history_id = ctx.source_history_id,
         confirm_ctx = ctx,
         pre_polish_text = final_text,
+        agent_snapshot = snapshot,
+        agent_window_key = tostring(ctx),
+        agent_target_id = agent_anon_target_id(ctx.target, origin),
+        agent_entry = "confirm_remote",
       })
     end,
     on_close = function(reason)
@@ -2329,6 +2437,7 @@ function M._polish_vibe(text, target, meta)
 
   local provider_names = {
     deepseek = "DeepSeek",
+    agent = "s2t-agent",
   }
   local provider_name = provider_names[selected_provider] or selected_provider
 
@@ -2352,11 +2461,51 @@ function M._polish_vibe(text, target, meta)
   session.deepseek_cancelled = false
   session.deepseek_origin = meta.origin
 
-  session.deepseek_job = provider.process_text(text, selected_provider, {
-    task = task,
-    on_success = function(result)
+  local finished = false
+  local user_cancelled = false
+  local job_ref = nil
+  local job_ui = session.deepseek_ui
+  local target_key_at_start = polish_ctx and target_change_key(polish_ctx.target, polish_ctx.origin) or nil
+
+  local function close_job_ui()
+    if job_ui then
+      if job_ui.close then
+        pcall(job_ui.close)
+      end
+      if session.deepseek_ui == job_ui then
+        session.deepseek_ui = nil
+      end
+      job_ui = nil
+    end
+  end
+
+  local function clear_job_ref()
+    if session.deepseek_job == job_ref then
       session.deepseek_job = nil
-      close_deepseek_ui(session)
+    end
+  end
+
+  local function notify_job_error(err)
+    if tostring(err) ~= "agent_busy" then
+      require("s2t.ui.notify").error(tostring(err))
+    end
+  end
+
+  local function on_success_cb(result)
+    if finished then
+      return
+    end
+    finished = true
+    clear_job_ref()
+    close_job_ui()
+
+    if selected_provider == "agent" and polish_ctx
+      and target_change_key(polish_ctx.target, polish_ctx.origin) ~= target_key_at_start then
+      log.warn("Orchestrator", "agent target changed during polish; kept original text")
+      require("s2t.ui.notify").warn("Target changed; kept original text")
+      open_confirm_entry(polish_ctx, meta.pre_polish_text or text, { enter = true })
+      return
+    end
 
       log.info("Orchestrator", "ai processing success", {
         provider = selected_provider,
@@ -2513,11 +2662,18 @@ function M._polish_vibe(text, target, meta)
 
         finalize_cancel()
       end)
-    end,
-    on_error = function(err)
-      session.deepseek_job = nil
-      close_deepseek_ui(session)
-      if session.deepseek_cancelled then
+  end
+
+  local function on_error_cb(err)
+    if finished then
+      return
+    end
+    finished = true
+    clear_job_ref()
+    close_job_ui()
+    local was_cancelled = user_cancelled
+      or (session.deepseek_cancelled and session.deepseek_job == nil)
+    if was_cancelled then
         session.deepseek_cancelled = false
         if polish_ctx then
           session.deepseek_origin = nil
@@ -2534,7 +2690,7 @@ function M._polish_vibe(text, target, meta)
       if polish_ctx then
         session.deepseek_origin = nil
         log.error("Orchestrator", "ai processing error", { provider = selected_provider, error = tostring(err) })
-        require("s2t.ui.notify").error(tostring(err))
+        notify_job_error(err)
         open_confirm_entry(polish_ctx, meta.pre_polish_text or text, { enter = true })
         return
       end
@@ -2544,9 +2700,42 @@ function M._polish_vibe(text, target, meta)
       clear_origin(meta.origin)
       session.deepseek_origin = nil
       log.error("Orchestrator", "ai processing error", { provider = selected_provider, error = tostring(err) })
-      require("s2t.ui.notify").error(tostring(err))
+      notify_job_error(err)
+  end
+
+  local ok_call, proc_ret = pcall(provider.process_text, text, selected_provider, {
+    task = task,
+    on_success = function(result)
+      on_success_cb(result)
     end,
+    on_error = function(err)
+      on_error_cb(err)
+    end,
+    agent_window_key = meta.agent_window_key,
+    agent_target_id = meta.agent_target_id,
+    agent_entry = meta.agent_entry or (polish_ctx and "confirm_remote" or "confirm_local"),
+    agent_memory = meta.agent_snapshot,
+    agent_bufnr = (meta.origin and meta.origin.bufnr)
+      or (polish_ctx and polish_ctx.origin and polish_ctx.origin.bufnr),
   })
+
+  if not ok_call then
+    on_error_cb(proc_ret)
+    return
+  end
+
+  local raw_job = proc_ret
+  job_ref = {
+    cancel = function(signal)
+      user_cancelled = true
+      if raw_job and raw_job.cancel then
+        return raw_job.cancel(signal)
+      end
+    end,
+  }
+  if not finished then
+    session.deepseek_job = job_ref
+  end
 end
 
 function M.cancel()

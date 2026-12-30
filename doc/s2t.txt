@@ -28,7 +28,8 @@ COMMANDS                                                     *s2t-commands*
 :S2THistory           Open history list (fzf-lua).
 
                                                         *:S2TPolish*
-:S2TPolish            DeepSeek vibe coding (with paste confirmation).
+:S2TPolish            AI vibe coding (DeepSeek by default, or s2t-agent; see
+                      |s2t-ai-providers|), with paste confirmation.
 
                                                         *:S2TLogs*
 :S2TLogs              View logs (fzf-lua).
@@ -209,6 +210,69 @@ Environment variables:
   S2T_DEEPSEEK_API_KEY
   S2T_DEEPSEEK_BASE_URL
   S2T_DEEPSEEK_MODEL
+
+AI polish providers                                            *s2t-ai-providers*
+
+Default polish provider remains "deepseek". Optional provider "agent" runs the
+external `s2t-agent run` JSONL CLI (protocol v:1) over stdin/stdout. It is off
+unless enabled and selected:
+
+  require("s2t").setup({
+    ai = {
+      provider = "agent", -- "deepseek" | "agent" | nil (default nil -> deepseek)
+    },
+    agent = {
+      enabled = true,
+      bin = "s2t-agent", -- command name in PATH, absolute path, or .ts/.js script
+      bun_bin = "bun",   -- used with --no-env-file only when bin ends with .ts
+      model = nil,       -- explicit model; nil -> S2T_AGENT_MODEL -> deepseek-flash
+      timeout_ms = 10000,
+      max_parallel = 2,
+      queue_limit = 4,
+      search = false,
+      context = {
+        model_context = false,
+        memory_terms_model = false,
+        kinds = {},      -- e.g. { "session", "document" }; empty serves no context
+      },
+    },
+  })
+
+  - Precedence / selection: runtime `set_default_provider(name)` (or previous
+    in-session choice) > `ai.provider` when enabled and available > deepseek.
+    If multiple providers are available and none is configured, deepseek wins.
+    You can also switch at runtime with
+    `:lua require('s2t.ai.provider').set_default_provider('agent')`.
+  - Model precedence inside s2t-agent: `start.model` (from `agent.model` when
+    non-empty) > `S2T_AGENT_MODEL` child env > `deepseek-flash`. `deepseek.model`
+    (default `deepseek-v4-pro`) and `DEEPSEEK_MODEL` are never injected into the
+    agent process.
+  - Child environment is an explicit allowlist (PATH/HOME/TMPDIR/LANG plus the
+    resolved `deepseek.api_key` as `DEEPSEEK_API_KEY` when non-empty). Doubao
+    keys and `S2T_DEEPSEEK_MODEL` are never forwarded. The compiled CLI does not
+    load `.env` files.
+  - Privacy defaults: `search`, `context.model_context`, and
+    `context.memory_terms_model` are all false. Memory-applied words and
+    suggestions in the snapshot carry `export_model = false`. Host context
+    (`context_request`) is only served for kinds listed in `context.kinds`
+    (currently `session` and `document`; other kinds reply `denied` or
+    `unavailable`); local lookups reply immediately within the 500 ms budget.
+  - Snapshot and learning: Memory snapshot (applied items and suggestions that
+    still match byte offsets in the final confirm text) is taken before
+    `memory:on_polish` and before suggestions are cleared; shifted/unverifiable
+    ranges are dropped. Human edits in confirm stay in the `asr` learning stage;
+    model output becomes the next `polish_N` `before` baseline, so accepting a
+    whole model rewrite is never learned as a human `asr` correction.
+  - Queue, timeout, cancel: at most `max_parallel` agent processes run per
+    Neovim instance (default 2) and `queue_limit` tasks wait (default 4). Queue
+    wait counts into `timeout_ms`. Overflow fails immediately with
+    `agent_busy` and reopens confirm with pre-polish text. `:S2TCancel` cancels
+    the active polish job and recovers the pre-polish confirm text (typically
+    within a few ms). A newer polish from the same confirm window silently
+    supersedes an in-flight older request; late or wrong-target/revision results
+    are ignored. If the delivery target changes while an agent polish is in
+    flight, the model text is discarded and pre-polish text is kept. On Neovim
+    exit (`VimLeavePre`) all live agent child processes are terminated.
 
 cmux target integration (default off):
   require("s2t").setup({

@@ -19,6 +19,7 @@ local suites = {
   "tests/integration/agent_extensions.lua",
   "tests/e2e/cmux.lua",
   "tests/integration/external.lua",
+  "tests/agent_spec.lua",
 }
 local failed = false
 for _, path in ipairs(suites) do

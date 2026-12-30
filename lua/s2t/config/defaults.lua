@@ -110,6 +110,26 @@ function M.get()
       reasoning_effort = "high",
       thinking = true,
     },
+    ai = {
+      provider = nil, -- 默认润色 provider："deepseek" | "agent" | nil（默认优先 deepseek）
+    },
+    agent = {
+      enabled = false, -- 可选 provider；deepseek 仍为默认
+      bin = "s2t-agent", -- PATH 中的命令名或路径；也可指向 .ts/.js 脚本
+      bun_bin = "bun", -- 仅当 bin 以 .ts/.js 结尾时使用
+      model = nil, -- 显式 agent 模型；nil -> S2T_AGENT_MODEL -> deepseek-flash（不使用 cfg.deepseek.model）
+      base_url = nil, -- 可选自定义 gateway base URL（默认官方端点）
+      gateway_api_key = nil, -- 自定义 gateway 凭据（可选）
+      timeout_ms = 10000, -- 含排队等待的总超时
+      max_parallel = 2, -- 单 Neovim 实例并发运行进程上限
+      queue_limit = 4, -- 排队队列上限；排队时间计入 timeout_ms
+      search = false, -- 公网术语验证授权（默认关闭）
+      context = {
+        model_context = false, -- 允许本地上下文片段发送给模型
+        memory_terms_model = false, -- 允许 Memory 已替换词发送给模型
+        kinds = {}, -- 子集 {"session","document","dictionary","project"}；空表示不提供宿主上下文能力
+      },
+    },
     history = {
       max_items = 500,
       delete_audio_on_item_delete = true,

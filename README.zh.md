@@ -36,7 +36,7 @@ Neovim 内一键录音（SoX）→ 豆包 ASR 转写（Python bridge）→（可
 2. `:S2TRecord` 开始录音，再执行一次 `:S2TRecord` 停止并转写
 3. 转写确认窗口：`Enter` 贴入，`y` 复制，`q` 取消；启用 `s2t-memory` 时列表默认展开每处替换对照，`gm` 核对、`r` 仅本次恢复、`gr` 预览手改规则；无参 `:S2TMemory` 打开审核面板（详见 `docs/s2t-memory.zh.md`）
 4. `:S2THistory` 打开历史列表（fzf-lua）
-5. `:S2TPolish` 对选区/当前行/最近转写做 DeepSeek 处理并对比确认
+5. `:S2TPolish` 对选区/当前行/最近转写做润色（默认 DeepSeek，可配 `s2t-agent`）并对比确认
 
 ## 命令
 
@@ -44,7 +44,7 @@ Neovim 内一键录音（SoX）→ 豆包 ASR 转写（Python bridge）→（可
 - `:S2TTranscribeLast`：重新转写最近一次音频
 - `:S2TCancel`：取消录音/转写/DeepSeek 任务
 - `:S2THistory`：历史列表（Enter 插入，`ctrl-y` 复制，`ctrl-r` 重新转写，`ctrl-d` 删除，`ctrl-p` DeepSeek 处理）
-- `:S2TPolish`：DeepSeek（固定 `vibe coding`，对比窗口确认后再贴入）
+- `:S2TPolish`：AI 润色（默认 DeepSeek，可选 `s2t-agent`；固定 `vibe coding`，对比窗口确认后再贴入）
 - `:S2TLogs`：查看日志
 - `:S2TDebugOn` / `:S2TDebugOff`：调试日志开关（flag：`/tmp/speech-to-text-debug.flag`）
 - `:S2TTraceOn` / `:S2TTraceOff`：Trace 日志开关（flag：`/tmp/speech-to-text-trace.flag`，更详细）
@@ -149,6 +149,36 @@ output = {
 - `S2T_DOUBAO_APP_KEY` / `S2T_DOUBAO_ACCESS_KEY`（旧版 WebSocket 兼容）
 - `S2T_DOUBAO_SECRET_KEY`（当前不使用，仅用于与 speech2text 配置对齐）
 - `S2T_DEEPSEEK_API_KEY` / `S2T_DEEPSEEK_BASE_URL` / `S2T_DEEPSEEK_MODEL`
+
+## 润色 Provider（`deepseek` / `s2t-agent`）
+
+默认润色 Provider 仍是 `deepseek`（`deepseek-v4-pro`）。可选启用外部 `s2t-agent run`（JSONL 协议 `v:1`）作为 `"agent"` Provider：
+
+```lua
+require("s2t").setup({
+  ai = { provider = "agent" }, -- "deepseek" | "agent" | nil；nil 时优先 deepseek
+  agent = {
+    enabled = true,             -- 默认 false
+    bin = "s2t-agent",          -- PATH 命令名/绝对路径，或以 .ts/.js 结尾的脚本路径
+    bun_bin = "bun",            -- 仅 .ts 脚本时以 bun --no-env-file 启动
+    model = nil,                -- 显式 agent 模型；nil -> S2T_AGENT_MODEL -> deepseek-flash
+    timeout_ms = 10000,         -- 含排队等待的总超时
+    max_parallel = 2,           -- 单 Neovim 实例最多同时运行的 agent 进程数
+    queue_limit = 4,            -- 排队队列上限；溢出立即回退原文并提示 busy
+    search = false,             -- 公网术语搜索授权，默认关闭
+    context = {
+      model_context = false,    -- 本地上下文片段是否允许发送给模型，默认 false
+      memory_terms_model = false, -- Memory 替换词是否允许发送给模型，默认 false
+      kinds = {},               -- 宿主可提供上下文 kind 子集（如 { "session", "document" }）；空表示不提供
+    },
+  },
+})
+```
+
+- 选择优先级：运行时 `set_default_provider(...)` > `ai.provider`（可用时）> 首个可用 Provider（`deepseek` 排第一，故默认仍为 `deepseek`）。也可执行 `:lua require('s2t.ai.provider').set_default_provider('agent')` 临时切换。
+- 模型优先级：`agent.model` 非空时写入 `start.model` 并传 `S2T_AGENT_MODEL`，否则交给 CLI 的 `S2T_AGENT_MODEL` -> `deepseek-flash`；绝不把 `deepseek.model`（默认 `deepseek-v4-pro`）或 `DEEPSEEK_MODEL` 传给 agent。子进程环境为白名单（PATH/HOME/TMPDIR/LANG 与解析后的 `deepseek.api_key`），不透传豆包密钥或 `S2T_DEEPSEEK_MODEL`，二进制也不读取 `.env`。
+- 隐私与快照：Memory 快照在 `memory:on_polish` 与清空建议之前采集，已替换项与建议项均带 `export_model = false`，位置被手改挪动且校验不通过的范围直接丢弃；仅当 `context.kinds` 显式包含 `session`/`document` 时才应答本地 `context_request`（其余 kind 回 `denied`/`unavailable`）。
+- 学习与并发：`asr` 学习段只记录确认窗内的人类手改，模型改写只作为下一 `polish_N` 阶段的 `before` 基线，整段采纳模型改写不会产生模型文本的 `asr` 学习样本。同一确认窗口发起新润色会静默取消旧请求，迟到结果按 `request_id`/`revision`/`target_id` 拒收；投递目标中途变化时丢弃模型文本并保留润色前原文；`:S2TCancel` 取消后恢复到可编辑的润色前确认文本；Neovim 退出时自动清理全部 agent 子进程。
 
 ## credentials.json 格式
 
