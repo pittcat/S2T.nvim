@@ -19,6 +19,7 @@ local suites = {
   "tests/integration/agent_extensions.lua",
   "tests/e2e/cmux.lua",
   "tests/integration/external.lua",
+  "tests/polish_diagnostics_spec.lua",
   "tests/agent_spec.lua",
 }
 local failed = false

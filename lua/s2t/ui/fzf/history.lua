@@ -5,6 +5,7 @@ local buffer = require("s2t.util.buffer")
 local fs = require("s2t.util.fs")
 local log = require("s2t.util.log")
 local notify = require("s2t.ui.notify")
+local polish_diagnostics = require("s2t.core.polish_diagnostics")
 
 local M = {}
 
@@ -30,6 +31,12 @@ local function format_line(item)
   local provider = item.provider or ""
   local duration = item.duration and string.format("%.1fs", item.duration) or nil
   local meta = duration and string.format("%s, %s", provider, duration) or provider
+  local stored = type(item.metadata) == "table" and item.metadata.polish_diagnostics or nil
+  local summary = polish_diagnostics.from_history_metadata(stored)
+  local short = polish_diagnostics.short_summary(summary)
+  if short then
+    meta = string.format("%s, %s", meta, short)
+  end
   return string.format("%s\t%s  [%s] %s  (%s)", item.id, ts, task, title, meta)
 end
 
@@ -79,6 +86,12 @@ function M.show()
       if item.audio_path then
         table.insert(parts, string.format("Audio: %s", item.audio_path))
       end
+      local stored = type(item.metadata) == "table" and item.metadata.polish_diagnostics or nil
+      local summary = polish_diagnostics.from_history_metadata(stored)
+      table.insert(parts, "")
+      vim.list_extend(parts, polish_diagnostics.lines(summary, {
+        title = "搜索诊断（接受时的 Agent 草稿摘要，只读）",
+      }))
       return table.concat(parts, "\n")
     end,
     actions = {

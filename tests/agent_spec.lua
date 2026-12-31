@@ -196,6 +196,28 @@ def main():
         emit_result(start, out)
         sys.exit(0)
 
+    if "DIAGOK" in text:
+        emit({
+            "v": 1, "type": "progress", "request_id": rid, "revision": rev,
+            "target_id": tid, "stage": "searching",
+        })
+        time.sleep(0.02)
+        emit({
+            "v": 1, "type": "result",
+            "request_id": rid, "revision": rev, "target_id": tid,
+            "text": "润色后：" + text,
+            "model": start.get("model") or "fake-default-model",
+            "degrade_codes": [],
+            "tool_counts": {"model_requests": 2, "context_requests": 0, "search_requests": 1, "rejected_tool_calls": 0},
+            "usage": {"input_tokens": 10, "output_tokens": 5},
+            "prompt_version": "P5-R1",
+            "diagnostics": {
+                "search_authorized": True, "candidates": 2, "verified": 1, "adopted": 1,
+                "blocked_reasons": [], "review_status": "passed", "fallback": "none", "elapsed_ms": 42,
+            },
+        })
+        sys.exit(0)
+
     emit_result(start, "POLISHED:" + text)
     sys.exit(0)
 
@@ -1350,6 +1372,54 @@ local function test_orchestrator_integration()
       local lines = vim.api.nvim_buf_get_lines(origin_buf, 0, -1, false)
       return contains_str(table.concat(lines, "\n"), "POLISHED:本地润色起点")
     end, 3000)
+    close_all_popups()
+
+    -- 9b. Remote-return accept records exactly one polish history item with Agent draft diagnostics.
+    support.configure({
+      agent = base_agent_cfg(fake_bin),
+      memory = { mode = "active", data_dir = tmp_dir .. "/mem", context = { project = false, document = false, session = false } },
+    })
+    config_mod.get().deepseek.api_key = nil
+    current_snapshot_target = vim.deepcopy(remote_target)
+    provider.set_default_provider(nil)
+    next_correct = { text = "DIAGOK 远端确认原文", applied = {}, suggestions = nil }
+    local base9b = start_remote_transcribe("远端诊断原话")
+    local c9b = wait_confirm_text("DIAGOK 远端确认原文", base9b + 1)
+    support.truthy(c9b ~= nil, "remote diagnostic confirm opened")
+    local history_mod = require("s2t.store.history")
+    local hist_before_polish = #history_mod.list()
+    focus(c9b)
+    settle(40)
+    local c9b_cmp = #compares
+    keys("p")
+    support.wait(function() return #compares > c9b_cmp end, 4000)
+    local cmp9b = compares[#compares]
+    support.truthy(cmp9b.opts.diagnostics ~= nil and cmp9b.opts.diagnostics.diagnostics ~= nil,
+      "remote compare receives diagnostics summary")
+    support.eq(cmp9b.opts.diagnostics.diagnostics.adopted, 1, "remote compare adopted count")
+    support.eq(cmp9b.opts.diagnostics.tool_counts.search_requests, 1, "remote compare search_requests")
+    focus(cmp9b.handle)
+    settle(40)
+    keys("<CR>")
+    local expected9b = "润色后：DIAGOK 远端确认原文"
+    local c9b_after = wait_confirm_text(expected9b, base9b + 1)
+    support.truthy(c9b_after ~= nil, "remote compare accept reopens confirm with polished text")
+    support.wait(function() return #history_mod.list() == hist_before_polish + 1 end, 2500)
+    settle(60)
+    local after_items = history_mod.list()
+    support.eq(#after_items, hist_before_polish + 1, "remote-return accept writes exactly one polish history item")
+    local polish_record = nil
+    for _, it in ipairs(after_items) do
+      if it.text == expected9b then polish_record = it end
+    end
+    support.truthy(polish_record ~= nil, "remote polish record text matches polished draft")
+    support.eq(polish_record.provider, "agent", "remote polish record provider")
+    support.truthy(not contains_str(polish_record.text, "搜索诊断"), "remote polish body excludes diagnostics")
+    support.truthy(polish_record.metadata ~= nil and polish_record.metadata.polish_diagnostics ~= nil,
+      "remote polish record stores diagnostics metadata")
+    support.eq(polish_record.metadata.polish_diagnostics.adopted, 1, "remote polish metadata adopted")
+    support.eq(polish_record.metadata.polish_diagnostics.tool_counts.search_requests, 1,
+      "remote polish metadata search_requests")
     close_all_popups()
 
     -- 10. Local standalone polish error/cancel does not leak agent processes.

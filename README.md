@@ -146,6 +146,14 @@ output = {
   - Any package integrity failure, incompatible architecture or non-owned target directory leaves the existing installation untouched.
 - `tests/e2e/tmux_voice.py --mode replay --action fill|submit --session-id <id> [--tmux-socket <name> | --ssh-host <alias>] --audio-file <wav>` drives real Neovim recording/ASR/confirm/receipt and verifies transcript user-message deltas; `--mode live` uses the real microphone for the fixed `hello` utterance. `tests/e2e/voice_agents.py` retains its numeric-code regression and adds `--hello` for the fixed utterance.
 
+## Polish diagnostics and search status (`s2t-agent`)
+
+- The `s2t-agent` provider may optionally return `diagnostics`, `tool_counts`, `degrade_codes` and `prompt_version`. The plugin validates them before display/storage: only known enum values/codes and non-negative integers are kept, and unknown fields are dropped. Missing fields, legacy agents, other providers and old history records remain “unknown”; the plugin never infers search or adoption from polished text.
+- Search authorization is opt-in (`agent.search = false` by default). The status distinguishes not authorized, not triggered, blocked (not executed), attempted but insufficient/not verified, verified but not adopted, output rejected, and adopted. `search_requests` counts actual search-executor invocations; `candidates` / `verified` / `adopted` are counted per term occurrence independently. Progress stage `searching` only updates the status label to `Searching…` and does not reset the total timeout; queue waiting time is deducted from `timeout_ms`.
+- Compare window: press `d` to toggle a read-only diagnostics popup next to the result. It is a separate non-focusable buffer and never modifies the result body or steals focus; existing keys (`Enter`/`Ctrl-s` accept, `y` copy, `q` cancel, `?` key hints) are unchanged. Copy and accept use only the body text, so diagnostics never enter the clipboard, delivered text or history body.
+- Diagnostics history metadata is written only when a polish is accepted (local accept or remote-return confirmation), based on the Agent draft at that moment; user edits made afterwards are not recalculated. Cancel and copy do not add history. The fzf history list shows a short summary and its preview shows the read-only details; inserting/copying from history includes only the body.
+- Progress and results are accepted only for the matching active request/revision/target; superseded, stale, mismatched or late-cancel responses are ignored. Mixed versions work: an old plugin with a new agent ignores the extra fields, a new plugin with an old agent displays unknown diagnostics, and both-old behavior is unchanged. Rollback keeps the original confirm/copy/cancel flow.
+
 ## 环境变量（可选）
 
 - `S2T_DOUBAO_API_KEY`（新版 REST API）

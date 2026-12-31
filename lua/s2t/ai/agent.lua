@@ -1,4 +1,5 @@
 local uv = vim.uv or vim.loop
+local polish_diagnostics = require("s2t.core.polish_diagnostics")
 
 local M = {}
 
@@ -7,6 +8,16 @@ local CONTEXT_MAX_BYTES = 2048
 local CONTEXT_MAX_ITEMS = 8
 local VALID_KIND_ORDER = { "session", "document", "dictionary", "project" }
 local VALID_KINDS = { session = true, document = true, dictionary = true, project = true }
+local VALID_PROGRESS_STAGES = {
+  received = true,
+  validating = true,
+  preparing = true,
+  evidence = true,
+  composing = true,
+  searching = true,
+  validating_result = true,
+  done = true,
+}
 
 local active_tasks = {}
 local queue = {}
@@ -158,13 +169,28 @@ local function finish_success(task, result_msg)
       original_text = task.text,
       preprocessed_text = task.text,
       output_text = result_msg.text,
-      model = result_msg.model or task.model or cfg.model or "deepseek-flash",
+      model = type(result_msg.model) == "string" and result_msg.model ~= "" and result_msg.model
+        or task.model or cfg.model or "deepseek-flash",
       task = task.options.task or "vibe coding",
       timestamp = os.time(),
-      usage = result_msg.usage,
-      tool_counts = result_msg.tool_counts,
-      degrade_codes = result_msg.degrade_codes,
+      tool_counts = polish_diagnostics.sanitize_tool_counts(result_msg.tool_counts),
     }
+    local degrade_codes = polish_diagnostics.sanitize_degrade_codes(result_msg.degrade_codes)
+    if degrade_codes ~= nil then
+      result.degrade_codes = degrade_codes
+    end
+    local usage = polish_diagnostics.sanitize_usage(result_msg.usage)
+    if usage ~= nil then
+      result.usage = usage
+    end
+    local diagnostics = polish_diagnostics.sanitize_diagnostics(result_msg.diagnostics)
+    if diagnostics ~= nil then
+      result.diagnostics = diagnostics
+    end
+    if type(result_msg.prompt_version) == "string" and result_msg.prompt_version ~= ""
+      and #result_msg.prompt_version <= 64 then
+      result.prompt_version = result_msg.prompt_version
+    end
     local ok, err = pcall(on_success, result)
     if not ok then
       require("s2t.util.log").error("Agent", "on_success callback failed", { error = tostring(err) })
@@ -306,12 +332,55 @@ local function write_stdin(task, msg)
   return ok_write == true
 end
 
+local function progress_matches_task(task, m)
+  if type(m.request_id) ~= "string" or m.request_id == "" or m.request_id ~= task.request_id then
+    return false
+  end
+  if active_tasks[task.id] ~= task or task.status ~= "running" then
+    return false
+  end
+  -- Legacy progress carries only request_id; it is accepted only for this active
+  -- task and this child process. Optional identity fields must match when present.
+  if m.revision ~= nil and m.revision ~= task.revision then
+    return false
+  end
+  if m.target_id ~= nil and m.target_id ~= task.target_id then
+    return false
+  end
+  return true
+end
+
+local function handle_progress(task, m)
+  if not progress_matches_task(task, m) then
+    return
+  end
+  if type(m.stage) ~= "string" or not VALID_PROGRESS_STAGES[m.stage] then
+    return
+  end
+  local on_progress = task.options.on_progress
+  if type(on_progress) ~= "function" then
+    return
+  end
+  local info = { stage = m.stage }
+  if m.revision ~= nil then
+    info.revision = task.revision
+  end
+  if m.target_id ~= nil then
+    info.target_id = task.target_id
+  end
+  local ok, err = pcall(on_progress, info)
+  if not ok then
+    require("s2t.util.log").error("Agent", "on_progress callback failed", { error = tostring(err) })
+  end
+end
+
 local function handle_message(task, m)
   if task.done or task.superseded or type(m) ~= "table" or m.v ~= 1 then
     return
   end
   local mtype = m.type
   if mtype == "progress" then
+    handle_progress(task, m)
     return
   end
   if mtype == "context_request" then

@@ -180,6 +180,14 @@ require("s2t").setup({
 - 隐私与快照：Memory 快照在 `memory:on_polish` 与清空建议之前采集，已替换项与建议项均带 `export_model = false`，位置被手改挪动且校验不通过的范围直接丢弃；仅当 `context.kinds` 显式包含 `session`/`document` 时才应答本地 `context_request`（其余 kind 回 `denied`/`unavailable`）。
 - 学习与并发：`asr` 学习段只记录确认窗内的人类手改，模型改写只作为下一 `polish_N` 阶段的 `before` 基线，整段采纳模型改写不会产生模型文本的 `asr` 学习样本。同一确认窗口发起新润色会静默取消旧请求，迟到结果按 `request_id`/`revision`/`target_id` 拒收；投递目标中途变化时丢弃模型文本并保留润色前原文；`:S2TCancel` 取消后恢复到可编辑的润色前确认文本；Neovim 退出时自动清理全部 agent 子进程。
 
+## 润色诊断与搜索状态（`s2t-agent`）
+
+- `s2t-agent` 结果可选携带 `diagnostics`、`tool_counts`、`degrade_codes`、`prompt_version`。插件在展示/存储前做白名单校验：只保留已知枚举/降级码和非负整数，丢弃未知字段。字段缺失、旧版 Agent、其他 Provider、旧历史记录一律显示“未知”，插件绝不从润色正文推断搜索或采用状态。
+- 搜索授权默认关闭（`agent.search = false`）。状态区分未授权、未触发、受阻（未执行）、已尝试但证据不足/未核验、已核验但未采用、输出被拒、已采用。`search_requests` 统计搜索执行器的实际调用次数；`candidates` / `verified` / `adopted` 按术语出现位置独立计数。进度阶段 `searching` 只把状态文字更新为 `Searching…`，不重置总超时；排队等待时间计入并从 `timeout_ms` 中扣除。
+- 对比窗口：按 `d` 打开/关闭只读诊断弹窗；它是独立且不抢焦点的 buffer，不修改润色正文，原有按键（`Enter`/`Ctrl-s` 接受、`y` 复制、`q` 取消、`?` 按键提示）保持不变。复制和接受只使用正文，诊断不会进入剪贴板、投递文本或历史正文。
+- 只有接受润色（本地接受或远端返回确认接受）时才把当时 Agent 草稿的精简诊断摘要写入历史 `polish_diagnostics` 元数据；用户之后的编辑不重算统计。取消与复制不新增历史。fzf 历史列表显示摘要、预览显示只读详情，插入/复制历史只包含正文。
+- 进度与结果仅接受匹配当前活动请求（`request_id` 及可选 `revision`/`target_id`）；被取代、旧 revision、目标不匹配、取消后的迟到响应一律忽略。混合版本兼容：旧插件配新 Agent 忽略新增字段，新插件配旧 Agent 显示诊断未知，双旧行为不变；回滚后仍保留原有确认/复制/取消流程。
+
 ## credentials.json 格式
 
 仓库内提供模板：`credentials.example.json`（请勿提交真实密钥）。

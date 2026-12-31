@@ -2515,16 +2515,24 @@ function M._polish_vibe(text, target, meta)
         model = result.model,
       })
 
+      local polish_diag = require("s2t.core.polish_diagnostics")
+      local diag_summary = polish_diag.from_result(result)
+      local diag_metadata = polish_diag.to_history_metadata(diag_summary)
+
       local function record_polish_history(final_text)
+        local metadata = {
+          model = result.model,
+          usage = result.usage,
+        }
+        if diag_metadata ~= nil then
+          metadata.polish_diagnostics = diag_metadata
+        end
         local item = history.add({
           text = final_text,
           provider = selected_provider,
           task_type = task,
           source_history_id = meta.source_history_id,
-          metadata = {
-            model = result.model,
-            usage = result.usage,
-          },
+          metadata = metadata,
         })
         state.last_text = final_text
         state.last_history_id = item and item.id or nil
@@ -2599,6 +2607,7 @@ function M._polish_vibe(text, target, meta)
             enter = enter,
             on_accept = polish_ctx and finalize_remote_accept or finalize_accept,
             on_cancel = polish_ctx and finalize_remote_cancel or finalize_cancel,
+            diagnostics = diag_summary,
           }
           if polish_ctx then
             compare_opts.target_label = target_label(polish_ctx.target)
@@ -2710,6 +2719,17 @@ function M._polish_vibe(text, target, meta)
     end,
     on_error = function(err)
       on_error_cb(err)
+    end,
+    on_progress = function(progress)
+      if finished or session.deepseek_cancelled or selected_provider ~= "agent" then
+        return
+      end
+      if session.deepseek_ui ~= job_ui or not job_ui or type(progress) ~= "table" then
+        return
+      end
+      if progress.stage == "searching" then
+        job_ui.set_status("Searching…")
+      end
     end,
     agent_window_key = meta.agent_window_key,
     agent_target_id = meta.agent_target_id,
